@@ -10,9 +10,9 @@ The menu is a modified ZyperOS. This project is independent of ZyperOS and
 Anbernic, and neither supports it.
 
 An SD image has been built and runs on one handheld. There is no public image
-yet. The build needs vendor firmware for the audio processor, the radios and
-the power controller. Its redistribution rights are unconfirmed, so it is not
-in this repository.
+yet. The build downloads vendor firmware for the audio processor, the radios
+and the power controller. Its redistribution rights are unconfirmed, so it is
+not in this repository.
 
 ## Thank you
 
@@ -80,12 +80,47 @@ Several emulator cores forbid commercial use.
 
 ## Build
 
-The build is not reproducible from this repository alone yet. `prepare`,
-`inputs` and `run` need helper scripts, pinned source trees and vendor firmware
-that are not included.
+You need Git, Docker, Python 3 and curl. The build has only been run on an
+Apple Silicon Mac, with Docker running arm64 Linux.
 
-The BitBake target is `rotate-image`, the machine is `rg-rotate` and the distro
-is `rotate`. BitBake runs in a Docker container without network access.
+```sh
+git clone https://github.com/nored/rg-rotate-linux.git
+cd rg-rotate-linux
+git submodule update --init --depth 1
+./prepare
+./run fetch
+./run build
+```
+
+Do not clone with `--recursive`. One of the submodules links to a repository
+that no longer exists.
+
+| Command | What it does |
+| --- | --- |
+| `./prepare` | Packs the pinned sources, downloads the two firmware files without a repository, checks everything against `inputs.sha256` and creates the Docker build host |
+| `./run fetch` | Downloads the source archives of all packages |
+| `./run build` | Builds without network access |
+
+The card image is `out/release/images/rotate-sd.img`. `ROTATE_JOBS=12 ./run build`
+uses 12 parallel jobs instead of 6.
+
+### Sources
+
+| Submodule | Used for |
+| --- | --- |
+| [poky](https://git.yoctoproject.org/poky), [meta-openembedded](https://github.com/openembedded/meta-openembedded) | Yocto and the base system |
+| [linux-mainline-sprd](https://github.com/beebono/linux-mainline-sprd) | Kernel |
+| [u-boot-ums512](https://github.com/thwonp/u-boot-ums512) | U-Boot |
+| [ums512_spl](https://github.com/beebono/ums512_spl) | First stage loader |
+| [rg-rotate-linux](https://github.com/beebono/rg-rotate-linux) | Firmware for audio, Wi-Fi, Bluetooth and GPS |
+| [ZyperOS](https://github.com/tarikbc/ZyperOS) | Menu and Diatom |
+
+`pm_sys` (power controller) and `dsp_vbc` (speaker profile) have no repository.
+`tools/firmware.py` downloads only their byte ranges from the V1.44 recovery package
+that the [GammaOS guide](https://wiki.gammaos.net/install-anbernic-rg-rotate#stock-firmware-optional)
+links.
+
+An image you build contains this firmware. Check your rights before you pass it on.
 
 ## Contributing
 

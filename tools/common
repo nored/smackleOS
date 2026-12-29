@@ -1,0 +1,11 @@
+# Shared by the build scripts. Sourced from the top directory.
+submodules=(sources/poky sources/meta-openembedded sources/linux sources/u-boot
+    sources/spl sources/rg-rotate-linux sources/ZyperOS)
+image=${ROTATE_IMAGE:-rotate-linux-host:24.04}
+volume=${ROTATE_VOLUME:-rotate-linux-build}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+layers_clean() {
+    [[ -z $(git -C sources/poky status --porcelain) ]] &&
+        [[ -z $(git -C sources/meta-openembedded status --porcelain -- meta-oe meta-networking meta-python meta-multimedia) ]] ||
+        { echo "Changed files in sources/poky or sources/meta-openembedded" >&2; return 1; }
+}

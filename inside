@@ -22,6 +22,9 @@ configure_dir() {
     local output=$1
     mkdir -p "$output/conf"
     cp /config/*.conf "$output/conf/"
+    if [[ -n ${ROTATE_JOBS:-} ]]; then
+        printf 'BB_NUMBER_THREADS = "%s"\nPARALLEL_MAKE = "-j %s"\n' "$ROTATE_JOBS" "$ROTATE_JOBS" >> "$output/conf/local.conf"
+    fi
     # Offline, BitBake would ask the web mirror for a Git archive that lies in
     # DL_DIR already. The sealed store is the mirror instead.
     case "$mode" in
@@ -84,8 +87,7 @@ digest() {
     )
 }
 if [[ "$mode" == repeat ]]; then
-    # G8 must reproduce the integrated candidate. Matching outputs from
-    # an unrelated run cannot qualify.
+    # Compare with the release that the last build produced.
     test "$(cat /out/build.status)" = "exit 0"
     test "$(cat /out/release/first.mirror)" = "$mirror"
     grep -Eq '^[0-9a-f]{64}  rotate-sd\.img$' /out/release/first.sha256
@@ -156,7 +158,7 @@ case "$mode" in
         validate
         bitbake rotate-image
         digest > "$dir/release.sha256"
-        # Earlier releases stay available for quality/release.py rollback.
+        # Earlier releases stay available for tools/release.py rollback.
         python3 -B /release.py --out /out publish tmp/deploy/images/rg-rotate "$dir/release.sha256" "$mirror"
         ;;
     bitbake) shift; bitbake "$@" ;;

@@ -2,17 +2,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# == 1 ]] || { echo "usage: build reference.bin (the U-Boot of the first SD test)" >&2; exit 2; }
-oe=$PWD/../sources/meta-openembedded
-if [[ ! -d $oe/meta-oe ]]; then oe=$PWD/.cache/meta-openembedded; fi
-[[ $(git -C .cache/poky rev-parse HEAD) == 0096c7084e2bcfb9f136e827a7fe94920744ac6a ]]
+source tools/common
+oe=$PWD/sources/meta-openembedded
+[[ $(git -C sources/poky rev-parse HEAD) == 0096c7084e2bcfb9f136e827a7fe94920744ac6a ]]
 [[ $(git -C "$oe" rev-parse HEAD) == 4cfdccb464215941c86909ed2539908d6e264adb ]]
-[[ -z $(git -C .cache/poky status --porcelain) && -z $(git -C "$oe" status --porcelain) ]]
+[[ -z $(git -C sources/poky status --porcelain) && -z $(git -C "$oe" status --porcelain) ]]
 mkdir -p out/cm4-probe
 snap=$(mktemp -d "$PWD/.cache/cm4-probe.XXXXXXXX")
 cp -R meta-rotate meta-zyperos meta-distro conf cm4-probe "$snap/"
 cp "$1" "$snap/cm4-probe/reference.bin"
-grep '  linux-.*tar$' inputs.sha256 | (cd .cache/sources && shasum -a 256 -c -)
-image=$(docker image inspect --format '{{.Id}}' local/oe-host:24.04)
+grep '  linux-.*tar$' inputs.sha256 | (cd .cache/sources && sha256 -c -)
+image=$(docker image inspect --format '{{.Id}}' "$image")
 if docker inspect oe-cm4-probe >/dev/null 2>&1; then
     echo "An SD task is already running" >&2
     exit 1
@@ -22,8 +22,8 @@ if [[ -f out/cm4-probe/build.log ]]; then
 fi
 echo "Host $image snapshot $(basename "$snap")" | tee out/cm4-probe/build.log
 exec docker run --rm --name oe-cm4-probe --network none --init --pull=never --hostname builder \
-    -v oe-build-arm64-v1:/work \
-    -v "$PWD/.cache/poky:/work/poky:ro" \
+    -v "$volume:/work" \
+    -v "$PWD/sources/poky:/work/poky:ro" \
     -v "$PWD/.cache/sources:/work/sources:ro" \
     -v "$snap/meta-rotate:/work/meta-rotate:ro" \
     -v "$snap/meta-zyperos:/work/meta-zyperos:ro" \

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Runs in the build container. Reads LICENSE and meshnet of ZyperOS as a
+# tar on stdin and writes them to stdout with every Rust crate of the lock file.
+# The compiler version is the one the zyper-meshnet recipe uses.
+set -euo pipefail
+stamp=$1
+rust=rust-1.89.0-aarch64-unknown-linux-gnu
+sum=ae6f35b027cb32339fa4ac94dab37a21194e9a5c680491d01e54aa61e9da4de7
+# libtelio needs one message description that its own crates leave out.
+proto=https://raw.githubusercontent.com/NordSecurity/llt-proto/4a9e79beebee837a7873636a164c88cf0971a4df/ens/ens.proto
+proto_sum=f20ed62dc381ca7fc07da69e43c3b25028ec5bd09363b48a1f2859b7f644d3dd
+mkdir -p /tmp/m/zyper-meshnet/ens
+cd /tmp/m
+tar -xf - --strip-components=1 -C zyper-meshnet
+wget -q "https://static.rust-lang.org/dist/$rust.tar.xz"
+echo "$sum  $rust.tar.xz" | sha256sum -c - >&2
+wget -q -O zyper-meshnet/ens/ens.proto "$proto"
+echo "$proto_sum  zyper-meshnet/ens/ens.proto" | sha256sum -c - >&2
+tar -xf "$rust.tar.xz" "$rust/cargo" "$rust/rustc"
+export PATH=$PWD/$rust/rustc/bin:$PWD/$rust/cargo/bin:$PATH CARGO_HOME=/tmp/cargo HOME=/tmp
+(cd zyper-meshnet/meshnet/program &&
+    cargo vendor --locked --versioned-dirs /tmp/m/zyper-meshnet/vendor > ../../vendor-config.toml)
+# The recipe replaces this path. It stays fixed so that the archive does not change.
+sed -i 's@^directory = .*@directory = "/m/vendor"@' zyper-meshnet/vendor-config.toml
+tar --sort=name --format=gnu --mtime="@$stamp" --owner=0 --group=0 --numeric-owner \
+    --mode='u=rwX,go=rX' -cf - zyper-meshnet

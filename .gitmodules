@@ -1,0 +1,31 @@
+[submodule "sources/poky"]
+	path = sources/poky
+	url = https://git.yoctoproject.org/poky
+	shallow = true
+[submodule "sources/meta-openembedded"]
+	path = sources/meta-openembedded
+	url = https://github.com/openembedded/meta-openembedded.git
+	shallow = true
+[submodule "sources/linux"]
+	path = sources/linux
+	url = https://github.com/beebono/linux-mainline-sprd.git
+	shallow = true
+	ignore = dirty
+[submodule "sources/u-boot"]
+	path = sources/u-boot
+	url = https://github.com/thwonp/u-boot-ums512.git
+	shallow = true
+	ignore = dirty
+[submodule "sources/spl"]
+	path = sources/spl
+	url = https://github.com/beebono/ums512_spl.git
+	shallow = true
+[submodule "sources/rg-rotate-linux"]
+	path = sources/rg-rotate-linux
+	url = https://github.com/beebono/rg-rotate-linux.git
+	shallow = true
+	fetchRecurseSubmodules = false
+[submodule "sources/ZyperOS"]
+	path = sources/ZyperOS
+	url = https://github.com/tarikbc/ZyperOS.git
+	shallow = true

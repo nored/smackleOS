@@ -2,16 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# == 0 ]] || exit 2
-oe=$PWD/../sources/meta-openembedded
-if [[ ! -d $oe/meta-oe ]]; then oe=$PWD/.cache/meta-openembedded; fi
-[[ $(git -C .cache/poky rev-parse HEAD) == 0096c7084e2bcfb9f136e827a7fe94920744ac6a ]]
+source tools/common
+oe=$PWD/sources/meta-openembedded
+[[ $(git -C sources/poky rev-parse HEAD) == 0096c7084e2bcfb9f136e827a7fe94920744ac6a ]]
 [[ $(git -C "$oe" rev-parse HEAD) == 4cfdccb464215941c86909ed2539908d6e264adb ]]
-[[ -z $(git -C .cache/poky status --porcelain) && -z $(git -C "$oe" status --porcelain) ]]
+[[ -z $(git -C sources/poky status --porcelain) && -z $(git -C "$oe" status --porcelain) ]]
 mkdir -p out/first-stage
 snap=$(mktemp -d "$PWD/.cache/first-stage.XXXXXXXX")
 cp -R meta-rotate meta-zyperos meta-distro conf first-stage "$snap/"
-grep '  spl-.*tar$' inputs.sha256 | (cd .cache/sources && shasum -a 256 -c -)
-image=$(docker image inspect --format '{{.Id}}' local/oe-host:24.04)
+grep '  spl-.*tar$' inputs.sha256 | (cd .cache/sources && sha256 -c -)
+image=$(docker image inspect --format '{{.Id}}' "$image")
 if docker inspect oe-first-stage >/dev/null 2>&1; then
     echo "A first-stage build is already running" >&2
     exit 1
@@ -21,8 +21,8 @@ if [[ -f out/first-stage/build.log ]]; then
 fi
 echo "Host $image snapshot $(basename "$snap")" | tee out/first-stage/build.log
 exec docker run --rm --name oe-first-stage --network none --init --pull=never --hostname builder \
-    -v oe-build-arm64-v1:/work \
-    -v "$PWD/.cache/poky:/work/poky:ro" \
+    -v "$volume:/work" \
+    -v "$PWD/sources/poky:/work/poky:ro" \
     -v "$PWD/.cache/sources:/work/sources:ro" \
     -v "$snap/meta-rotate:/work/meta-rotate:ro" \
     -v "$snap/meta-zyperos:/work/meta-zyperos:ro" \

@@ -10,9 +10,8 @@ changing code or touching a handheld.
 
 ## Limits
 
-- The full image cannot be built from this repository alone yet. Helper
-  scripts, source trees and vendor firmware are missing. Never claim that you
-  built or booted an image if you did not.
+- [README.md](../../README.md) explains how to build the image. Never claim that
+  you built or booted an image if you did not.
 - There is no public image. Hardware tests need a handheld that already runs
   this system.
 - Never add vendor firmware, game files, console BIOS files, private keys,
@@ -29,6 +28,8 @@ changing code or touching a handheld.
 | `meta-zyperos/recipes-games/zyperos` | ZyperOS and Diatom patches, port helpers |
 | `meta-zyperos/recipes-games/libretro` | Emulator cores |
 | `meta-distro` | Distro settings, initramfs, image and its checks |
+| `sources` | Submodules with the pinned upstream sources. Do not edit them |
+| `tools` | Scripts used by the build |
 | `bench` | Test tools for a handheld with root access |
 
 ## Kernel changes

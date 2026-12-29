@@ -10,5 +10,5 @@ opts=(-F /dev/null -i "$HOME/.ssh/rotate_bench_ed25519" -o IdentitiesOnly=yes -o
 if [[ -n ${BENCH_NET:-} ]]; then exec ssh "${opts[@]}" "root@$BENCH_NET" "$@"; fi
 port=${BENCH_PORT:-$(ls /dev/cu.usbmodem* 2>/dev/null | head -n 1)}
 [[ -n $port ]] || { echo "no handheld on USB" >&2; exit 1; }
-export SERIAL_PORT=$port SERIAL_PYTHON=$(command -v python3) SERIAL_CLIENT=$PWD/quality/serial_ssh.py SHELL=/bin/sh
+export SERIAL_PORT=$port SERIAL_PYTHON=$(command -v python3) SERIAL_CLIENT=$PWD/tools/serial_ssh.py SHELL=/bin/sh
 exec ssh "${opts[@]}" -o 'ProxyCommand="$SERIAL_PYTHON" -I -B "$SERIAL_CLIENT" --proxy' root@127.0.0.1 "$@"

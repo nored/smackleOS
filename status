@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")"
-for name in oe-arm64-build oe-arm64-validate; do
+for name in rotate-linux-build rotate-linux-validate; do
     if ! docker inspect --format='{{.State.Running}}' "$name" 2>/dev/null | grep -q true; then continue; fi
     docker inspect --format='{{.Name}} {{.State.Status}} {{join .Args " "}}' "$name"
     docker exec "$name" bash -c '

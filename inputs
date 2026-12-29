@@ -2,11 +2,14 @@
 # Export pinned Git objects and verified vendor inputs.
 set -euo pipefail
 cd "$(dirname "$0")"
-source ./bootstrap
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1
+source tools/common
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+uboot=sources/u-boot
+spl=sources/spl
+board=sources/rg-rotate-linux
+launcher=sources/ZyperOS
 mkdir -p .cache/sources
-python3 -B quality/stock_pac.py --stage-pm --fetch
-python3 -B quality/stock_vbc.py --fetch
+python3 -B tools/firmware.py .cache/sources
 archive() {
     local src=$1 rev=$2 name=$3
     shift 3
@@ -21,6 +24,8 @@ archive() {
     fi
     [[ $name == zyperos* ]] || [[ $(git get-tar-commit-id < "$dst") == "$rev" ]]
 }
+# Export both names of case-sensitive pairs from Git, never from the disk.
+archive sources/linux 464b3e7bf45bb300e190339977abba36c8078e1f linux .
 archive "$uboot" 34afab15d051a89ebfc4d2dd1c8cda8e1ce56ea9 uboot .
 archive "$spl" ed5b882070e5d9ff237b91420c076bb4a03688db spl chipram board/ums512_1h10.secure.config
 archive "$board" 94d2d273c20aeabec2b4c6b160e33e0c2d26dd41 rotate src/initramfs/overlay/lib/firmware
@@ -65,10 +70,21 @@ archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-ds-tests \
     tools/dsperate-mic-check.c tools/dsperate-state-v305.state.gz
 archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-eq plastron/buildroot/package/zyperos-eq/src \
     src/eqdsp.h tools/eqdsp-check.c tools/eqplugin-check.c tools/eqchain-try.c tools/eqchain-gain.c tools/pcm-dmixlike.c
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-usbdrive \
+    plastron/buildroot/package/usbdrive/src plastron/buildroot/package/cardslot/src/cardslot.h \
+    plastron/buildroot/package/splash/src/drmcard.h plastron/buildroot/package/splash/src/fbpage.h
+meshnet=.cache/sources/zyper-meshnet-6.2.6-22d0ad57ac97797904abb437bc1980e31f6f6fd1.tar.xz
+if [[ ! -e $meshnet ]]; then
+    stamp=$(git -C "$launcher" show -s --format=%ct 22d0ad57ac97797904abb437bc1980e31f6f6fd1)
+    python3 export-tree.py "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyper-meshnet LICENSE meshnet |
+        docker run --rm -i -v "$PWD/tools:/tools:ro" "$image" bash /tools/vendor-meshnet "$stamp" > "$meshnet.tar"
+    echo "86267620ffcb4ce9956c21b56f5006c73eed913f94bfdda9267c2046ddeef103  $meshnet.tar" | sha256 -c -
+    docker run --rm -i "$image" xz -T0 -6 < "$meshnet.tar" > "$meshnet.tmp"
+    rm "$meshnet.tar"
+    mv "$meshnet.tmp" "$meshnet"
+fi
 sdl=SDL2-2.32.10.tar.gz
-if [[ -f ../sources/reference/$sdl ]]; then
-    cp "../sources/reference/$sdl" .cache/sources/
-elif [[ ! -f .cache/sources/$sdl ]]; then
+if [[ ! -f .cache/sources/$sdl ]]; then
     curl -q --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
         "https://www.libsdl.org/release/$sdl" -o ".cache/sources/$sdl.tmp"
     mv ".cache/sources/$sdl.tmp" ".cache/sources/$sdl"
@@ -76,4 +92,8 @@ fi
 python3 export-tree.py "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 \
     . plastron/buildroot/board/zyperos/patches/sdl2 | tar -xf - -C .cache/sources
 git -C "$launcher" show 22d0ad57ac97797904abb437bc1980e31f6f6fd1:plastron/buildroot/package/splash/src/drmcard.h >.cache/sources/drmcard.h
-(cd .cache/sources && shasum -a 256 -c ../../inputs.sha256)
+(cd .cache/sources && sha256 -c ../../inputs.sha256)
+# Every local file that a recipe takes from /work/sources must be there.
+for name in $(grep -rhoE 'file://zyper[a-z0-9.-]*\.tar(\.xz)?' meta-*/ | sed 's|file://||' | sort -u); do
+    [[ -s .cache/sources/$name ]] || { echo "Missing source $name" >&2; exit 1; }
+done
