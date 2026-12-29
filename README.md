@@ -2,6 +2,8 @@ Hard at work!
 
 # Rotate Linux
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/C0S52DDZKB)
+
 A Linux system for the Anbernic RG Rotate (Unisoc T618, UMS512), built with
 Yocto. It boots from an SD card and leaves Android on the internal storage.
 The menu is a modified ZyperOS. This project is independent of ZyperOS and
