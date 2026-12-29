@@ -18,7 +18,7 @@ elif [[ -f $target ]]; then dev=$target
 else die "usage: card-root diskN"; fi
 [[ -s $conf ]] || die "no $conf"
 dumpe2fs -h "$dev" 2>/dev/null | grep -q 'rgrotate-root\|Filesystem volume name' || die "$dev has no ext4 system"
-debugfs -R 'stat /usr/sbin/rotate-power' "$dev" 2>/dev/null | grep -q 'Type: regular' || die "$dev is not Rotate Linux"
+debugfs -R 'stat /usr/sbin/rotate-power' "$dev" 2>/dev/null | grep -q 'Type: regular' || die "$dev is not smackleOS"
 out=$here/out/bench/device/card-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$out"
 # Replays the journal first, so the copied logs are complete.

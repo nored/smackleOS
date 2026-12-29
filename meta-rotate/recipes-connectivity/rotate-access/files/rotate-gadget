@@ -45,7 +45,7 @@ start)
     echo 0xef > "$gadget/bDeviceClass"
     echo 0x02 > "$gadget/bDeviceSubClass"
     echo 0x01 > "$gadget/bDeviceProtocol"
-    echo "Rotate Linux" > "$gadget/strings/0x409/manufacturer"
+    echo "smackleOS" > "$gadget/strings/0x409/manufacturer"
     echo "Anbernic RG Rotate" > "$gadget/strings/0x409/product"
     echo "Serial and network" > "$gadget/configs/c.1/strings/0x409/configuration"
     # The serial login must survive a failure of the network part.

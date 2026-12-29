@@ -1,0 +1,12 @@
+#1A131C Outline, eyes, nose and mouth
+#412931 Ear and darkest guard hairs
+#604039 Dark brown undercoat
+#926049 Sable coat and ear highlights
+#B98259 Light guard hairs and nose reflection
+#D68A43 Tan beard, brows and legs
+#FFC775 Light whiskers, brows, feet and tag
+#FFF3CE Eye glints and reflected light
+#DC3041 Red collar and tongue shadow
+#FF7971 Tongue and collar highlights
+#FF00FF Cape
+#800080 Cape lining

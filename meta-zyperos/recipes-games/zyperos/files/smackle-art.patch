@@ -1,0 +1,1421 @@
+Subject: [PATCH] Replace Zyper with Smackle, a dachshund
+
+The heads and bodies are pictures now. The poses and the movements are ZyperOS
+code.
+
+Upstream-Status: Inappropriate [mascot of this fork]
+
+--- a/src/noticeart.c
++++ b/src/noticeart.c
+@@ -124,10 +124,9 @@
+ 
+ 	if (pad) *pad = 0;
+ 	if (h <= 0) return NULL;
+-	/* The notice's pixels taken as the Pixel 2's: the grid of his size there,
+-	 * then a cell fewer across until all of him, the cell round him too, is
+-	 * as tall as asked */
+-	zy_grid((float)h / 0.625f, 0.625f, &n, &cpx);
++	/* The picture that fits his size, and a cell fewer across for as long as
++	 * all of him is taller than asked */
++	zy_grid((float)h * 0.94f, 1.0f, &n, &cpx);
+ 	for (;; n--) {
+ 		if (n < 3 || !zy_head(n, &o, &f)) return NULL;
+ 		extent(&f, &x0, &y0, &x1, &y1);
+--- a/src/powerscreens.c
++++ b/src/powerscreens.c
+@@ -91,6 +91,7 @@
+ {
+ 	const ds_theme *t = theme();
+ 	bool charging = g_lb.l.charged;
++	zr_pose sad = *p;
+ 	TTF_Font *ft = ui_font(UI_F_TITLE), *fl = ui_font(UI_F_LABEL);
+ 	const int mw = (int)(STATUS_BATT_W * LOWBATT_MARK_K + 0.5f), mh = (int)(STATUS_ROW * LOWBATT_MARK_K + 0.5f);
+ 	int tw, x0, mid;
+@@ -98,8 +99,10 @@
+ 	SDL_SetRenderDrawColor(a->r, UI_BG_R, UI_BG_G, UI_BG_B, 255);
+ 	SDL_RenderClear(a->r);
+ 	SDL_SetRenderDrawBlendMode(a->r, SDL_BLENDMODE_BLEND);
+-	zyper_shadow_draw(a->r, ZYPEROS_SCREEN_W / 2.0f, LOWBATT_ZYPER_CY, LOWBATT_ZYPER_H, p->tilt, 1.0f - dim);
+-	draw_zyper_pose(a->r, ZYPEROS_SCREEN_W / 2.0f, LOWBATT_ZYPER_CY, LOWBATT_ZYPER_H, p, dim, 255);
++	/* The rig's failure is puzzled in a menu. Here he is sad. */
++	if (sad.tilt < 0.0f) sad.tilt = -sad.tilt;
++	zyper_shadow_draw(a->r, ZYPEROS_SCREEN_W / 2.0f, LOWBATT_ZYPER_CY, LOWBATT_ZYPER_H, sad.tilt, 1.0f - dim);
++	draw_zyper_pose(a->r, ZYPEROS_SCREEN_W / 2.0f, LOWBATT_ZYPER_CY, LOWBATT_ZYPER_H, &sad, dim, 255);
+ 	if (ft && fl && k > 0.0f) {
+ 		/* The mark and the title as one row, centered, the mark on the
+ 		 * title's capitals */
+--- a/src/zyper.h
++++ b/src/zyper.h
+@@ -2,51 +2,39 @@
+ #ifndef ZYPEROS_ZYPER_H
+ #define ZYPEROS_ZYPER_H
+ 
+-/* Zyper, the mark of ZyperOS, as pixel art (DESIGN.md 10): the one module
+- * every place he is drawn uses. His head from the front, in any pose the
+- * rig gives him and at any size (src/zyperhead.c), and his whole body from
+- * the side, Try It's hero (src/zyperbody.c). Both make cells of a few colors
+- * and nothing else: plain C with no SDL, so the tools hold them to their
+- * rules and to design/tools/zyperdef.py, the definition, cell for cell.
+- * src/zyperdraw.c draws the cells. */
++/* Smackle, the mascot of smackleOS, as pixel art: the one module every place
++ * he is drawn uses. His head (src/zyperhead.c) and his whole body from the
++ * side, Try It's hero (src/zyperbody.c), both facing right. Each answers a
++ * pose with one of his pictures (src/smackle-sprites.h), as cells of a few
++ * colors: plain C with no SDL. src/zyperdraw.c draws the cells. The names are
++ * those ZyperOS gave its own mascot's module. */
+ 
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
+ #include "zyperrig.h"
+-#include "zypermark.h"   /* ZYPER_TILT_DEG, ZYPER_H, ZYPER_W, ZYPER_CX, ZYPER_CY */
++#include "zypermark.h"   /* the size of his head */
+ 
+-/* The cells' colors; ZY_NONE is no cell. ZY_OUT is the cell round him,
+- * ZY_SHINE the light in a big eye. ZY_CAPE and ZY_CAPE_IN are Try It's
+- * cape and its lining, which are the accent the player chose, so they have
+- * no color of their own here: whoever draws them gives it. */
+-enum { ZY_NONE, ZY_COAT, ZY_CAP, ZY_PINK, ZY_BEARD, ZY_INK, ZY_TONGUE, ZY_OUT, ZY_SHINE,
+-       ZY_CAPE, ZY_CAPE_IN, ZY_COLORS };
++/* The cells' colors, in the order of palette.txt. ZY_NONE is no cell, ZY_OUT
++ * the line round him. ZY_CAPE and ZY_CAPE_IN are his cape and its lining,
++ * which are the accent the player chose: whoever draws them gives it. */
++enum { ZY_NONE, ZY_OUT, ZY_LIGHT = 8, ZY_CAPE = 11, ZY_CAPE_IN, ZY_COLORS };
+ /* Each as 0xRRGGBB (ZY_NONE's is not drawn; the cape's are 0) */
+ extern const uint32_t zy_rgb[ZY_COLORS];
+ 
+ /* ---- his head -----------------------------------------------------------------
+  *
+- * The R36S video's method, which I picked for every place he is (the pixel
+- * Zyper lab, 2026-12-05): design/tools/zyperdef.py's shapes put on a grid of square
+- * cells, n across the video's frame, his resting extent and 6 units round it
+- * (ZS_VW, 248.9 units). The rest is told at design/tools/zyperdef.py's cells(),
+- * which this is, in C.
+- *
+- * A pose as the cells show it. The rig's poses move by small steps (a tilt
+- * every 2 degrees, the tongue in eighths) and the rest by whole frames, so a
+- * head is a handful of frames that src/zyperdraw.c keeps. */
++ * What of the rig's pose chooses his picture. */
+ typedef struct {
+-	int  tilt;      /* degrees, clockwise: ZYPER_TILT_DEG at rest; the high brow
+-	                 * follows it */
+-	int  tongue;    /* eighths out: 8 out, 0 in, and the mouth shuts as it goes */
+-	int  tdx;       /* the tongue moved sideways, units */
+-	int  ears;      /* degrees each ear tip swings out about its fold */
+-	bool asleep;    /* the mouth shut, whatever the tongue (the charging screen) */
+-	bool squash;    /* a hop's landing: ZS_SQUASH of his height about his chin */
++	int  tilt;      /* 0 at rest; see src/zypermark.h */
++	int  tongue;    /* eighths out, 8 at rest */
++	int  tdx;       /* not used */
++	int  ears;      /* 0 to 2: how far an ear is out */
++	bool asleep;    /* the charging screen */
++	bool squash;    /* a hop's landing */
+ 	bool shut;      /* the eyes */
+-	bool pant;      /* the tongue a cell lower */
+-	bool outline;   /* a cell of ZY_OUT round him */
++	bool pant;      /* the mouth open, the tongue out */
++	bool outline;   /* always: his pictures have the line round him */
+ } zy_look;
+ 
+ /* At rest, as every still place shows him */
+@@ -65,17 +53,12 @@
+ 	uint8_t c[ZY_MAX][ZY_MAX];   /* [row][column], ZY_ colors */
+ } zy_frame;
+ 
+-/* The rig's pose on the cells, with the cell round him: the tilt to 2
+- * degrees, the tongue to an eighth, a pant past half a beat with the
+- * tongue more out than in, the eyes shut past half a blink, the mouth past
+- * half asleep, one squashed frame for a landing. The hop and the breath
+- * (`dy`) are the caller's: a move of whole cells. */
++/* The rig's pose as a look. The hop and the breath (`dy`) are the caller's: a
++ * move of whole cells. */
+ zy_look zy_look_at(const zr_pose *p);
+ 
+-/* The grid for a head `h` units tall on a panel of `sc` pixels a unit: n,
+- * and a cell's pixels. A cell is 2, 3 or 4 of the GKD Pixel 2's pixels (0.625
+- * a unit) by size, up to 80 units, up to 160, past that, and on another
+- * panel as many of its own pixels as are nearest that size. */
++/* The picture for a head `h` units tall on a panel of `sc` pixels a unit: n
++ * cells across, and a cell's pixels. */
+ void zy_grid(float h, float sc, int *n, int *cpx);
+ 
+ /* Where he goes, in panel pixels: his middle at (cx, cy) units on a panel
+@@ -99,15 +82,10 @@
+ 
+ /* ---- his whole body, from the side: Try It's hero ------------------------------
+  *
+- * My picks in the stick calibration Zyper lab (2026-12-03), and in the pixel
+- * Zyper lab (2026-12-05) the cell round him and lying down with his back
+- * legs back. The side view in the mark's flat shapes and colors, put on
+- * ZY_BODY_COLS x ZY_BODY_ROWS cells: a cell takes a shape's color when two
+- * of its four quarter points are in it. He faces right, his middle between
+- * columns ZY_BODY_COLS/2 - 1 and ZY_BODY_COLS/2, the ground under row
+- * ZY_BODY_ROWS - 2; a cell is ZY_BODY_CELL units of his 76, which is 2
+- * pixels of a 640 x 480 panel. Room for a whole jump and for the cell round
+- * him. */
++ * He faces right, his middle between columns ZY_BODY_COLS/2 - 1 and
++ * ZY_BODY_COLS/2, the ground under row ZY_BODY_ROWS - 2; a cell is
++ * ZY_BODY_CELL units, which is 2 pixels of a 640 x 480 panel. Room for a
++ * whole jump. */
+ #define ZY_BODY_COLS 48
+ #define ZY_BODY_ROWS 42
+ #define ZY_BODY_CELL 3.2f
+@@ -155,7 +133,7 @@
+ /* ---- his z's --------------------------------------------------------------------
+  *
+  * Asleep (Try It's secret, and the charging screen): three pixel z's over
+- * his head, z, z and Z, 4, 5 and 6 cells high, the beard's white with the
++ * his head, z, z and Z, 4, 5 and 6 cells high, light with the
+  * cell round them, each in a lane of its own, a step up and along from the
+  * last's; each drifts up and fades in and out over **zyper-z**, a third of it
+  * after the last. They are on his own cells, so they are the same art at any
+@@ -163,7 +141,7 @@
+ #define ZY_ZEES    3
+ #define ZY_ZEE_MAX 8     /* the largest with the cell round it */
+ 
+-/* z `i`'s cells (ZY_BEARD, ZY_OUT round it, ZY_NONE), w x h of them */
++/* z `i`'s cells (ZY_LIGHT, ZY_OUT round it, ZY_NONE), w x h of them */
+ void zy_zee(int i, uint8_t c[ZY_ZEE_MAX][ZY_ZEE_MAX], int *w, int *h);
+ /* Where z `i` is `t` ms after they began: its bottom left corner, in whole
+  * cells right of and up from where they start (right is away from his face:
+--- a/src/zyperbody.c
++++ b/src/zyperbody.c
+@@ -1,475 +1,74 @@
+ /* SPDX-License-Identifier: GPL-3.0-only */
+-/* Zyper's whole body, from the side: Try It's hero (src/stickhero.h moves
+- * him). See zyper.h. His shapes are the stick calibration Zyper lab's. */
++/* Smackle's whole body from the side, Try It's hero (src/stickhero.h moves
++ * him): which of his pictures shows a pose. The pictures are in
++ * src/smackle-sprites.h, which smackle-art.py makes. */
+ #include "zyper.h"
++#include "design.h"
+ 
+ #include <math.h>
+ #include <string.h>
+ 
+-#include "design.h"   /* zyper-breathe */
++#define SMACKLE_BODIES
++#include "smackle-sprites.h"
+ 
+-#define PI_F 3.14159265f
++#define PI_F ((float)M_PI)
++#define CLOTH_MS 60u       /* each picture of his cape */
++#define PANT_MS 166u       /* each picture of his pant */
+ 
+-/* ---- his shapes -------------------------------------------------------------
+- *
+- * In units of which he stands 100 high (drawn at BODY_SCALE), y down, his
+- * hips' line the origin, facing right. */
+-
+-#define BODY_SCALE 0.76f
+-
+-typedef struct { float x, y; } pt;
+-
+-static const pt BODY[] = { { -50, -14 }, { -46, -27 }, { 22, -30 }, { 36, -18 }, { 32, 2 }, { -34, 4 }, { -46, -2 } };
+-static const pt TAIL[] = { { -4, 2 }, { -9, -20 }, { -2, -23 }, { 5, -1 } };
+-static const pt NECK[] = { { 12, -28 }, { 30, -50 }, { 46, -42 }, { 36, -14 } };
+-static const pt LEG_UP[] = { { -6, -3 }, { 6, -3 }, { 5, 18 }, { -5, 18 } };
+-static const pt LEG_LO[] = { { -5, 15 }, { 5, 15 }, { 6, 29 }, { 9, 34 }, { -6, 34 } };
+-static const pt SKULL[] = { { -8, -10 }, { -4, -24 }, { 20, -26 }, { 28, -16 }, { 28, 2 }, { -6, 4 } };
+-static const pt CAP[] = { { -4, -24 }, { 20, -26 }, { 28, -16 }, { 26, -11 }, { 12, -9 }, { -8, -10 } };
+-static const pt MUZZLE[] = { { 22, -10 }, { 46, -9 }, { 50, -2 }, { 48, 3 }, { 22, 4 } };
+-static const pt BEARD[] = { { 16, 2 }, { 48, 2 }, { 46, 14 }, { 40, 24 }, { 33, 18 }, { 27, 27 }, { 19, 16 } };
+-static const pt BROW[] = { { 8, -13 }, { 20, -18 }, { 33, -13 }, { 36, -6 }, { 30, -7 }, { 22, -11 }, { 10, -9 } };
+-static const pt NOSE[] = { { 45, -11 }, { 51, -9 }, { 52, -3 }, { 46, -3 } };
+-static const pt MOUTH[] = { { 28, 4 }, { 44, 4 }, { 37, 10 } };
+-static const pt TONGUE[] = { { 33, 5 }, { 41, 5 }, { 40.5f, 15 }, { 37, 17 }, { 33.5f, 15 } };
+-static const pt EAR[] = { { -8, 2 }, { 4, -2 }, { 8, 4 }, { 4, 20 }, { -4, 22 }, { -9, 14 } };
+-static const pt EAR_PINK[] = { { -1, 4 }, { 4, 4 }, { 3, 15 }, { -1, 17 } };
+-/* Asleep (Try It's secret): dozing off, the neck reaches down to his head on
+- * his paws, so no gap opens under his jaw */
+-static const pt NECK_LOW[] = { { 22, -30 }, { 42, -38 }, { 56, -14 }, { 56, 4 }, { 30, 4 } };
+-/* ...curled up: a round loaf on the ground (y 0 the ground), the haunch a
+- * ring of the cap's grey, the near hind paw and both fore paws before him */
+-static const pt CURL[] = { { -44, -20 }, { -38, -34 }, { -20, -42 }, { 6, -42 }, { 26, -34 }, { 36, -20 },
+-                           { 34, -6 }, { 22, 0 }, { -30, 0 }, { -42, -8 } };
+-static const pt CURL_HIP[] = { { -38, -22 }, { -30, -30 }, { -16, -30 }, { -8, -20 }, { -12, -8 }, { -28, -4 },
+-                               { -38, -10 } };
+-static const pt CURL_HIP_IN[] = { { -33, -22 }, { -28, -27 }, { -18, -27 }, { -12, -20 }, { -15, -11 },
+-                                  { -27, -8 }, { -33, -12 } };
+-static const pt PAW_HIND[] = { { -26, -6 }, { -6, -6 }, { -4, 0 }, { -28, 0 } };
+-static const pt PAW_FORE[] = { { 14, -6 }, { 40, -6 }, { 42, 0 }, { 12, 0 } };
+-/* Waking, the yawn: his jaw dropped open, over the beard */
+-static const pt YAWN[] = { { 27, 3 }, { 45, 3 }, { 43, 9 }, { 37, 15 }, { 31, 12 } };
+-/* Flying: the cape, a cloth from his shoulders, its top edge and its hem
+- * hanging over his back and falling behind his rump, tied at his neck. It
+- * grows out of CAPE_AT as it unfurls; flying, it streams straight back
+- * CAPE_FLY units from there, a ripple running down it six times a second. */
+-#define CAPE_N 9
+-static const pt CAPE_AT = { 18, -42 };
+-static const pt CAPE_TOP[CAPE_N] = { { 18, -42 }, { 8, -37 }, { -4, -34 }, { -16, -33 }, { -28, -32 }, { -40, -31 },
+-                                     { -50, -28 }, { -58, -20 }, { -64, -8 } };
+-static const pt CAPE_HEM[CAPE_N] = { { 22, -30 }, { 10, -22 }, { -2, -17 }, { -14, -15 }, { -26, -14 }, { -38, -12 },
+-                                     { -48, -6 }, { -56, 2 }, { -62, 9 } };
+-static const pt CAPE_TIE[] = { { 16, -46 }, { 30, -42 }, { 33, -36 }, { 20, -38 } };
+-#define CAPE_FLY 96.0f
+-/* The eye, on the grid: a disc that is a cell and a little more */
+-#define EYE_X    17.0f
+-#define EYE_Y    -4.0f
+-#define EYE_R    4.4f
+-#define EYE_SIDES 12
+-
+-#define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
+-
+-/* A place and a turn: x' = a x + c y + e, y' = b x + d y + f */
+-typedef struct { float a, b, c, d, e, f; } mat;
+-
+-static mat moved(mat m, float x, float y)
++/* Picture `v` of `n`, for a `v` from 0 to 1 */
++static int nearest(float v, int n)
+ {
+-	m.e += m.a * x + m.c * y;
+-	m.f += m.b * x + m.d * y;
+-	return m;
+-}
++	const int i = (int)lroundf(v * (float)(n - 1));
+ 
+-static mat sized(mat m, float sx, float sy)
+-{
+-	m.a *= sx; m.b *= sx;
+-	m.c *= sy; m.d *= sy;
+-	return m;
++	return i < 0 ? 0 : i >= n ? n - 1 : i;
+ }
+ 
+-static mat turned(mat m, float rad)
++/* The picture of a step, 2 of `phase` being a whole one */
++static int in_step(float phase, int n)
+ {
+-	const float co = cosf(rad), si = sinf(rad);
+-	const mat r = { m.a * co + m.c * si, m.b * co + m.d * si, m.c * co - m.a * si, m.d * co - m.b * si, m.e, m.f };
++	const float t = phase * 0.5f;
++	const int i = (int)((t - floorf(t)) * (float)n);
+ 
+-	return r;
++	return i >= n ? n - 1 : i;
+ }
+ 
+-typedef uint8_t grid[ZY_BODY_ROWS][ZY_BODY_COLS];
+-
+-/* One shape onto the grid, through `m`: a cell is its color when two of the
+- * cell's four quarter points are inside (even-odd, so a shape may be dented) */
+-static void shape(grid g, mat m, const pt *p, int n, uint8_t color)
++static int picture(const zy_body_pose *p, uint32_t now)
+ {
+-	enum { MOST = 2 * CAPE_N };
+-	static const float Q[4][2] = { { 0.25f, 0.25f }, { 0.75f, 0.25f }, { 0.25f, 0.75f }, { 0.75f, 0.75f } };
+-	float x[MOST], y[MOST], x0, x1, y0, y1;
+-	int i, j, cx, cy, q, c0, c1, r0, r1;
+-
+-	if (n > MOST) n = MOST;
+-	for (i = 0; i < n; i++) {
+-		x[i] = m.a * p[i].x + m.c * p[i].y + m.e;
+-		y[i] = m.b * p[i].x + m.d * p[i].y + m.f;
+-	}
+-	x0 = x1 = x[0];
+-	y0 = y1 = y[0];
+-	for (i = 1; i < n; i++) {
+-		if (x[i] < x0) x0 = x[i];
+-		if (x[i] > x1) x1 = x[i];
+-		if (y[i] < y0) y0 = y[i];
+-		if (y[i] > y1) y1 = y[i];
+-	}
+-	c0 = (int)floorf(x0); c1 = (int)floorf(x1);
+-	r0 = (int)floorf(y0); r1 = (int)floorf(y1);
+-	if (c0 < 0) c0 = 0;
+-	if (r0 < 0) r0 = 0;
+-	if (c1 > ZY_BODY_COLS - 1) c1 = ZY_BODY_COLS - 1;
+-	if (r1 > ZY_BODY_ROWS - 1) r1 = ZY_BODY_ROWS - 1;
+-	for (cy = r0; cy <= r1; cy++)
+-		for (cx = c0; cx <= c1; cx++) {
+-			int in = 0;
+-
+-			for (q = 0; q < 4; q++) {
+-				const float px = (float)cx + Q[q][0], py = (float)cy + Q[q][1];
+-				bool odd = false;
+-
+-				for (i = 0, j = n - 1; i < n; j = i++)
+-					if ((y[i] > py) != (y[j] > py) && px < (x[j] - x[i]) * (py - y[i]) / (y[j] - y[i]) + x[i])
+-						odd = !odd;
+-				in += odd;
+-			}
+-			if (in >= 2) g[cy][cx] = color;
+-		}
++	if (p->curled) return SMACKLE_CURLED_0 + nearest(p->breath, 3);
++	if (p->fly > 0.3f) return SMACKLE_FLY_0 + (int)(now / CLOTH_MS % 4u);
++	if (p->reach > 0.3f) return SMACKLE_YAWN_0 + 3;
++	if (p->bow > 0.0f) return SMACKLE_YAWN_0 + (p->yawn > 0.5f ? 2 : p->bow > 0.5f ? 1 : 0);
++	if (p->air) return p->jump_t < 0.3f ? SMACKLE_JUMP_UP : p->jump_t < 0.7f ? SMACKLE_JUMP_TOP : SMACKLE_JUMP_DOWN;
++	if (p->sleep > 0.0f) return SMACKLE_DOZE_0 + nearest(p->sleep, 4);
++	if (p->gait == ZY_BODY_CRAWL) return SMACKLE_CRAWL_0 + in_step(p->phase, 4);
++	if (p->duck > 0.5f) return SMACKLE_LYING;
++	if (p->gait == ZY_BODY_RUN) return SMACKLE_RUN_0 + in_step(p->phase, 8);
++	if (p->gait == ZY_BODY_WALK) return SMACKLE_WALK_0 + in_step(p->phase, 8);
++	if (p->pant > 0.3f) return SMACKLE_GLAD_0 + (int)(now / PANT_MS % 2u);
++	return SMACKLE_STAND;
+ }
+ 
+-/* The knee: where the lower leg turns as the leg bends */
+-#define KNEE_Y 15.0f
+-#define LEG_LEN 34.0f   /* from the hip to under the paw */
+-
+-/* A leg from its hip, turned `rad`, its lower part bent `bend` more at the
+- * knee (0: a straight leg) */
+-static void leg(grid g, mat m, float hip, float rad, float bend, bool far)
++void zy_body(const zy_body_pose *p, uint32_t now, uint8_t cells[ZY_BODY_ROWS][ZY_BODY_COLS])
+ {
+-	pt lo[N(LEG_LO)];
+-	int i;
++	const uint8_t (*const g)[ZY_BODY_COLS] = smackle_body[picture(p, now)];
++	int top = 0, bottom = ZY_BODY_ROWS, x, y, up = 0;
+ 
+-	m = turned(moved(m, hip, -2), rad);
+-	shape(g, m, LEG_UP, N(LEG_UP), far ? ZY_CAP : ZY_COAT);
+-	if (bend == 0.0f) {
+-		shape(g, m, LEG_LO, N(LEG_LO), far ? ZY_COAT : ZY_BEARD);
+-		return;
+-	}
+-	for (i = 0; i < N(LEG_LO); i++) lo[i] = (pt){ LEG_LO[i].x, LEG_LO[i].y - KNEE_Y };
+-	shape(g, turned(moved(m, 0, KNEE_Y), bend), lo, N(LEG_LO), far ? ZY_COAT : ZY_BEARD);
+-}
+-
+-static float mix(float a, float b, float k)
+-{
+-	return a + (b - a) * k;
+-}
+-
+-/* The legs' hips along him: far fore, far hind, near fore, near hind */
+-static const float HIP[4] = { 30, -30, 24, -36 };
+-
+-/* A step, `at` of the way through it (any number; whole ones are the same
+- * place): the paw is on the ground for `down` of it, going back under him at
+- * the ground's own even pace, then lifts and swings forward. `x` is how far
+- * ahead of its hip it is, to `reach` each way, `up` how high, to `lift`. */
+-static void step(float at, float down, float reach, float lift, float *x, float *up)
+-{
+-	at -= floorf(at);
+-	if (at < down) {
+-		*x = reach * (1.0f - 2.0f * at / down);
+-		*up = 0.0f;
+-	} else {
+-		const float k = (at - down) / (1.0f - down) * PI_F;
+-
+-		*x = -reach * cosf(k);
+-		*up = lift * sinf(k);
+-	}
+-}
+-
+-/* The leg's turn and its knee's bend that put its paw `x` ahead of its hip
+- * and `y` under it, the knee going forward; out of its reach, a straight leg
+- * that way */
+-static void to_paw(float x, float y, float *turn, float *bend)
+-{
+-	const float up = KNEE_Y, lo = LEG_LEN - KNEE_Y;
+-	float d = sqrtf(x * x + y * y), k;
+-
+-	*turn = atan2f(-x, y);
+-	*bend = 0.0f;
+-	if (d >= LEG_LEN) return;
+-	if (d < lo - up + 1.0f) d = lo - up + 1.0f;
+-	k = (up * up + d * d - lo * lo) / (2.0f * up * d);
+-	*turn -= acosf(k > 1.0f ? 1.0f : k);
+-	k = (up * up + lo * lo - d * d) / (2.0f * up * lo);
+-	*bend = PI_F - acosf(k < -1.0f ? -1.0f : k);
+-}
+-
+-/* His gaits: when in a step each leg puts its paw down (far fore, far hind,
+- * near fore, near hind), so no two move as one. A walk is a dog's: a hind
+- * paw, the fore paw of its side, then the other side's two, a quarter of a
+- * step apart, two or three paws always down. A run is a gallop: his hind
+- * paws one after the other, then his fore ones. His hips are `low` lower
+- * than standing, for his knees to bend. */
+-typedef struct { float at[4], down, reach, lift, low; } gait_def;
+-static const gait_def WALK = { { 0.75f, 0.5f, 0.25f, 0.0f }, 2.0f / 3.0f, ZY_WALK_CELLS / 3.0f * ZY_BODY_CELL / BODY_SCALE, 7.0f, 3.0f };
+-static const gait_def RUN = { { 0.38f, 0.86f, 0.5f, 0.0f }, 0.4f, 22.0f, 11.0f, 3.0f };
+-
+-/* How far under his hips the lowest of his paws and his body is, with each
+- * leg at its turn and all of him turned `rock`: where the ground is, so he
+- * stands on his lowest paw (the stretch), as lying keeps every paw out of
+- * the ground */
+-static float lowest(const float turn[4], const float bend[4], float rock)
+-{
+-	const float sr = sinf(rock), cr = cosf(rock);
+-	float low = -1e9f;
+-	int k, i;
+-
+-	for (k = 0; k < 4; k++) {
+-		const float st = sinf(turn[k]), ct = cosf(turn[k]), sb = sinf(bend[k]), cb = cosf(bend[k]);
+-
+-		for (i = 0; i < N(LEG_LO); i++) {
+-			/* the point about the knee, then the leg about the hip */
+-			const float lx = LEG_LO[i].x * cb - (LEG_LO[i].y - KNEE_Y) * sb;
+-			const float ly = KNEE_Y + LEG_LO[i].x * sb + (LEG_LO[i].y - KNEE_Y) * cb;
+-			const float x = HIP[k] + lx * ct - ly * st;
+-			const float y = -2.0f + lx * st + ly * ct;
+-
+-			if (x * sr + y * cr > low) low = x * sr + y * cr;
+-		}
+-	}
+-	for (i = 0; i < N(BODY); i++)
+-		if (BODY[i].x * sr + BODY[i].y * cr > low) low = BODY[i].x * sr + BODY[i].y * cr;
+-	return low;
+-}
+-
+-/* His head's shapes through `part`: his eyes shut or open, his tongue out
+- * as he pants, his mouth wide as he yawns, his ear back */
+-static void head(grid g, mat part, const zy_body_pose *h)
+-{
+-	pt eye[EYE_SIDES], tongue[N(TONGUE)];
+-	int i;
+-
+-	shape(g, part, SKULL, N(SKULL), ZY_COAT);
+-	shape(g, part, CAP, N(CAP), ZY_CAP);
+-	shape(g, part, MUZZLE, N(MUZZLE), ZY_BEARD);
+-	shape(g, part, BEARD, N(BEARD), ZY_BEARD);
+-	if (h->yawn > 0.05f) {
+-		pt jaw[N(YAWN)];
+-
+-		for (i = 0; i < N(YAWN); i++) jaw[i] = (pt){ YAWN[i].x, 3.0f + (YAWN[i].y - 3.0f) * h->yawn };
+-		shape(g, part, jaw, N(YAWN), ZY_INK);
+-		for (i = 0; i < N(TONGUE); i++) tongue[i] = (pt){ TONGUE[i].x - 1.0f, 3.0f + (TONGUE[i].y - 1.0f) * 0.7f * h->yawn };
+-		shape(g, part, tongue, N(TONGUE), ZY_TONGUE);
+-	} else if (h->pant > 0.05f) {
+-		shape(g, part, MOUTH, N(MOUTH), ZY_INK);
+-		for (i = 0; i < N(TONGUE); i++) tongue[i] = (pt){ TONGUE[i].x, 5.0f + (TONGUE[i].y - 5.0f) * h->pant };
+-		shape(g, part, tongue, N(TONGUE), ZY_TONGUE);
+-	}
+-	shape(g, part, BROW, N(BROW), ZY_BEARD);
+-	if (h->shut) {
+-		/* A shut eye is stamped, as the head's is (DESIGN.md 10.1): a dash
+-		 * of three cells of ink on the row through the eye's middle, on
+-		 * cells that are his */
+-		const float ex = part.a * EYE_X + part.c * EYE_Y + part.e, ey = part.b * EYE_X + part.d * EYE_Y + part.f;
+-		const int r = (int)floorf(ey), c0 = (int)lroundf(ex - 1.5f);
+-		int c;
+-
+-		for (c = c0; c < c0 + 3; c++)
+-			if (r >= 0 && r < ZY_BODY_ROWS && c >= 0 && c < ZY_BODY_COLS && g[r][c]) g[r][c] = ZY_INK;
+-	} else {
+-		for (i = 0; i < EYE_SIDES; i++) {
+-			const float t = 2.0f * PI_F * (float)i / EYE_SIDES;
+-
+-			eye[i] = (pt){ EYE_X + cosf(t) * EYE_R, EYE_Y + sinf(t) * EYE_R };
+-		}
+-		shape(g, part, eye, EYE_SIDES, ZY_INK);
+-	}
+-	shape(g, part, NOSE, N(NOSE), ZY_INK);
+-	part = turned(moved(part, 2, -24), h->ear * 1.2f);
+-	shape(g, part, EAR, N(EAR), ZY_CAP);
+-	shape(g, part, EAR_PINK, N(EAR_PINK), ZY_PINK);
+-}
+-
+-/* His cape through `m`, unfurled `k`, streaming `fly`, at `now`: its lining,
+- * the whole cloth, then its near face, the cloth less a cell's depth along
+- * the hem, and its tie at his neck */
+-static void cape(grid g, mat m, float k, float fly, uint32_t now)
+-{
+-	const float t = (float)(now % 100000u);
+-	pt top[CAPE_N], hem[CAPE_N], cloth[2 * CAPE_N];
+-	int i;
+-
+-	for (i = 0; i < CAPE_N; i++) {
+-		const float s = (float)i / (CAPE_N - 1);
+-		const float wave = sinf(t * 0.0377f - s * 5.2f) * (1.5f + 7.0f * s);
+-		const float sway = sinf(t * 0.006f - s * 3.0f) * 1.6f * s;
+-		const pt ft = { CAPE_AT.x - CAPE_FLY * s, CAPE_AT.y - 2.0f * s + wave }, fh = { ft.x, ft.y + 12.0f + 9.0f * s };
+-		pt a = { mix(CAPE_TOP[i].x, ft.x, fly), mix(CAPE_TOP[i].y, ft.y, fly) };
+-		pt b = { mix(CAPE_HEM[i].x + sway * (1.0f - fly), fh.x, fly), mix(CAPE_HEM[i].y, fh.y, fly) };
+-
+-		top[i] = (pt){ mix(CAPE_AT.x, a.x, k), mix(CAPE_AT.y, a.y, k) };
+-		hem[i] = (pt){ mix(CAPE_AT.x, b.x, k), mix(CAPE_AT.y, b.y, k) };
+-	}
+-	for (i = 0; i < CAPE_N; i++) {
+-		cloth[i] = top[i];
+-		cloth[2 * CAPE_N - 1 - i] = hem[i];
+-	}
+-	shape(g, m, cloth, 2 * CAPE_N, ZY_CAPE_IN);
+-	for (i = 0; i < CAPE_N; i++) cloth[2 * CAPE_N - 1 - i].y -= 4.0f;
+-	shape(g, m, cloth, 2 * CAPE_N, ZY_CAPE);
+-	if (k > 0.5f) shape(g, m, CAPE_TIE, N(CAPE_TIE), ZY_CAPE);
+-}
+-
+-/* Asleep, curled up: a round loaf, his tail tucked round him, his head on
+- * his fore paws, his chest rising and falling with his breath */
+-static void curl(const zy_body_pose *h, grid g)
+-{
+-	const float br = 1.0f + 0.06f * h->breath;
+-	mat m = { 1, 0, 0, 1, 0, 0 }, body, part;
+-
+-	m = moved(m, ZY_BODY_COLS / 2.0f, ZY_BODY_ROWS - 1.0f);
+-	m = sized(m, 1.0f / ZY_BODY_CELL, 1.0f / ZY_BODY_CELL);
+-	m = sized(m, BODY_SCALE, BODY_SCALE);
+-	body = sized(m, 1.0f, br);
+-	shape(g, turned(moved(m, -40, -14), -1.75f), TAIL, N(TAIL), ZY_COAT);
+-	shape(g, body, CURL, N(CURL), ZY_COAT);
+-	shape(g, body, CURL_HIP, N(CURL_HIP), ZY_CAP);
+-	shape(g, body, CURL_HIP_IN, N(CURL_HIP_IN), ZY_COAT);
+-	shape(g, m, PAW_HIND, N(PAW_HIND), ZY_BEARD);
+-	shape(g, m, PAW_FORE, N(PAW_FORE), ZY_BEARD);
+-	part = sized(turned(moved(m, 20, -31 * br), 0.12f), 1.08f, 1.08f);
+-	{
+-		zy_body_pose face = *h;
+-
+-		face.shut = true;
+-		face.pant = face.yawn = face.ear = 0.0f;
+-		head(g, part, &face);
+-	}
+-}
+-
+-/* Where each leg goes in the stretch and in flight (fore far, hind far, fore
+- * near, hind near), and how all of him turns: the play bow, his elbows and
+- * forearms down on the ground before him (each fore leg back from the
+- * shoulder to the elbow and bent forward there) and his rump up on straight
+- * hind legs; his hind legs stretched back with his chest up over straight
+- * fore legs; and flying, fore legs ahead and hind legs back */
+-static const float BOW[4] = { 0.7f, -0.46f, 0.8f, -0.36f }, BOW_ROCK = 0.42f, BOW_X = -12.0f;
+-static const float BOW_BEND[4] = { -2.5f, 0.0f, -2.7f, 0.0f };
+-static const float REACH[4] = { 0.05f, 1.25f, -0.05f, 1.45f }, REACH_ROCK = -0.1f, REACH_X = -4.0f;
+-static const float FLY[4] = { -1.4f, 1.35f, -1.55f, 1.5f };
+-
+-void zy_body(const zy_body_pose *h, uint32_t now, uint8_t cells[ZY_BODY_ROWS][ZY_BODY_COLS])
+-{
+-	/* Lying down: his hips come down, his front legs reach out before him
+-	 * and his back legs go back behind him, as a dog lies */
+-	const float lie = h->duck * 1.45f;
+-	const float beat = h->phase * PI_F;
+-	const gait_def *const go = h->air ? NULL : h->gait == ZY_BODY_RUN ? &RUN : h->gait == ZY_BODY_WALK ? &WALK : NULL;
+-	const float sl = h->sleep, bw = h->bow, rc = h->reach, fl = h->fly;
+-	float fn = 0.0f, ff = 0.0f, bn = 0.0f, bf = 0.0f, bob, rock, hip_h, turn_head;
+-	float knee[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   /* far fore, far hind, near fore, near hind */
+-	mat m = { 1, 0, 0, 1, 0, 0 }, part, chest;
+-	int i;
+-
+-	memset(cells, ZY_NONE, ZY_BODY_ROWS * ZY_BODY_COLS);
+-	if (h->curled) {
+-		curl(h, cells);
+-		return;
+-	}
+-	/* a crawl, on his belly: each leg reaches on past where lying puts it
+-	 * and comes back, in the walk's order, so no leg comes in under him to
+-	 * lift him */
+-	if (h->gait == ZY_BODY_CRAWL && !h->air) {
+-		fn = -0.15f - 0.15f * sinf(beat); bn = 0.15f - 0.15f * cosf(beat);
+-		ff = -0.15f + 0.15f * sinf(beat); bf = 0.15f + 0.15f * cosf(beat);
+-	}
+-	if (h->air) { fn = ff = -0.95f; bn = bf = 0.85f; }
+-	fn -= lie; ff -= lie; bn += lie * 0.92f; bf += lie * 0.92f;
+-	/* the stretch and the flight: each leg on its way to its place in them */
+-	if (bw > 0.0f) { ff = mix(ff, BOW[0], bw); bf = mix(bf, BOW[1], bw); fn = mix(fn, BOW[2], bw); bn = mix(bn, BOW[3], bw); }
+-	if (rc > 0.0f) { ff = mix(ff, REACH[0], rc); bf = mix(bf, REACH[1], rc); fn = mix(fn, REACH[2], rc); bn = mix(bn, REACH[3], rc); }
+-	if (fl > 0.0f) { ff = mix(ff, FLY[0], fl); bf = mix(bf, FLY[1], fl); fn = mix(fn, FLY[2], fl); bn = mix(bn, FLY[3], fl); }
+-	/* ...as far as the lowest of his legs lets them: no paw under the ground */
+-	hip_h = 34.0f * cosf(lie);
+-	if (h->duck > 0.0f) {
+-		const float turn[4] = { fn, ff, bn, bf };
+-		int k;
+-
+-		for (k = 0; k < 4; k++)
+-			for (i = 0; i < N(LEG_LO); i++) {
+-				const float low = LEG_LO[i].x * sinf(turn[k]) + LEG_LO[i].y * cosf(turn[k]) - 2.0f;
+-
+-				if (low > hip_h) hip_h = low;
++	memcpy(cells, g, ZY_BODY_ROWS * ZY_BODY_COLS);
++	if (!p->air) return;
++	/* His height in a jump is the pose's, whatever the picture has, and all
++	 * of him stays inside the grid */
++	for (y = 0; y < ZY_BODY_ROWS; y++)
++		for (x = 0; x < ZY_BODY_COLS; x++)
++			if (g[y][x]) {
++				if (bottom == ZY_BODY_ROWS) top = y;
++				bottom = y;
++				break;
+ 			}
+-	}
+-	/* his breath at rest (zyper-breathe), a bob in step (low, crawling),
+-	 * nothing in the air */
+-	bob = h->air || fl > 0.0f ? 0.0f
+-	      : h->gait == ZY_BODY_CRAWL ? -1.2f * fabsf(sinf(beat))
+-	      : h->gait == ZY_BODY_RUN ? -2.0f + 2.0f * cosf(beat - 0.9f)
+-	      : h->gait == ZY_BODY_WALK ? -1.0f + cosf(2.0f * beat)
+-	      : sinf((float)(now % DS_MS_ZYPER_BREATHE) / (float)DS_MS_ZYPER_BREATHE * 2.0f * PI_F) * 0.8f * (1.0f - h->duck);
+-	rock = h->air ? (h->jump_t - 0.5f) * 0.24f
+-	       : h->gait == ZY_BODY_RUN ? sinf(beat) * 0.05f : 0.0f;
+-	rock += h->rock + BOW_ROCK * bw + REACH_ROCK * rc;
+-	/* walking and running, each paw goes where its step has it, from his
+-	 * hips as high as they are now: a paw that is down stays on the ground */
+-	if (go && fl <= 0.0f && lie <= 0.0f) {
+-		float *const turn[4] = { &ff, &bf, &fn, &bn };
+-		int k;
+-
+-		hip_h -= go->low;
+-		for (k = 0; k < 4; k++) {
+-			float x, up;
+-
+-			step(h->phase * 0.5f - go->at[k], go->down, go->reach, go->lift, &x, &up);
+-			to_paw(x, LEG_LEN - go->low - bob - up - HIP[k] * rock, turn[k], &knee[k]);
+-		}
+-	}
+-	/* the stretch stands on its lowest paw; flying, his hips stay where
+-	 * standing has them, so all of him is inside the grid */
+-	if (bw > 0.0f || rc > 0.0f) {
+-		const float turn[4] = { ff, bf, fn, bn };
+-		const float bend[4] = { BOW_BEND[0] * bw, BOW_BEND[1] * bw, BOW_BEND[2] * bw, BOW_BEND[3] * bw };
+-		const float low = lowest(turn, bend, rock);
+-
+-		hip_h = mix(hip_h, low, bw + rc > 1.0f ? 1.0f : bw + rc);
+-		bob *= 1.0f - (bw + rc > 1.0f ? 1.0f : bw + rc);
+-	}
+-
+-	m = moved(m, ZY_BODY_COLS / 2.0f, ZY_BODY_ROWS - 1.0f);
+-	m = sized(m, 1.0f / ZY_BODY_CELL, 1.0f / ZY_BODY_CELL);
+-	m = moved(m, 0, -h->jy);
+-	m = sized(m, BODY_SCALE, BODY_SCALE * h->squash);
+-	/* ...and back a little in the stretch, his head inside the grid */
+-	m = turned(moved(m, BOW_X * bw + REACH_X * rc, -hip_h + bob), rock);
+-
+-	leg(cells, m, HIP[0], ff, knee[0] + BOW_BEND[0] * bw, true);
+-	leg(cells, m, HIP[1], bf, knee[1], true);
+-	/* the tail: wagging; dozing off, laid back; in the bow, up; stretched
+-	 * back with his hind legs, and streaming as he flies */
+-	part = turned(moved(m, -44, -24), -0.15f + sinf((float)(now % 100000u) * 0.022f) * 0.5f * h->wag
+-	                                  - 1.0f * sl - BOW_ROCK * bw - 0.5f * rc - 0.9f * fl);
+-	shape(cells, part, TAIL, N(TAIL), ZY_COAT);
+-	/* asleep, his chest rises and falls with his breath */
+-	chest = sl > 0.0f ? sized(m, 1.0f, 1.0f + 0.07f * h->breath * sl) : m;
+-	shape(cells, chest, BODY, N(BODY), ZY_COAT);
+-	shape(cells, chest, NECK, N(NECK), ZY_COAT);
+-	if (sl > 0.3f) shape(cells, m, NECK_LOW, N(NECK_LOW), ZY_COAT);
+-	if (h->cape > 0.0f) cape(cells, m, h->cape, h->cape_fly, now);
+-	leg(cells, m, HIP[2], fn, knee[2] + BOW_BEND[2] * bw, false);
+-	leg(cells, m, HIP[3], bn, knee[3], false);
+-
+-	/* his head: dozing off, down onto his paws; in the bow, held up against
+-	 * the bow's turn and up more as he yawns; up as he stretches his hind
+-	 * legs, and as he flies */
+-	turn_head = -h->pitch * 0.55f - (h->gait == ZY_BODY_RUN ? 0.06f : 0.0f) + h->duck * 0.12f + 0.16f * sl
+-	            - (0.3f + 0.3f * h->yawn) * bw + 0.05f * rc - 0.25f * fl;
+-	part = turned(moved(m, 33.0f + 3.0f * sl, -43.0f + 17.0f * sl), turn_head);
+-	part = sized(part, 1.14f, 1.14f);
+-	head(cells, part, h);
++	up = (int)lroundf(p->jy / ZY_BODY_CELL) - (ZY_BODY_ROWS - 3 - bottom);
++	if (up > top) up = top;
++	memset(cells, ZY_NONE, ZY_BODY_ROWS * ZY_BODY_COLS);
++	for (y = 0; y < ZY_BODY_ROWS; y++)
++		if (y + up >= 0 && y + up < ZY_BODY_ROWS) memcpy(cells[y], g[y + up], ZY_BODY_COLS);
+ }
+ 
+ /* ---- his z's ----------------------------------------------------------------------- */
+@@ -477,10 +76,10 @@
+ void zy_body_zee_cell(int *col, int *row)
+ {
+ 	*col = 31;
+-	*row = 27;
++	*row = 25;
+ }
+ 
+-/* z, z and Z, by row, top first: the beard's white */
++/* z, z and Z, by row, top first */
+ static const char *const ZEE[ZY_ZEES][6] = {
+ 	{ "1111", "0010", "0100", "1111" },
+ 	{ "11111", "00010", "00100", "01000", "11111" },
+@@ -496,11 +95,12 @@
+ 	memset(c, ZY_NONE, ZY_ZEE_MAX * ZY_ZEE_MAX);
+ 	for (y = 0; y < rows; y++)
+ 		for (x = 0; x < cols; x++)
+-			if (ZEE[n][y][x] == '1') c[y + 1][x + 1] = ZY_BEARD;
++			if (ZEE[n][y][x] == '1') c[y + 1][x + 1] = ZY_LIGHT;
+ 	*w = cols + 2;
+ 	*h = rows + 2;
+ 	zy_outline(&c[0][0], *w, *h, ZY_ZEE_MAX);
+ }
++
+ 
+ float zy_zee_at(int i, uint32_t t, int *dx, int *dy)
+ {
+--- a/src/zyperdraw.c
++++ b/src/zyperdraw.c
+@@ -211,8 +211,7 @@
+  * shadows are (blur_shadow_size, blur_box3_by), and kept as a white texture
+  * whose alpha is the shadow, tinted **ink** as it is drawn. The tongue, the
+  * eyes and the brows are all inside his outline, so his rest pose casts the
+- * shadow of every pose but for the tilt, and that is drawn by turning the
+- * texture about his origin as he turns. Under a 20-unit blur a cell's step
++ * shadow of every pose. Under a 20-unit blur a cell's step
+  * is gone: the shadow is soft, as the lab's was.
+  *
+  * Its blur is baked, so it is the shadow of one drawn size: one each for
+@@ -319,6 +318,7 @@
+ 	int i, n, cpx, gx, gy;
+ 	float ox, oy;
+ 
++	(void)tilt;   /* his pictures are not turned, so neither is it */
+ 	if (theme_index() != DS_LIGHT || !(k > 0.0f)) return;
+ 	if ((i = zyper_shadow_for(r, h)) < 0 || !zyper_sh[i].tex) return;
+ 	if (k > 1.0f) k = 1.0f;
+@@ -332,7 +332,7 @@
+ 	SDL_RenderCopyExF(r, zyper_sh[i].tex, NULL,
+ 	                  &(SDL_FRect){ ox - zyper_sh[i].ox, oy - zyper_sh[i].oy + DS_SHADOW_FOCUS_SMALL_Y,
+ 	                                zyper_sh[i].w, zyper_sh[i].hh },
+-	                  tilt, &(SDL_FPoint){ zyper_sh[i].ox, zyper_sh[i].oy },
++	                  0.0, &(SDL_FPoint){ zyper_sh[i].ox, zyper_sh[i].oy },
+ 	                  SDL_FLIP_NONE);
+ }
+ 
+--- a/src/zyperhead.c
++++ b/src/zyperhead.c
+@@ -1,184 +1,69 @@
+ /* SPDX-License-Identifier: GPL-3.0-only */
+-/* Zyper's head as pixel art: see zyper.h. This is design/tools/zyperdef.py's
+- * head() and cells() in C, operation for operation and in doubles, so a
+- * frame here is the definition's cell for cell (tools/zyperhead-check.c
+- * holds the two to it over thousands of poses and sizes). A multiply and an
+- * add are not fused into one: that rounds once where Python rounds twice,
+- * and would move a cell where a sample falls on an edge. */
+-#if defined(__clang__)
+-#pragma STDC FP_CONTRACT OFF
+-#elif defined(__GNUC__)
+-#pragma GCC optimize("fp-contract=off")
+-#endif
+-
+-#define ZYPER_SHAPES
++/* Smackle's head: which of his pictures shows a pose, and at what size. The
++ * pictures are in src/smackle-sprites.h, which smackle-art.py makes. */
+ #include "zyper.h"
+ 
+ #include <math.h>
+-#include <stdlib.h>
+ #include <string.h>
+ 
+-const uint32_t zy_rgb[ZY_COLORS] = ZS_RGB;
++#define SMACKLE_HEADS
++#include "smackle-sprites.h"
+ 
+-#define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
+-#define MOST 24            /* points in a shape, at most */
+-#define SHAPES 13          /* head()'s fifteen less the eyes */
++const uint32_t zy_rgb[ZY_COLORS] = SMACKLE_RGB;
+ 
+-enum { I_TONGUE = 14, I_MOUTH = 12 };
+-
+-typedef struct {
+-	uint8_t kind;          /* ZY_ color */
+-	int     i;             /* its place in head()'s list */
+-	int     n;
+-	zs_pt   p[MOST];
+-	double  x0, y0, x1, y1;
+-} shape;
+-
+-static double rad(double deg)
++static int round_to(double v)
+ {
+-	return deg * (M_PI / 180.0);
++	return (int)floor(v + 0.5);
+ }
+ 
+-static double jround(double v)
+-{
+-	return floor(v + 0.5);
+-}
+-
+-static void put(shape *s, uint8_t kind, int i, const zs_pt *p, int n)
+-{
+-	s->kind = kind;
+-	s->i = i;
+-	s->n = n;
+-	memcpy(s->p, p, (size_t)n * sizeof *p);
+-}
+-
+-/* head()'s mirror: the points in the other order, x the other way */
+-static void mirror(shape *s, uint8_t kind, int i, const shape *of, double dy)
+-{
+-	int k;
+-
+-	s->kind = kind;
+-	s->i = i;
+-	s->n = of->n;
+-	for (k = 0; k < of->n; k++) {
+-		s->p[k].x = -of->p[of->n - 1 - k].x;
+-		s->p[k].y = of->p[of->n - 1 - k].y - dy;
+-	}
+-}
+-
+-static void swing(shape *s, double deg)
+-{
+-	const double c = cos(rad(deg)), sn = sin(rad(deg));
+-	const double ax = ZS_EAR_FOLD_X, ay = ZS_EAR_FOLD_Y;
+-	int k;
+-
+-	for (k = 0; k < s->n; k++) {
+-		const double x = s->p[k].x, y = s->p[k].y;
+-
+-		s->p[k].x = (x - ax) * c - (y - ay) * sn + ax;
+-		s->p[k].y = (x - ax) * sn + (y - ay) * c + ay;
+-	}
+-}
+-
+-/* head(), less the eyes: its shapes back to front, in a pose */
+-static int head(const zy_look *o, double tongue, double mouth, shape *S)
+-{
+-	const double tilt = o->tilt;
+-	const double lift = ZS_BROW_LIFT * (tilt / ZS_TILT);
+-	const double shut = fmax(fmin(1.0, mouth), 1.0 - tongue);
+-	const double tx = ZS_TONGUE_X + o->tdx;
+-	int n = 0, k;
+-
+-	put(&S[n++], ZY_COAT, 0, zs_coat, N(zs_coat));
+-	put(&S[n++], ZY_CAP, 1, zs_cap, N(zs_cap));
+-	put(&S[n], ZY_CAP, 2, zs_ear, N(zs_ear));
+-	put(&S[n + 2], ZY_PINK, 4, zs_pink, N(zs_pink));
+-	if (o->ears) {
+-		swing(&S[n], o->ears);
+-		swing(&S[n + 2], o->ears);
+-	}
+-	mirror(&S[n + 1], ZY_CAP, 3, &S[n], 0.0);
+-	mirror(&S[n + 3], ZY_PINK, 5, &S[n + 2], 0.0);
+-	n += 4;
+-	put(&S[n++], ZY_BEARD, 6, zs_bridge, N(zs_bridge));
+-	put(&S[n++], ZY_BEARD, 9, zs_brow, N(zs_brow));
+-	mirror(&S[n], ZY_BEARD, 10, &S[n - 1], lift);
+-	n++;
+-	put(&S[n++], ZY_BEARD, 11, zs_beard, N(zs_beard));
+-	put(&S[n], ZY_INK, I_MOUTH, zs_mouth, N(zs_mouth));
+-	if (shut > 0)
+-		for (k = 0; k < S[n].n; k++)
+-			S[n].p[k].y = ZS_MOUTH_Y + (S[n].p[k].y - ZS_MOUTH_Y) * (1.0 - ZS_MOUTH_SHUT * shut);
+-	n++;
+-	put(&S[n++], ZY_INK, 13, zs_nose, N(zs_nose));
+-	put(&S[n], ZY_TONGUE, I_TONGUE, zs_tongue, N(zs_tongue));
+-	for (k = 0; k < S[n].n; k++) {
+-		S[n].p[k].x = tx + S[n].p[k].x;
+-		S[n].p[k].y = ZS_TONGUE_Y0 + (S[n].p[k].y - ZS_TONGUE_Y0) * tongue;
+-	}
+-	n++;
+-	if (tilt != 0.0) {
+-		const double c = cos(rad(tilt)), sn = sin(rad(tilt));
+-		int i;
+-
+-		for (i = 0; i < n; i++)
+-			for (k = 0; k < S[i].n; k++) {
+-				const double x = S[i].p[k].x, y = S[i].p[k].y;
+-
+-				S[i].p[k].x = x * c - y * sn;
+-				S[i].p[k].y = x * sn + y * c;
+-			}
+-	}
+-	return n;
+-}
+-
+-static int crossings(const shape *s, double y, double *out)
+-{
+-	int i, j = s->n - 1, m = 0;
+-
+-	for (i = 0; i < s->n; i++) {
+-		const double xi = s->p[i].x, yi = s->p[i].y, xj = s->p[j].x, yj = s->p[j].y;
+-
+-		if ((yi > y) != (yj > y))
+-			out[m++] = (xj - xi) * (y - yi) / (yj - yi) + xi;
+-		j = i;
+-	}
+-	return m;
+-}
+-
++/* Poses that show the same picture give the same look, so one is kept */
+ zy_look zy_look_at(const zr_pose *p)
+ {
+-	zy_look o;
+-	int t = (int)jround(p->tongue * 8.0f);
++	const int tilt = round_to(p->tilt), ears = round_to(fabsf(p->ears));
++	zy_look o = zy_rest();
+ 
+-	memset(&o, 0, sizeof o);
+-	o.tilt = (int)jround(p->tilt / 2.0f) * 2;
+-	o.tongue = t < 0 ? 0 : t > 8 ? 8 : t;
+-	o.ears = (int)jround(p->ears);
++	o.tilt = tilt >= ZY_SAD_TILT ? ZY_SAD_TILT : tilt <= ZY_WRONG_TILT ? ZY_WRONG_TILT : 0;
++	o.ears = ears >= 9 ? 2 : ears >= 3 ? 1 : 0;
+ 	o.asleep = p->mouth >= 0.5f;
+ 	o.squash = p->squash < 0.985f;
+ 	o.shut = p->blink >= 0.5f;
+ 	o.pant = p->tongue > 0.5f && p->pant > 0.5f;
+-	o.outline = true;
+ 	return o;
+ }
+ 
++static int picture(const zy_look *o)
++{
++	if (o->asleep) return SMACKLE_ASLEEP;
++	if (o->tilt >= ZY_SAD_TILT) return SMACKLE_SAD;
++	if (o->tilt <= ZY_WRONG_TILT) return SMACKLE_WRONG;
++	if (o->squash) return SMACKLE_LANDING;
++	if (o->ears) return o->ears >= 2 ? SMACKLE_EARS_2 : SMACKLE_EARS_1;
++	if (o->pant) return SMACKLE_HAPPY;
++	return o->shut ? SMACKLE_BLINK : SMACKLE_REST;
++}
++
++/* The whole number of pixels a cell that comes nearest to `h` units and is at
++ * most a sixteenth over. The large picture, unless it is a sixth too small. */
+ void zy_grid(float h, float sc, int *n, int *cpx)
+ {
+-	const double cref = h <= 80.0f ? 2.0 : h <= 160.0f ? 3.0 : 4.0;
+-	const int k = (int)jround(ZS_VW * h * 0.625 / (ZS_ZH * cref));
+-	const int c = (int)jround(cref / 0.625 * sc);
++	const float want = h * sc, most = want * 17.0f / 16.0f;
++	const int large = (int)floorf(most / SMACKLE_LARGE_ROWS), small = (int)floorf(most / SMACKLE_SMALL_ROWS);
+ 
+-	*n = k > 10 ? k : 10;
+-	*cpx = c > 1 ? c : 1;
++	if ((float)(large * SMACKLE_LARGE_ROWS) >= want * 5.0f / 6.0f || (large > 0 && small <= large)) {
++		*n = SMACKLE_LARGE_W;
++		*cpx = large;
++	} else {
++		*n = SMACKLE_SMALL_W;
++		*cpx = small > 1 ? small : 1;
++	}
+ }
+ 
+ void zy_origin(int n, int cpx, float sc, float cx, float cy, int *x, int *y)
+ {
+-	const double u = ZS_VW / n, k = ((double)cpx / sc) / u;
++	const float k = zy_unit(n, cpx, sc);
+ 
+-	*x = (int)jround((cx + (ZS_VX - ZS_ZCX) * k) * sc);
+-	*y = (int)jround((cy + (ZS_VY - ZS_ZCY) * k) * sc);
++	*x = round_to((cx + (ZYPER_VX - ZYPER_CX) * k) * sc);
++	*y = round_to((cy + (ZYPER_VY - ZYPER_CY) * k) * sc);
+ }
+ 
+ void zy_outline(uint8_t *c, int w, int h, int stride)
+@@ -194,210 +79,25 @@
+ #undef ON
+ }
+ 
+-/* The cell at (x, y) of `f`, or none past its edges */
+-static uint8_t at(const zy_frame *f, int x, int y)
++/* A picture at its own size, or on another number of cells while he pops in */
++bool zy_head(int n, const zy_look *o, zy_frame *f)
+ {
+-	return x >= 0 && y >= 0 && x < f->w && y < f->h ? f->c[y][x] : ZY_NONE;
+-}
+-
+-static void set(zy_frame *f, int x, int y, uint8_t c)
+-{
+-	if (at(f, x, y)) f->c[y][x] = c;
+-}
+-
+-/* A shut mouth, its lower edge corner to corner, as a joined line of cells */
+-static void mouth_line(zy_frame *f, const shape *m, double u)
+-{
+-	int k;
+-
+-	/* from the second point round to the first */
+-	for (k = 0; k < m->n - 1; k++) {
+-		const zs_pt a = m->p[k + 1], b = m->p[(k + 2) % m->n];
+-		int x = (int)floor((a.x - ZS_VX) / u - f->i0), y = (int)floor((a.y - ZS_VY) / u - f->j0);
+-		const int x1 = (int)floor((b.x - ZS_VX) / u - f->i0), y1 = (int)floor((b.y - ZS_VY) / u - f->j0);
+-		const int dx = abs(x1 - x), dy = -abs(y1 - y), stx = x < x1 ? 1 : -1, sty = y < y1 ? 1 : -1;
+-		int e = dx + dy;
+-
+-		for (;;) {
+-			const uint8_t c = at(f, x, y);
+-			const int e2 = 2 * e;
+-
+-			if (c && c != ZY_TONGUE) f->c[y][x] = ZY_INK;
+-			if (x == x1 && y == y1) break;
+-			if (e2 >= dy) { e += dy; x += stx; }
+-			if (e2 <= dx) { e += dx; y += sty; }
+-		}
+-	}
+-}
+-
+-/* An eye may meet the nose or the mouth at a corner, never along a side */
+-static bool clean(const zy_frame *f, int ax, int ay, int eh)
+-{
++	const bool small = n < (SMACKLE_LARGE_W + SMACKLE_SMALL_W) / 2;
++	const int w = small ? SMACKLE_SMALL_W : SMACKLE_LARGE_W, h = small ? SMACKLE_SMALL_H : SMACKLE_LARGE_H;
++	const int p = picture(o);
+ 	int x, y;
+ 
+-	for (y = ay - 1; y <= ay + eh; y++)
+-		for (x = ax - 1; x <= ax + 2; x++) {
+-			const bool in = y >= ay && y < ay + eh && x >= ax && x < ax + 2;
+-			const bool corner = (y == ay - 1 || y == ay + eh) && (x == ax - 1 || x == ax + 2);
+-
+-			if (in && !at(f, x, y)) return false;
+-			if (!in && !corner && at(f, x, y) == ZY_INK) return false;
+-		}
+-	return true;
+-}
+-
+-static bool light(const zy_frame *f, int x, int y)
+-{
+-	const uint8_t c = at(f, x, y);
+-
+-	return c == ZY_BEARD || c == ZY_SHINE;
+-}
+-
+-bool zy_head(int n, const zy_look *o, zy_frame *f)
+-{
+-	static shape S[SHAPES];
+-	const double u = ZS_VW / n, tongue = o->tongue / 8.0, mouth = o->asleep ? 1.0 : 0.0;
+-	const double sq = o->squash ? ZS_SQUASH : 1.0, wide = sq != 1.0 ? 1.0 / sqrt(sq) : 1.0;
+-	const double chin = ZS_ZCY + ZS_ZH / 2.0;
+-	const double shutby = fmax(fmin(1.0, mouth), 1.0 - tongue);
+-	const bool big = n >= 30;
+-	double X0 = 1e9, Y0 = 1e9, X1 = -1e9, Y1 = -1e9, cr[MOST], xs[4 * ZY_MAX];
+-	uint8_t row[4][4 * ZY_MAX];
+-	shape *mline = NULL, mouth_shape;
+-	int ns, i, k, px, py, sx, sy, side;
+-
+-	if (n < 3) return false;
+-	ns = head(o, tongue, mouth, S);
+-	if (o->pant)
+-		for (k = 0; k < S[ns - 1].n; k++) S[ns - 1].p[k].y = S[ns - 1].p[k].y + u;
+-	if (o->tongue == 0) ns--;
+-	for (i = 0; i < ns; i++) {
+-		shape *s = &S[i];
+-
+-		if (sq != 1.0)
+-			for (k = 0; k < s->n; k++) {
+-				s->p[k].x = ZS_ZCX + (s->p[k].x - ZS_ZCX) * wide;
+-				s->p[k].y = chin + (s->p[k].y - chin) * sq;
+-			}
+-		s->x0 = s->x1 = s->p[0].x;
+-		s->y0 = s->y1 = s->p[0].y;
+-		for (k = 1; k < s->n; k++) {
+-			s->x0 = fmin(s->x0, s->p[k].x); s->x1 = fmax(s->x1, s->p[k].x);
+-			s->y0 = fmin(s->y0, s->p[k].y); s->y1 = fmax(s->y1, s->p[k].y);
+-		}
+-	}
+-	/* A mouth thinner than a cell, shut or nearly, is drawn as a line after */
+-	if (ZS_MOUTH_DEPTH * (1.0 - ZS_MOUTH_SHUT * shutby) * sq < u) {
+-		for (i = 0; i < ns && S[i].i != I_MOUTH; i++) {}
+-		mouth_shape = S[i];
+-		mline = &mouth_shape;
+-		memmove(&S[i], &S[i + 1], (size_t)(ns - i - 1) * sizeof S[0]);
+-		ns--;
+-	}
+-	for (i = 0; i < ns; i++) {
+-		X0 = fmin(X0, S[i].x0); Y0 = fmin(Y0, S[i].y0);
+-		X1 = fmax(X1, S[i].x1); Y1 = fmax(Y1, S[i].y1);
+-	}
++	if (n < 3 || n > ZY_MAX) return false;
+ 	f->n = n;
+-	f->i0 = (int)floor((X0 - ZS_VX) / u) - 1;
+-	f->j0 = (int)floor((Y0 - ZS_VY) / u) - 1;
+-	f->w = (int)ceil((X1 - ZS_VX) / u) + 1 - f->i0;
+-	f->h = (int)ceil((Y1 - ZS_VY) / u) + 1 - f->j0;
+-	if (f->w > ZY_MAX || f->h > ZY_MAX) return false;
++	f->i0 = f->j0 = 0;
++	f->w = n;
++	f->h = (h * n + w - 1) / w;
+ 	memset(f->c, 0, sizeof f->c);
++	for (y = 0; y < f->h; y++)
++		for (x = 0; x < n; x++) {
++			const int sx = (2 * x + 1) * w / (2 * n), sy = (2 * y + 1) * w / (2 * n);
+ 
+-	for (px = 0; px < f->w; px++)
+-		for (sx = 0; sx < 4; sx++)
+-			xs[4 * px + sx] = ZS_VX + ((double)(f->i0 + px) + (sx + 0.5) / 4) * u;
+-	for (py = 0; py < f->h; py++) {
+-		/* each sample takes the last shape it is in, back to front */
+-		for (sy = 0; sy < 4; sy++) {
+-			const double y = ZS_VY + ((double)(f->j0 + py) + (sy + 0.5) / 4) * u;
+-
+-			memset(row[sy], 0, (size_t)(4 * f->w));
+-			for (i = 0; i < ns; i++) {
+-				const shape *s = &S[i];
+-				int m, j;
+-
+-				if (!(s->y0 <= y && y <= s->y1)) continue;
+-				m = crossings(s, y, cr);
+-				for (j = 0; j < 4 * f->w; j++) {
+-					const double x = xs[j];
+-					int c, odd = 0;
+-
+-					if (!(s->x0 <= x && x <= s->x1)) continue;
+-					for (c = 0; c < m; c++) odd ^= x < cr[c];
+-					if (odd) row[sy][j] = s->kind;
+-				}
+-			}
++			if (sy < h) f->c[y][x] = small ? smackle_small[p][sy][sx] : smackle_large[p][sy][sx];
+ 		}
+-		/* a cell is the color most of its 16 are, the first seen of two as
+-		 * many; empty under 7; the ink from 4, the tongue from 5 */
+-		for (px = 0; px < f->w; px++) {
+-			uint8_t order[ZY_COLORS];
+-			int cnt[ZY_COLORS] = { 0 }, seen = 0, cov = 0;
+-
+-			for (sy = 0; sy < 4; sy++)
+-				for (sx = 0; sx < 4; sx++) {
+-					const uint8_t c = row[sy][4 * px + sx];
+-
+-					if (!c) continue;
+-					if (!cnt[c]) order[seen++] = c;
+-					cnt[c]++;
+-					cov++;
+-				}
+-			if (cov >= 7) {
+-				int best = -1;
+-				uint8_t col = ZY_NONE;
+-
+-				for (k = 0; k < seen; k++)
+-					if (cnt[order[k]] > best) { best = cnt[order[k]]; col = order[k]; }
+-				if (cnt[ZY_INK] >= 4) col = ZY_INK;
+-				else if (cnt[ZY_TONGUE] >= 5) col = ZY_TONGUE;
+-				f->c[py][px] = col;
+-			}
+-		}
+-	}
+-	if (mline) mouth_line(f, mline, u);
+-
+-	/* The eyes, stamped where the sampled eye is, a little out and up */
+-	for (side = -1; side <= 1; side += 2) {
+-		const double c = cos(rad(o->tilt)), sn = sin(rad(o->tilt));
+-		const double ex0 = side * ZS_EYE_X, ey0 = ZS_EYE_Y;
+-		double ex = ex0 * c - ey0 * sn, ey = ex0 * sn + ey0 * c, cx, cy;
+-
+-		if (sq != 1.0) {
+-			ex = ZS_ZCX + (ex - ZS_ZCX) * wide;
+-			ey = chin + (ey - chin) * sq;
+-		}
+-		cx = (ex - ZS_VX) / u - f->i0 + side * 0.7;
+-		cy = (ey - ZS_VY) / u - f->j0 - 0.6;
+-		if (o->shut) {
+-			const int y = (int)jround(cy), x0 = (int)jround(cx - (big ? 1.5 : 1.0));
+-			int x;
+-
+-			for (x = x0; x < x0 + (big ? 3 : 2); x++) set(f, x, y, ZY_INK);
+-			if (big) set(f, x0 + (side < 0 ? 0 : 2), y - 1, ZY_INK);
+-		} else {
+-			static const int fit[6][2] = { { 0, 0 }, { 1, 0 }, { 0, -1 }, { 1, -1 }, { 0, 1 }, { 1, 1 } };
+-			const int eh = big ? 3 : 2;
+-			int x0 = (int)jround(cx - 1.0), y0 = (int)jround(cy - (big ? 1.5 : 1.0)), x, y;
+-
+-			for (k = 0; k < 6; k++) {
+-				const int dx = fit[k][0] * side, dy = fit[k][1];
+-
+-				if (clean(f, x0 + dx, y0 + dy, eh)) {
+-					x0 += dx;
+-					y0 += dy;
+-					break;
+-				}
+-			}
+-			for (y = y0; y < y0 + eh; y++)
+-				for (x = x0; x < x0 + 2; x++) set(f, x, y, ZY_INK);
+-			/* the light cell needs dark round it: none where it meets a brow */
+-			if (big && !light(f, x0, y0 - 1) && !light(f, x0 - 1, y0)) set(f, x0, y0, ZY_SHINE);
+-		}
+-	}
+-	if (o->outline) zy_outline(&f->c[0][0], f->w, f->h, ZY_MAX);
+ 	return true;
+ }
+--- a/src/zypermark.h
++++ b/src/zypermark.h
+@@ -1,162 +1,18 @@
+-/* Zyper's head, the shapes his pixel head is made of. Generated by
+- * design/tools/genzyper.py from design/tools/zyperdef.py, which is the definition: edit
+- * that and rerun it. tools/checkmark.py fails when this file and the
+- * definition disagree, and tools/zyperhead-check.c when src/zyperhead.c's
+- * cells and the definition's do.
++/* SPDX-License-Identifier: GPL-3.0-only */
++/* The size of Smackle's head, in cells of its large pictures. ZYPER_H and
++ * ZYPER_W are its extent at rest, and (ZYPER_CX, ZYPER_CY) its middle from the
++ * middle of the picture. ZYPER_VX, ZYPER_VY and ZYPER_VW are the picture's
++ * corner and width. The names are those the launcher's code uses.
+  *
+- * ZYPER_H and ZYPER_W are his resting extent, tilted ZYPER_TILT_DEG, which
+- * a caller sizes and places him by, and (ZYPER_CX, ZYPER_CY) its middle,
+- * in design units about the head's origin. The shapes, for
+- * src/zyperhead.c alone (ZYPER_SHAPES), are untilted with the tongue out,
+- * the ears still and the mouth open, posed there as head() poses them: an
+- * ear, a pink and a brow, each other one their mirror, and the tongue as
+- * offsets from where it hangs. */
+-#define ZYPER_TILT_DEG 10.0f
+-#define ZYPER_H 250.6f
+-#define ZYPER_W 236.9f
+-#define ZYPER_CX 9.900f
+-#define ZYPER_CY 6.204f
+-/* The grid's frame: his resting extent and 6 units round it, to a tenth */
+-#define ZYPER_VX (-114.6f)
+-#define ZYPER_VY (-125.1f)
+-#define ZYPER_VW 248.9f
+-
+-#ifdef ZYPER_SHAPES
+-#define ZS_VX (-114.6)
+-#define ZS_VY (-125.1)
+-#define ZS_VW (248.9)
+-#define ZS_ZCX (9.9)
+-#define ZS_ZCY (6.204)
+-#define ZS_ZH (250.6)
+-#define ZS_TILT (10.0)
+-#define ZS_BROW_LIFT (8.0)
+-#define ZS_TONGUE_Y0 (54.0)
+-#define ZS_TONGUE_X (12.0)
+-#define ZS_MOUTH_Y (44.0)
+-#define ZS_MOUTH_SHUT (0.9)
+-#define ZS_EAR_FOLD_X (-50.0)
+-#define ZS_EAR_FOLD_Y (-100.0)
+-#define ZS_EYE_X (32.0)
+-#define ZS_EYE_Y (-22.0)
+-#define ZS_SQUASH (0.94)
+-/* Where the tongue hangs, ZS_TONGUE_X, is head()'s; and its mouth, as
+- * thick as ZS_MOUTH_DEPTH below its top line when open */
+-#define ZS_MOUTH_DEPTH (34.0)
+-/* The cells' colors, 0xRRGGBB, in src/zyper.h's order */
+-#define ZS_RGB { 0, 0x969998, 0x525658, 0xDE929E, 0xE4E2D8, 0x111310, 0xD67692, 0x2B2D2C, 0xF5F4EE }
+-
+-typedef struct { double x, y; } zs_pt;
+-static const zs_pt zs_coat[] = {
+-	{ -78.0, -96.0 },
+-	{ 78.0, -96.0 },
+-	{ 92.0, -60.0 },
+-	{ 92.0, 28.0 },
+-	{ -92.0, 28.0 },
+-	{ -92.0, -60.0 },
+-};
+-static const zs_pt zs_cap[] = {
+-	{ -78.0, -96.0 },
+-	{ 78.0, -96.0 },
+-	{ 92.0, -60.0 },
+-	{ 92.0, -30.0 },
+-	{ 60.0, -36.0 },
+-	{ 28.0, -46.0 },
+-	{ 0.0, -40.0 },
+-	{ -28.0, -46.0 },
+-	{ -60.0, -36.0 },
+-	{ -92.0, -30.0 },
+-	{ -92.0, -60.0 },
+-};
+-static const zs_pt zs_ear[] = {
+-	{ -50.0, -100.0 },
+-	{ -96.0, -104.0 },
+-	{ -118.0, -70.0 },
+-	{ -112.0, -10.0 },
+-	{ -92.0, -20.0 },
+-	{ -78.0, -60.0 },
+-};
+-static const zs_pt zs_pink[] = {
+-	{ -68.0, -96.0 },
+-	{ -94.0, -98.0 },
+-	{ -106.0, -70.0 },
+-	{ -98.0, -46.0 },
+-	{ -84.0, -72.0 },
+-};
+-static const zs_pt zs_bridge[] = {
+-	{ -9.0, -48.0 },
+-	{ 9.0, -48.0 },
+-	{ 18.0, -10.0 },
+-	{ -18.0, -10.0 },
+-};
+-static const zs_pt zs_brow[] = {
+-	{ -10.0, -50.0 },
+-	{ -22.0, -62.0 },
+-	{ -54.0, -66.0 },
+-	{ -78.0, -56.0 },
+-	{ -90.0, -36.0 },
+-	{ -82.0, -34.0 },
+-	{ -66.0, -46.0 },
+-	{ -44.0, -46.0 },
+-	{ -20.0, -42.0 },
+-};
+-static const zs_pt zs_beard[] = {
+-	{ 0.0, -12.0 },
+-	{ 30.0, -12.0 },
+-	{ 66.0, 6.0 },
+-	{ 90.0, 40.0 },
+-	{ 90.0, 76.0 },
+-	{ 76.0, 108.0 },
+-	{ 54.0, 122.0 },
+-	{ 38.0, 112.0 },
+-	{ 20.0, 130.0 },
+-	{ 0.0, 122.0 },
+-	{ -20.0, 130.0 },
+-	{ -38.0, 112.0 },
+-	{ -54.0, 122.0 },
+-	{ -76.0, 108.0 },
+-	{ -90.0, 76.0 },
+-	{ -90.0, 40.0 },
+-	{ -66.0, 6.0 },
+-	{ -30.0, -12.0 },
+-};
+-static const zs_pt zs_mouth[] = {
+-	{ -40.0, 44.0 },
+-	{ 40.0, 44.0 },
+-	{ 38.99711648727295, 51.56571175451469 },
+-	{ 36.03875471609677, 58.752047129996974 },
+-	{ 31.273259298721193, 65.19865326319695 },
+-	{ 24.939592074349342, 70.58227040391301 },
+-	{ 17.35534956470232, 74.63294150868225 },
+-	{ 8.900837358252577, 77.147549014182 },
+-	{ 2.4492935982947065e-15, 78.0 },
+-	{ -8.900837358252573, 77.147549014182 },
+-	{ -17.355349564702323, 74.63294150868225 },
+-	{ -24.939592074349353, 70.58227040391301 },
+-	{ -31.273259298721186, 65.19865326319695 },
+-	{ -36.03875471609676, 58.75204712999698 },
+-	{ -38.99711648727295, 51.565711754514695 },
+-};
+-static const zs_pt zs_nose[] = {
+-	{ -24.0, -14.0 },
+-	{ 24.0, -14.0 },
+-	{ 26.0, 0.0 },
+-	{ 14.0, 14.0 },
+-	{ -14.0, 14.0 },
+-	{ -26.0, 0.0 },
+-};
+-static const zs_pt zs_tongue[] = {
+-	{ -16.0, 54.0 },
+-	{ 16.0, 54.0 },
+-	{ 16.0, 94.0 },
+-	{ 15.216904260722456, 98.94427190999916 },
+-	{ 12.94427190999916, 103.40456403667957 },
+-	{ 9.40456403667957, 106.94427190999916 },
+-	{ 4.944271909999159, 109.21690426072246 },
+-	{ 9.797174393178826e-16, 110.0 },
+-	{ -4.944271909999157, 109.21690426072246 },
+-	{ -9.404564036679568, 106.94427190999916 },
+-	{ -12.944271909999157, 103.40456403667957 },
+-	{ -15.216904260722456, 98.94427190999916 },
+-	{ -16.0, 94.0 },
+-};
+-#endif
++ * The pictures are not turned. A tilt chooses one: from ZY_SAD_TILT degrees he
++ * hangs his head, from ZY_WRONG_TILT down he is puzzled. */
++#define ZYPER_TILT_DEG 0.0f
++#define ZYPER_H 38.0f
++#define ZYPER_W 44.0f
++#define ZYPER_CX 1.0f
++#define ZYPER_CY 0.0f
++#define ZYPER_VX (-24.0f)
++#define ZYPER_VY (-20.0f)
++#define ZYPER_VW 48.0f
++#define ZY_SAD_TILT 9
++#define ZY_WRONG_TILT (-6)
+--- a/src/zyperrig.c
++++ b/src/zyperrig.c
+@@ -18,11 +18,11 @@
+ 
+ /* At rest: ZYPER_TILT_DEG, src/zypermark.h's, which this does not include
+  * (it holds his shapes); tools/checkmark.py holds the two to one value */
+-#define REST_TILT    10.0f
++#define REST_TILT    0.0f
+ /* The breath: this far up at the middle of DS_MS_ZYPER_BREATHE */
+ #define BREATH_UP    2.0f
+-/* A failure: the head this far, held DS_MS_HOLD_ZYPER_FAIL, then back */
+-#define FAIL_TILT    18.0f
++/* A failure: puzzled (ZY_WRONG_TILT), held DS_MS_HOLD_ZYPER_FAIL, then back */
++#define FAIL_TILT    (-18.0f)
+ /* The hop, DESIGN.md 8.3: up and back for the first LAND of it, then a
+  * squash on the ground for the rest */
+ #define HOP_UP       24.0f
+--- a/src/zyperrig.h
++++ b/src/zyperrig.h
+@@ -51,7 +51,7 @@
+ 
+ /* What draw_zyper_pose is handed. */
+ typedef struct {
+-	float tilt;     /* degrees, ZYPER_TILT_DEG at rest; the high brow follows */
++	float tilt;     /* ZYPER_TILT_DEG at rest; see src/zypermark.h */
+ 	float tongue;   /* 1 out, 0 in */
+ 	float ears;     /* degrees each ear tip swings out about its fold: the
+ 	                 * menu's rig leaves them still, at 0; draw_zyper_pose

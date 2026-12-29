@@ -27,9 +27,9 @@ def table(name, values):
 
 
 font = ImageFont.truetype(sys.argv[1], 54 * SCALE)
-box = font.getbbox('Rotate Linux')
+box = font.getbbox('smackleOS')
 word = Image.new('L', (box[2] - box[0] + 2 * SCALE, box[3] - box[1] + 2 * SCALE))
-ImageDraw.Draw(word).text((SCALE - box[0], SCALE - box[1]), 'Rotate Linux', 255, font)
+ImageDraw.Draw(word).text((SCALE - box[0], SCALE - box[1]), 'smackleOS', 255, font)
 word = word.resize((word.width // SCALE, word.height // SCALE), Image.LANCZOS)
 dot = Image.new('L', (18 * SCALE, 18 * SCALE))
 ImageDraw.Draw(dot).ellipse((SCALE, SCALE, 17 * SCALE - 1, 17 * SCALE - 1), fill=255)

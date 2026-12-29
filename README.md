@@ -1,13 +1,13 @@
 Hard at work!
 
-# Rotate Linux
+# smackleOS
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/C0S52DDZKB)
 
 A Linux system for the Anbernic RG Rotate (Unisoc T618, UMS512), built with
 Yocto. It boots from an SD card and leaves Android on the internal storage.
-The menu is a modified ZyperOS. This project is independent of ZyperOS and
-Anbernic, and neither supports it.
+The menu is a fork of [ZyperOS](https://github.com/tarikbc/ZyperOS). This
+project is independent of ZyperOS and Anbernic, and neither supports it.
 
 An SD image has been built and runs on one handheld. There is no public image
 yet. The build downloads vendor firmware for the audio processor, the radios
@@ -84,8 +84,8 @@ You need Git, Docker, Python 3 and curl. The build has only been run on an
 Apple Silicon Mac, with Docker running arm64 Linux.
 
 ```sh
-git clone https://github.com/nored/rg-rotate-linux.git
-cd rg-rotate-linux
+git clone https://github.com/nored/smackleOS.git
+cd smackleOS
 git submodule update --init --depth 1
 ./prepare
 ./run fetch

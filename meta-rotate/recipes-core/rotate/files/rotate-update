@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -IB
 # SPDX-License-Identifier: MIT
-"""Install a signed Rotate Linux update from the games partition.
+"""Install a signed smackleOS update from the games partition.
 
 rotate-update start            newest update in the Update folder, at startup
 rotate-update install FILE     the same for one file
@@ -67,10 +67,10 @@ class Update:
         members = {}
         for item in tar:
             if not item.isreg() or item.name in members or item.name not in FILES + ('manifest', 'manifest.sig'):
-                raise Refused('This is not a Rotate Linux update')
+                raise Refused('This is not a smackleOS update')
             members[item.name] = item
         if len(members) != len(FILES) + 2 or members['manifest'].size > 4096 or members['manifest.sig'].size != 64:
-            raise Refused('This is not a Rotate Linux update')
+            raise Refused('This is not a smackleOS update')
         text = tar.extractfile(members['manifest']).read()
         self.signed(text, tar.extractfile(members['manifest.sig']).read())
         lines = text.decode('ascii').splitlines()

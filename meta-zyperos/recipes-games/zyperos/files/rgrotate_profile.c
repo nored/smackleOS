@@ -51,7 +51,7 @@ static const dev_default defaults[] = {
 };
 const device_profile device_profile_rgrotate = {
     .id = "rgrotate", .name = "Anbernic RG Rotate", .short_name = "RG Rotate",
-    .kernel = "UMS512", .userdata = "rgrotate", .boot_label = "RGROTATE_BT",
+    .kernel = "beebono", .userdata = "rgrotate", .boot_label = "RGROTATE_BT",
     .screen = {.panel_w = 720, .panel_h = 720, .aspect_w = 1, .aspect_h = 1},
     .chords = {.bright = DEV_BRIGHT_MENU_VOL, .menu_on_release = true, .home_chord = true,
                .lr2_taps = true, .battery_chord = true},

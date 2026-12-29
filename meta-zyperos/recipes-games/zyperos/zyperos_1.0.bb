@@ -1,4 +1,4 @@
-SUMMARY = "ZyperOS launcher with a native RG Rotate platform backend"
+SUMMARY = "smackleOS launcher, a fork of ZyperOS with a native RG Rotate platform backend"
 LICENSE = "GPL-3.0-only & OFL-1.1 & MIT"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
 require rotate-app.inc
@@ -46,6 +46,8 @@ SRC_URI += "file://rotate-cable.patch"
 SRC_URI += "file://rotate-developer.patch"
 SRC_URI += "file://rotate-port-unmount.patch;patchdir=../zyperos-helpers"
 SRC_URI += "file://rotate-port-lock.patch;patchdir=../zyperos-helpers"
+# After every other launcher patch
+SRC_URI += "file://smackle-name.patch file://smackle-brand.py file://smackle-art.patch file://smackle-art.py file://smackle"
 FILES:${PN} += "${libexecdir}/rotate/dac"
 PACKAGES =+ "${PN}-input-check"
 FILES:${PN}-input-check = "${libexecdir}/rotate/input-check ${libexecdir}/rotate/bt-check"
@@ -73,7 +75,13 @@ do_configure:append() {
     install -m 0644 ${WORKDIR}/rgrotate.c ${WORKDIR}/rgrotate_profile.c src/device/
     grep -qx rgrotate config/handhelds || printf '\nrgrotate\n' >> config/handhelds
     ${PYTHON} tools/handhelds.py header > src/device/handhelds.h
+    # Reads the texts and web pages of this tree and of the pinned web pages
+    ${PYTHON} ${WORKDIR}/smackle-brand.py ${S}
+    ${PYTHON} ${WORKDIR}/smackle-brand.py ${WORKDIR}/zyperos-ui
+    ${PYTHON} ${WORKDIR}/smackle-art.py ${WORKDIR}/smackle ${S} ${WORKDIR}/zyperos-ui
+    printf '#define SMACKLE_VERSION "%s"\n' '${DISTRO_VERSION}' > src/smackle-version.h
     ${PYTHON} tools/i18n.py
+    cp res/web/i18n/*.js ${WORKDIR}/zyperos-ui/res/web/i18n/
 }
 # Pinned ZyperOS Makefile version. Also keys the saved-library format.
 ROTATE_UI_VERSION = "1.1.2-rotate"

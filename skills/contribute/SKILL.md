@@ -1,9 +1,9 @@
 ---
 name: contribute-to-rotate-linux
-description: Work on Rotate Linux, the Yocto system for the Anbernic RG Rotate (Unisoc T618, UMS512). Use for kernel, device tree, power, sleep, sound, input, ZyperOS, Diatom or emulator changes in this repository, for hardware tests on the handheld, and for preparing a pull request.
+description: Work on smackleOS, the Yocto system for the Anbernic RG Rotate (Unisoc T618, UMS512). Use for kernel, device tree, power, sleep, sound, input, ZyperOS, Diatom or emulator changes in this repository, for hardware tests on the handheld, and for preparing a pull request.
 ---
 
-# Contributing to Rotate Linux
+# Contributing to smackleOS
 
 This file is for AI coding tools and for the people using them. Read it before
 changing code or touching a handheld.

@@ -11,7 +11,7 @@ start)
             *": Checking"*)
                 # Words instead of the start picture. This takes minutes.
                 kill $(pidof rotate-splash) 2> /dev/null && usleep 300000
-                printf '\033c\n\n  Rotate Linux update\n\n  Do not switch off the handheld.\n\n' > /dev/tty0 ;;
+                printf '\033c\n\n  smackleOS update\n\n  Do not switch off the handheld.\n\n' > /dev/tty0 ;;
             esac
             case "$line" in *": Checking"*|*": Unpacking"*) echo "  ${line#rotate-update: }" > /dev/tty0 ;; esac
         done
