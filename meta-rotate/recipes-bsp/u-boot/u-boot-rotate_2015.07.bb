@@ -22,6 +22,7 @@ SRC_URI = "file://uboot-${SRCREV}.tar \
            file://rotate-gpt.patch \
            file://rotate-initrd.patch \
            file://rotate-fast-boot.patch \
+           file://rotate-boot-animation.patch \
            file://rotate-logo.h"
 S = "${WORKDIR}/uboot"
 B = "${WORKDIR}/build"

@@ -1,0 +1,388 @@
+Subject: [PATCH] Move the boot picture and draw the charge and error screens
+
+The head moves while the card is read and the kernel unpacked. Both work in
+small pieces for it.
+
+Upstream-Status: Inappropriate [RG Rotate boot]
+
+--- a/board/spreadtrum/ums512_1h10/extlinux_diag.c
++++ b/board/spreadtrum/ums512_1h10/extlinux_diag.c
+@@ -8,12 +8,13 @@
+ #include <adi_hal_internal.h>
+ #include <asm/arch/check_reboot.h>
+ #include <logo_bin.h>
++#define ROTATE_LOGO_POSES
++#define ROTATE_LOGO_TEXT
+ #include "rotate-logo.h"
+ #include <mmc.h>
+ #include <part.h>
+ #include <fs.h>
+ #include <lcd.h>
+-#include <video_font.h>
+ #include <dm.h>
+ #include <dm/uclass.h>
+ #include <dm/device-internal.h>
+@@ -27,10 +28,10 @@
+ void memset_dsp_share_memory(void);
+ 
+ /* Charge screen tuning. */
+-#define CHARGE_SPLASH_MS	3000	/* how long the "Charging..." text stays lit */
++#define CHARGE_SPLASH_MS	3000	/* how long the charge stays lit */
+ #define LONG_PRESS_MS		2000	/* power-key hold that means "boot the OS" */
+ #define CHARGE_POLL_MS		50		/* button poll cadence while blanked */
+-#define CHARGE_TEXT_SCALE	5		/* pixel-doubling factor for charge-screen text */
++#define CHARGE_TEXT_Y		450		/* the first line under the head */
+ #define CHARGE_HEARTBEAT_MS	30000	/* diagnostic log cadence while blanked */
+ #define CHARGE_TEMP_POLL_MS	15000	/* charge temperature guard cadence, matches the kernel */
+ #define CHARGE_DIAG			0		/* 1: log pack state periodically (costs an eMMC write each) */
+@@ -43,8 +44,6 @@
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+-extern void lcd_clear(void);
+-extern int fg_color, bg_color;
+ extern int power_button_pressed(void);
+ extern void power_down_devices(unsigned pd_cmd);
+ extern void stop_watchdog(void);
+@@ -65,64 +64,21 @@
+ #endif
+ }
+ 
+-/*
+- * Blit an ASCII string to the framebuffer, centered, scaled up by pixel
+- * doubling (the console font is a fixed 8x16, far too small on this panel).
+- * 32bpp only, which is what this board runs (LCD_COLOR32).
+- */
+-static void charge_text_big(const char *s, int scale)
+-{
+-	u32 *fb = (u32 *)(uintptr_t)gd->fb_base;
+-	int w = panel_info.vl_col;
+-	int h = panel_info.vl_row;
+-	int gw = VIDEO_FONT_WIDTH * scale;
+-	int gh = VIDEO_FONT_HEIGHT * scale;
+-	int len = strlen(s);
+-	int x0 = (w - len * gw) / 2;
+-	int y0 = (h - gh) / 2;
+-	int i, row, col, sy, sx;
++static int panel_up;
++static int anim_on, anim_at, anim_left;
++static ulong anim_last;
+ 
+-	if (x0 < 0)
+-		x0 = 0;
+-	if (y0 < 0)
+-		y0 = 0;
+-
+-	for (i = 0; s[i]; i++) {
+-		const unsigned char *glyph =
+-			&video_fontdata[(unsigned char)s[i] * VIDEO_FONT_HEIGHT];
+-		int cx = x0 + i * gw;
+-
+-		for (row = 0; row < VIDEO_FONT_HEIGHT; row++) {
+-			unsigned char bits = glyph[row];
+-
+-			for (col = 0; col < VIDEO_FONT_WIDTH; col++) {
+-				u32 px = (bits & (0x80 >> col)) ?
+-					 (u32)fg_color : (u32)bg_color;
+-
+-				for (sy = 0; sy < scale; sy++) {
+-					u32 *p = fb + (y0 + row * scale + sy) * w
+-						 + cx + col * scale;
+-					for (sx = 0; sx < scale; sx++)
+-						p[sx] = px;
+-				}
+-			}
+-		}
+-	}
+-}
+-
+ /*
+- * Clear to a solid background and draw a big centered message. Brings the
+- * panel up on first use with the backlight off, so the stock logo never
+- * flashes before our text; subsequent calls just repaint and relight.
++ * Our screens: the mascot's head, drawn straight into the framebuffer. Brings
++ * the panel up on first use with the backlight off, so the stock logo never
++ * shows. Returns NULL on another panel.
+  */
+-static int panel_up;
+-
+-/* The boot picture. Linux shows the same one from its initramfs. */
+-static void lcd_logo(void)
++static u32 *screen_clear(void)
+ {
+ 	u32 *fb;
+ 	int i;
+ 
++	anim_on = 0;
+ 	if (!panel_up) {
+ 		logo_display(LOGO_NORMAL_POWER, BACKLIGHT_OFF, LCD_DISPLAY_ENABLE);
+ 		panel_up = 1;
+@@ -131,34 +87,109 @@
+ 	fb = (u32 *)(uintptr_t)gd->fb_base;
+ 	for (i = 0; i < panel_info.vl_col * panel_info.vl_row; i++)
+ 		fb[i] = 0xff000000;
+-	if (panel_info.vl_col == ROTATE_LOGO_EDGE && panel_info.vl_row == ROTATE_LOGO_EDGE)
+-		rotate_logo(fb, panel_info.vl_col);
++	return panel_info.vl_col == ROTATE_LOGO_EDGE &&
++	       panel_info.vl_row == ROTATE_LOGO_EDGE ? fb : NULL;
++}
++
++static void screen_show(void)
++{
+ 	lcd_sync();
+ 	logo_display(LOGO_NORMAL_POWER, BACKLIGHT_ON, 0);
+ }
+ 
+-static void lcd_banner(const char *msg)
++static void head_move(const struct rotate_move *move)
+ {
+-	if (!panel_up) {
+-		logo_display(LOGO_NORMAL_POWER, BACKLIGHT_OFF, LCD_DISPLAY_ENABLE);
+-		panel_up = 1;
++	u32 *fb = (u32 *)(uintptr_t)gd->fb_base;
++
++	rotate_logo_move(fb, ROTATE_LOGO_EDGE, move);
++	flush_dcache_range((ulong)(fb + rotate_area_y * ROTATE_LOGO_EDGE),
++			   (ulong)(fb + (rotate_area_y + rotate_area_h) * ROTATE_LOGO_EDGE));
++}
++
++/* The boot picture. Linux goes on with the same one from its initramfs. */
++static void lcd_logo(void)
++{
++	u32 *fb = screen_clear();
++
++	if (fb)
++		rotate_logo(fb, ROTATE_LOGO_EDGE);
++	screen_show();
++	if (!fb)
++		return;
++	anim_at = 0;
++	anim_left = rotate_moves[0].ticks;
++	anim_last = get_timer(0);
++	anim_on = 1;
++}
++
++/*
++ * The card reader and the unpacking call this between two pieces of work.
++ * Returns 1 while the head moves, which asks for small pieces.
++ */
++int boot_anim_tick(void)
++{
++	int moved = 0;
++
++	if (!anim_on)
++		return 0;
++	while (get_timer(anim_last) >= ROTATE_TICK_MS) {
++		anim_last += ROTATE_TICK_MS;
++		if (--anim_left > 0)
++			continue;
++		anim_at = (anim_at + 1) % ROTATE_MOVES;
++		anim_left = rotate_moves[anim_at].ticks;
++		moved = 1;
+ 	}
+-	lcd_clear();	/* wipe prior text and lay down the background color */
+-	charge_text_big(msg, CHARGE_TEXT_SCALE);
+-	lcd_sync();	/* flush dcache + push framebuffer to the panel (SWDISPC) */
+-	logo_display(LOGO_NORMAL_POWER, BACKLIGHT_ON, 0);
++	if (moved)
++		head_move(&rotate_moves[anim_at]);
++	return 1;
+ }
+ 
+-/* Show the current pack charge. Panel must already be up. */
+-static void charge_draw(void)
++/* Back to the picture that Linux starts with */
++void boot_anim_stop(void)
+ {
++	if (!anim_on)
++		return;
++	anim_on = 0;
++	head_move(&rotate_moves[0]);
++}
++
++/* Show the current pack charge for a while, asleep. */
++static void charge_show(ulong ms)
++{
+ 	char buf[32];
++	ulong start;
++	int i;
++	u32 *fb = screen_clear();
+ 
+-	snprintf(buf, sizeof(buf), "Charging... %d%%",
+-		 sprdfgu_read_live_capacity_permille() / 10);
+-	lcd_banner(buf);
++	if (fb) {
++		snprintf(buf, sizeof(buf), "Charging %d%%",
++			 sprdfgu_read_live_capacity_permille() / 10);
++		rotate_logo_move(fb, ROTATE_LOGO_EDGE, &rotate_sleep[0]);
++		rotate_logo_text(fb, ROTATE_LOGO_EDGE, CHARGE_TEXT_Y, buf);
++	}
++	screen_show();
++	start = get_timer(0);
++	for (i = 0; get_timer(start) < ms; i = (i + 1) % ROTATE_SLEEP) {
++		if (fb)
++			head_move(&rotate_sleep[i]);
++		mdelay(rotate_sleep[i].ticks * ROTATE_TICK_MS);
++	}
+ }
+ 
++static void lcd_no_system(void)
++{
++	u32 *fb = screen_clear();
++
++	if (fb) {
++		rotate_logo_move(fb, ROTATE_LOGO_EDGE, &rotate_sad[0]);
++		rotate_logo_text(fb, ROTATE_LOGO_EDGE, CHARGE_TEXT_Y, "No system found");
++		rotate_logo_text(fb, ROTATE_LOGO_EDGE, CHARGE_TEXT_Y + 50,
++				 "Write smackleOS to this card again");
++	}
++	screen_show();
++}
++
+ #if CHARGE_DIAG
+ 
+ static void charge_heartbeat(ulong ms)
+@@ -260,9 +291,7 @@
+ 
+ 	temp_blocked = aw32257_temp_guard(0);
+ 
+-	/* Flash the charge splash (lcd_banner brings the panel up on first use). */
+-	charge_draw();
+-	mdelay(CHARGE_SPLASH_MS);
++	charge_show(CHARGE_SPLASH_MS);
+ 	charge_blank();
+ 	charge_heartbeat(get_timer(entry));
+ 
+@@ -304,8 +333,7 @@
+ 			}
+ 
+ 			/* Short press: show charge, then blank again. */
+-			charge_draw();
+-			mdelay(CHARGE_SPLASH_MS);
++			charge_show(CHARGE_SPLASH_MS);
+ 			charge_blank();
+ 		}
+ 
+@@ -423,7 +451,7 @@
+ 	 * mainline boot is visible instead of being masked.
+ 	 */
+ 	printf("[uboot] no mainline boot; halting\n");
+-	lcd_banner("No OS found");
++	lcd_no_system();
+ 	diag_log_dump();
+ 	while (1)
+ 		;
+--- a/common/cmd_pxe.c
++++ b/common/cmd_pxe.c
+@@ -7,6 +7,7 @@
+ 
+ #include <common.h>
+ #include <asm/unaligned.h>
++#include <u-boot/zlib.h>
+ #include <command.h>
+ #include <malloc.h>
+ #include <mapmem.h>
+@@ -601,6 +602,9 @@
+ 	return run_command_list(localcmd, strlen(localcmd), 0);
+ }
+ 
++extern int boot_anim_tick(void);
++extern void boot_anim_stop(void);
++
+ /*
+  * The card runs at 25 MHz here, so a packed kernel loads in half the time.
+  * Unpack KERNEL files ending in .gz to kernel_addr_r. bootm's own gzip path
+@@ -609,27 +615,49 @@
+ static int label_kernel(cmd_tbl_t *cmdtp, const char *path)
+ {
+ 	const u8 *src = (const u8 *)ROTATE_KERNEL_GZ_ADDR;
+-	ulong dst = getenv_hex("kernel_addr_r", 0);
+-	ulong packed, size;
+-	u32 crc, isize;
++	u8 *dst = (u8 *)getenv_hex("kernel_addr_r", 0);
++	const ulong room = ROTATE_KERNEL_GZ_ADDR - (ulong)dst;
++	ulong packed, start = 10, size = 0;
++	u32 crc = 0;
++	z_stream s;
++	int r;
+ 
+ 	if (strlen(path) < 4 || strcmp(path + strlen(path) - 3, ".gz"))
+ 		return get_relfile_envaddr(cmdtp, path, "kernel_addr_r");
+-	if (!dst || dst >= ROTATE_KERNEL_GZ_ADDR ||
++	if (!dst || (ulong)dst >= ROTATE_KERNEL_GZ_ADDR ||
+ 	    get_relfile(cmdtp, path, ROTATE_KERNEL_GZ_ADDR) < 0)
+ 		return -1;
+ 	packed = getenv_hex("filesize", 0);
+-	if (packed < 18 || src[0] != 0x1f || src[1] != 0x8b)
+-		return -1;
+-	crc = get_unaligned_le32(src + packed - 8);
+-	isize = get_unaligned_le32(src + packed - 4);
+-	size = packed;
+-	if (gunzip((void *)dst, ROTATE_KERNEL_GZ_ADDR - dst, (u8 *)src, &size) ||
+-	    size != isize || crc32(0, (const u8 *)dst, size) != crc) {
+-		printf("[uboot] packed kernel damaged\n");
+-		return -1;
+-	}
+-	return 1;
++	/* Flag 8 is a file name in the header. No other part is expected. */
++	if (packed < 32 || src[0] != 0x1f || src[1] != 0x8b || src[2] != 8 || src[3] & ~8)
++		goto damaged;
++	if (src[3])
++		while (start < packed - 18 && src[start++])
++			;
++	memset(&s, 0, sizeof(s));
++	s.zalloc = gzalloc;
++	s.zfree = gzfree;
++	if (inflateInit2(&s, -MAX_WBITS) != Z_OK)
++		goto damaged;
++	s.next_in = (u8 *)src + start;
++	s.avail_in = packed - start - 8;
++	do {
++		const ulong piece = min(room - size, 0x40000UL);
++
++		s.next_out = dst + size;
++		s.avail_out = piece;
++		r = piece ? inflate(&s, Z_SYNC_FLUSH) : Z_BUF_ERROR;
++		crc = crc32(crc, dst + size, piece - s.avail_out);
++		size += piece - s.avail_out;
++		boot_anim_tick();
++	} while (r == Z_OK);
++	inflateEnd(&s);
++	if (r == Z_STREAM_END && (u32)size == get_unaligned_le32(src + packed - 4) &&
++	    crc == get_unaligned_le32(src + packed - 8))
++		return 1;
++damaged:
++	printf("[uboot] packed kernel damaged\n");
++	return -1;
+ }
+ 
+ /*
+@@ -824,6 +852,7 @@
+ 	kernel_addr = genimg_get_kernel_addr(bootm_argv[1]);
+ 	buf = map_sysmem(kernel_addr, 0);
+ 
++	boot_anim_stop();
+ 	printf("[uboot] extlinux handoff: kernel %s initrd %s fdt %s\n",
+ 	       bootm_argv[1], bootm_argv[2] ? bootm_argv[2] : "-",
+ 	       bootm_argv[3] ? bootm_argv[3] : "-");
+--- a/drivers/mmc/sprd_mmc_r11.c
++++ b/drivers/mmc/sprd_mmc_r11.c
+@@ -643,6 +643,8 @@
+ 	return blkcnt;
+ }
+ 
++extern int boot_anim_tick(void);
++
+ static ulong mmc_bread(int dev_num, lbaint_t start, lbaint_t blkcnt, void *dst)
+ {
+ 	lbaint_t cur, blocks_todo = blkcnt;
+@@ -668,6 +670,9 @@
+ 	do {
+ 		cur = (blocks_todo > mmc->cfg->b_max) ?
+ 			mmc->cfg->b_max : blocks_todo;
++		/* 512 KiB at a time, so the boot picture can move */
++		if (boot_anim_tick() && cur > 1024)
++			cur = 1024;
+ 		if (mmc_read_blocks(mmc, dst, start, cur) != cur)
+ 			return 0;
+ 		blocks_todo -= cur;
