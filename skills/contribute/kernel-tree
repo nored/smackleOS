@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Make a Git repository of the pinned kernel with every patch of the recipe as
+# one commit on the branch "rotate". Fails on the first patch that does not
+# apply. Usage: skills/contribute/kernel-tree DIRECTORY
+set -euo pipefail
+[[ $# -eq 1 ]] || { echo "Usage: $0 DIRECTORY" >&2; exit 2; }
+root=$(cd "$(dirname "$0")/../.." && pwd)
+recipe=$root/meta-rotate/recipes-kernel/linux/linux-rotate_7.1.bb
+files=$root/meta-rotate/recipes-kernel/linux/files
+commit=$(sed -n 's/^KERNEL_COMMIT = "\([0-9a-f]*\)"$/\1/p' "$recipe")
+[[ ${#commit} -eq 40 ]] || { echo "No kernel commit in $recipe" >&2; exit 1; }
+[[ ! -e $1 ]] || { echo "$1 exists" >&2; exit 1; }
+git init -q "$1"
+cd "$1"
+git fetch -q --depth 1 https://github.com/beebono/linux-mainline-sprd.git "$commit"
+git read-tree "$commit"
+parent=$commit
+export GIT_AUTHOR_NAME=recipe GIT_AUTHOR_EMAIL=recipe@localhost
+export GIT_COMMITTER_NAME=recipe GIT_COMMITTER_EMAIL=recipe@localhost
+count=0
+# The order in SRC_URI is the order in which BitBake applies the patches.
+for name in $(grep '^SRC_URI' "$recipe" | grep -oE 'file://[^ ";]+\.patch' | sed 's|file://||'); do
+    git apply --cached --whitespace=nowarn "$files/$name" || { echo "Does not apply: $name" >&2; exit 1; }
+    parent=$(git commit-tree "$(git write-tree)" -p "$parent" -m "$name")
+    count=$((count + 1))
+done
+git update-ref refs/heads/rotate "$parent"
+git symbolic-ref HEAD refs/heads/rotate
+echo "$count patches applied. Run: cd $1 && git reset --hard rotate"

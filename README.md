@@ -85,6 +85,12 @@ that are not included.
 The BitBake target is `rotate-image`, the machine is `rg-rotate` and the distro
 is `rotate`. BitBake runs in a Docker container without network access.
 
+## Contributing
+
+Pull requests are welcome. If you work with an AI tool, point it at
+[skills/contribute/SKILL.md](skills/contribute/SKILL.md). It explains the
+layout, how to change the kernel, the hardware rules and the deep sleep checks.
+
 ## Layers
 
 | Layer | Contents |
