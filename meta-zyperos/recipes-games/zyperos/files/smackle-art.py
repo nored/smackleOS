@@ -12,7 +12,7 @@ import struct
 import sys
 import zlib
 
-HEADS = ('rest', 'blink', 'happy', 'sad', 'wrong', 'asleep', 'ears-1', 'ears-2', 'landing')
+HEADS = ('rest', 'blink', 'happy', 'sad', 'wrong', 'asleep', 'ears-1', 'ears-2')
 BODIES = ('stand', 'glad-0', 'glad-1', *(f'walk-{i}' for i in range(8)), *(f'run-{i}' for i in range(8)),
           'jump-up', 'jump-top', 'jump-down', 'lying', *(f'crawl-{i}' for i in range(4)),
           *(f'doze-{i}' for i in range(4)), *(f'curled-{i}' for i in range(3)),
@@ -146,7 +146,7 @@ def svg(path, size, grid):
 
 
 def web(folder):
-    for name, pose in (('zyper', 'rest'), ('zyper-shut', 'blink'), ('zyper-wrong', 'wrong'), ('zyper-land', 'landing')):
+    for name, pose in (('zyper', 'rest'), ('zyper-shut', 'blink'), ('zyper-wrong', 'wrong'), ('zyper-land', 'blink')):
         svg(folder/f'{name}.svg', (30, 29), small[pose])
     svg(folder/'icon.svg', (21, 21), cells(art/'icon.png', (21, 21)))
     for name, logo in (('mark', 'dark'), ('mark-light', 'light')):

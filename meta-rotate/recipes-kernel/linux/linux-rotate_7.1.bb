@@ -48,25 +48,24 @@ python rotate_kernel_logo() {
         body = re.search(name + r"\[\] = \{(.*?)\};", text, re.S)[1]
         rle = [int(v) for v in body.replace(",", " ").split()]
         return [v for n, v in zip(rle[::2], rle[1::2]) for _ in range(n)]
-    edge, wide, high = 720, 360, 320
+    edge, wide, high = 720, 440, 460
     left, top = (edge - wide) // 2, (edge - high) // 2
-    pix = [0] * (wide * high)
-    def draw(cover, x, y, w, level):
-        for i, v in enumerate(cover):
-            # pnmtologo takes at most 224 colours.
-            grey = v * level // 255 & ~3
-            if grey:
-                px, py = x + i % w - left, y + i // w - top
-                if not (0 <= px < wide and 0 <= py < high):
-                    bb.fatal("Boot picture leaves the kernel logo")
-                pix[py * wide + px] = grey
-    draw(mask("rotate_word"), num["rotate_word_x"], num["rotate_word_y"], num["rotate_word_w"], 235)
-    spots = re.search(r"rotate_dot_at.*?= \{(.*?)\};", text, re.S)[1]
-    for x, y in re.findall(r"\{(\d+), (\d+)\}", spots):
-        draw(mask("rotate_dot"), int(x), int(y), num["rotate_dot_w"], 70)
+    pix = [(0, 0, 0)] * (wide * high)
+    def put(x, y, colour):
+        px, py = x - left, y - top
+        if not (0 <= px < wide and 0 <= py < high):
+            bb.fatal("Boot picture leaves the kernel logo")
+        pix[py * wide + px] = colour
+    colours = [int(v, 16) for v in re.search(r"rotate_colour\[\] = \{(.*?)\};", text, re.S)[1].split(",")]
+    for name in ("rotate_head", "rotate_name"):
+        x, y, w, cell = (num[name + part] for part in ("_x", "_y", "_w", "_cell"))
+        for i, v in enumerate(mask(name)):
+            for k in range(cell * cell if v else 0):
+                put(x + i % w * cell + k % cell, y + i // w * cell + k // cell,
+                    (colours[v] >> 16, colours[v] >> 8 & 255, colours[v] & 255))
     with open(d.expand("${S}/drivers/video/logo/logo_linux_clut224.ppm"), "w") as out:
         out.write("P3\n%d %d\n255\n" % (wide, high))
-        out.writelines("%d %d %d\n" % (v, v, v) for v in pix)
+        out.writelines("%d %d %d\n" % v for v in pix)
 }
 do_configure[prefuncs] += "rotate_kernel_logo rotate_quiet_audio"
 

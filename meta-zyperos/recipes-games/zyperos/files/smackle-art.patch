@@ -763,7 +763,7 @@ Upstream-Status: Inappropriate [mascot of this fork]
  
 --- a/src/zyperhead.c
 +++ b/src/zyperhead.c
-@@ -1,184 +1,69 @@
+@@ -1,184 +1,68 @@
  /* SPDX-License-Identifier: GPL-3.0-only */
 -/* Zyper's head as pixel art: see zyper.h. This is design/tools/zyperdef.py's
 - * head() and cells() in C, operation for operation and in doubles, so a
@@ -934,8 +934,10 @@ Upstream-Status: Inappropriate [mascot of this fork]
 +	o.tilt = tilt >= ZY_SAD_TILT ? ZY_SAD_TILT : tilt <= ZY_WRONG_TILT ? ZY_WRONG_TILT : 0;
 +	o.ears = ears >= 9 ? 2 : ears >= 3 ? 1 : 0;
  	o.asleep = p->mouth >= 0.5f;
- 	o.squash = p->squash < 0.985f;
- 	o.shut = p->blink >= 0.5f;
+-	o.squash = p->squash < 0.985f;
+-	o.shut = p->blink >= 0.5f;
++	/* He lands with his eyes shut */
++	o.shut = p->blink >= 0.5f || p->squash < 0.985f;
  	o.pant = p->tongue > 0.5f && p->pant > 0.5f;
 -	o.outline = true;
  	return o;
@@ -946,7 +948,6 @@ Upstream-Status: Inappropriate [mascot of this fork]
 +	if (o->asleep) return SMACKLE_ASLEEP;
 +	if (o->tilt >= ZY_SAD_TILT) return SMACKLE_SAD;
 +	if (o->tilt <= ZY_WRONG_TILT) return SMACKLE_WRONG;
-+	if (o->squash) return SMACKLE_LANDING;
 +	if (o->ears) return o->ears >= 2 ? SMACKLE_EARS_2 : SMACKLE_EARS_1;
 +	if (o->pant) return SMACKLE_HAPPY;
 +	return o->shut ? SMACKLE_BLINK : SMACKLE_REST;
@@ -985,7 +986,7 @@ Upstream-Status: Inappropriate [mascot of this fork]
  }
  
  void zy_outline(uint8_t *c, int w, int h, int stride)
-@@ -194,210 +79,25 @@
+@@ -194,210 +78,25 @@
  #undef ON
  }
  
