@@ -1,0 +1,43 @@
+#!/bin/sh
+# Read only the kernel's mount and device attributes and the two local markers.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ "$#" = 1 ] || exit 1
+# /dev/root can be an alias. Match the mounted filesystem by major:minor.
+pair=$(awk '$5 == "/" {
+    roots++
+    if ($4 == "/" && $(NF-2) == "ext4" && $6 ~ /(^|,)rw(,|$)/ &&
+        $3 ~ /^[0-9]+:[0-9]+$/) { valid++; value=$3 }
+} END { if (roots != 1 || valid != 1) exit 1; print value }' /proc/self/mountinfo)
+block=/sys/class/block
+overlay=/sys/firmware/devicetree/base/chosen/anbernic,rotate-internal
+[ -f /dev/.rotate-root ] && [ ! -L /dev/.rotate-root ] || exit 1
+read -r diskpart uuid extra < /dev/.rotate-root
+[ -z "$extra" ] || exit 1
+case "$1" in
+sd)
+    [ ! -e "$overlay" ] || exit 1
+    [ "$diskpart" = mmcblk0p3 ] && [ "$uuid" = '@SD_UUID@' ] || exit 1
+    [ ! -e /etc/rotate-internal ] && [ ! -L /etc/rotate-internal ] || exit 1
+    grep -qx SD "$block/mmcblk0/device/type"
+    ;;
+internal)
+    printf 'linux-v4\000' | cmp -s - "$overlay" || exit 1
+    [ "$uuid" = '@INTERNAL_UUID@' ] || exit 1
+    [ -f /etc/rotate-internal ] && [ ! -L /etc/rotate-internal ] || exit 1
+    [ "$(cat /etc/rotate-internal)" = "$uuid" ] || exit 1
+    # Acceptance requires the SD slot empty. Also check it physically at G5.
+    [ ! -e "$block/mmcblk0" ] && [ ! -L "$block/mmcblk0" ] || exit 1
+    [ -d "$block/mmcblk3boot0" ] && [ -d "$block/mmcblk3boot1" ] || exit 1
+    grep -qx MMC "$block/mmcblk3/device/type"
+    grep -qx 0 "$block/mmcblk3/removable"
+    number=${diskpart#mmcblk3p}
+    case "$number" in ''|0*|*[!0-9]*) exit 1 ;; esac
+    [ "$diskpart" = "mmcblk3p$number" ] || exit 1
+    grep -qx "$number" "$block/$diskpart/partition"
+    grep -qx PARTNAME=userdata "$block/$diskpart/uevent"
+    ;;
+*) exit 1 ;;
+esac
+[ "$(cat "$block/$diskpart/dev")" = "$pair" ] || exit 1
+echo "PASS root storage $1"

@@ -1,0 +1,547 @@
+Subject: [PATCH] Start PM_SYS from Linux and require real replies
+
+The first stage on this board leaves the CM4 reset writable on an SD boot,
+so the pmsys remoteproc loads the stub and pm_sys and starts the core. Name
+the node okay on this board and provide the device test with a bounded
+read-only transaction instead of arbitrary debugfs DFS commands.
+
+Upstream-Status: Inappropriate [Rotate vendor firmware interface]
+
+--- a/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
+@@ -14,6 +14,16 @@
+ #include "ums512.dtsi"
+ #include "sc2730.dtsi"
+ #include "sprd-sound-fe-be.dtsi"
++
++/* The SPL unlocks the CM4 reset on SD boots. Linux loads and starts it. */
++&{/soc/pmsys@800000} {
++	status = "okay";
++};
++
++/* No sensor hub on this board. Stock uses this channel as spipe_pm. */
++&{/soc/pmsys@800000/sipc/channel@4/rpmsg@0} {
++	status = "disabled";
++};
+ 
+ / {
+ 	model = "Anbernic RG Rotate";
+--- a/drivers/rpmsg/sprd_sipc_core.c
++++ b/drivers/rpmsg/sprd_sipc_core.c
+@@ -13,6 +13,7 @@
+ #include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
+ #include <linux/xarray.h>
++#include <linux/rcupdate.h>
+ 
+ #include "sprd_sipc.h"
+ 
+@@ -36,6 +37,7 @@
+ 	spinlock_t queue_lock;
+ 	struct list_head queue;
+ 	bool tx_in_progress;
++	bool stopping;
+ };
+ 
+ int __sipc_send(struct sprd_sipc *sipc, u8 channel, u8 type, u16 cmd, u32 value)
+@@ -43,7 +45,11 @@
+ 	struct sipc_msg *msg;
+ 	int ret;
+ 
++	if (READ_ONCE(sipc->stopping))
++		return -ESHUTDOWN;
+ 	msg = kmalloc_obj(*msg, GFP_ATOMIC);
++	if (!msg)
++		return -ENOMEM;
+ 	msg->channel = channel;
+ 	msg->type = type;
+ 	msg->cmd = cmd;
+@@ -154,6 +160,9 @@
+ 	struct sipc_channel *channel = NULL, *ch;
+ 	unsigned long id;
+ 
++	if (READ_ONCE(sipc->stopping))
++		return NULL;
++
+ 	xa_for_each_start(&sipc->channels, id, ch, 0) {
+ 		if ((ch->name && !strncmp(chinfo->name, ch->name, RPMSG_NAME_SIZE)) ||
+ 		    chinfo->dst == id || chinfo->src == id) {
+@@ -193,7 +202,14 @@
+ 	struct sipc_msg *msg = msg_data;
+ 	struct sipc_channel *channel;
+ 
++	rcu_read_lock();
++	if (READ_ONCE(sipc->stopping))
++		goto out;
+ 	channel = xa_load(&sipc->channels, msg->channel);
++	if (channel && channel->id == 22 &&
++	    ((msg->type == SMSG_TYPE_OPEN && msg->cmd != SMSG_OPEN_MAGIC) ||
++	     (msg->type == SMSG_TYPE_CLOSE && msg->cmd != SMSG_CLOSE_MAGIC)))
++		goto out;
+ 
+ 	if (msg->type == SMSG_TYPE_OPEN) {
+ 		dev_dbg(&sipc->dev, "remote side is opening channel %d\n", msg->channel);
+@@ -222,6 +238,8 @@
+ 	} else if (channel && channel->ops) {
+ 		channel->ops->rx(channel, msg->type, msg->cmd, msg->value);
+ 	}
++out:
++	rcu_read_unlock();
+ }
+ 
+ static void sipc_tx_done(struct mbox_client *mbox_client, void *msg_data, int r)
+@@ -251,7 +269,7 @@
+ 
+ static int sipc_populate(struct sprd_sipc *sipc)
+ {
+-	struct sipc_channel *channel, *old;
++	struct sipc_channel *channel;
+ 	struct device_node *child;
+ 	const char *name, *chtype;
+ 	int ret;
+@@ -271,8 +289,10 @@
+ 			continue;
+ 
+ 		channel = sipc_alloc_channel(sipc, id, child, name);
+-		if (!channel)
++		if (!channel) {
++			of_node_put(child);
+ 			return -ENOMEM;
++		}
+ 
+ 		if (!strcmp(chtype, "sbuf")) {
+ 			ret = sipc_sbuf_init(channel);
+@@ -298,13 +318,18 @@
+ 		if (ret) {
+ 			dev_err(&sipc->dev, "failed to initialize channel %d: %d\n", id, ret);
+ 			sipc_free_channel(channel);
++			if (!strcmp(chtype, "dfs")) {
++				of_node_put(child);
++				return ret;
++			}
+ 			continue;
+ 		}
+ 
+-		old = xa_store(&sipc->channels, id, channel, GFP_KERNEL);
+-		if (old) {
+-			dev_warn(&sipc->dev, "duplicate channel ID %d\n", id);
+-			sipc_free_channel(old);
++		ret = xa_insert(&sipc->channels, id, channel, GFP_KERNEL);
++		if (ret) {
++			sipc_free_channel(channel);
++			of_node_put(child);
++			return ret;
+ 		}
+ 
+ 		/*
+@@ -317,7 +342,11 @@
+ 		 * this side too, so this is the protocol's normal case, not a
+ 		 * workaround.
+ 		 */
+-		sipc_send(channel, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
++		ret = sipc_send(channel, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
++		if (ret && !strcmp(chtype, "dfs")) {
++			of_node_put(child);
++			return ret;
++		}
+ 	}
+ 
+ 	return 0;
+@@ -328,6 +357,9 @@
+ 	struct sipc_channel *channel;
+ 	unsigned long id;
+ 
++	/* Drain mailbox readers before closing channels and freeing ops data. */
++	WRITE_ONCE(sipc->stopping, true);
++	synchronize_rcu();
+ 	xa_for_each_start(&sipc->channels, id, channel, 0) {
+ 		if (!test_and_set_bit(SIPC_FORCE_CLOSE, &channel->state))
+ 			queue_work(sipc->wq, &channel->state_work);
+@@ -340,8 +372,7 @@
+ 			channel->ops->free(channel);
+ 	}
+ 
+-	xa_destroy(&sipc->channels);
+-
++	/* Child devices retain pointers to their channels until release. */
+ 	if (sipc->sipx) {
+ 		sipx_destroy(sipc->sipx);
+ 		sipc->sipx = NULL;
+@@ -352,11 +383,19 @@
+ {
+ 	struct sprd_sipc *sipc = container_of(dev, struct sprd_sipc, dev);
+ 
+-	WARN_ON(!xa_empty(&sipc->channels));
++	struct sipc_channel *channel;
++	unsigned long id;
++
+ 	WARN_ON(!list_empty(&sipc->queue));
+ 
+ 	mbox_free_channel(sipc->mbox_chan);
+ 	mbox_free_channel(sipc->mbox_oob_chan);
++
++	xa_for_each_start(&sipc->channels, id, channel, 0) {
++		of_node_put(channel->node);
++		kfree(channel);
++	}
++	xa_destroy(&sipc->channels);
+ 
+ 	of_reserved_mem_device_release(dev);
+ 	destroy_workqueue(sipc->wq);
+--- a/drivers/rpmsg/sprd_sipc_dfs.c
++++ b/drivers/rpmsg/sprd_sipc_dfs.c
+@@ -1,33 +1,32 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * Raw smsg "DFS" control channel to the PM sys (SP/CM4) firmware.
+- *
+- * The vendor DDR-DVFS driver talks to the pm_sys DFS task over bare smsg
+- * on channel 22 (SMSG_CH_PM_CTRL): requests are SMSG_TYPE_DFS with the
+- * command in the flag field, replies come back as SMSG_TYPE_DFS_RSP.
+- * There is no shared-memory ring behind this channel - the 8-byte mailbox
+- * message is the whole protocol.
+- *
+- * This implementation exposes the channel through debugfs for probing:
+- *   echo "<cmd> [value]" > /sys/kernel/debug/sprd-sipc-dfs/send   (hex)
+- *   cat /sys/kernel/debug/sprd-sipc-dfs/status
+- * Responses are also logged to the kernel log.
++ * Rotate PM_SYS liveness query. The Android DDR driver uses channel 22
++ * and command 0x0500 to ask for the current DDR frequency. Never request
++ * a frequency change, a policy change or a controller reset here.
+  */
+-
+-#include <linux/debugfs.h>
++#include <linux/completion.h>
++#include <linux/device.h>
++#include <linux/jiffies.h>
++#include <linux/mutex.h>
+ #include <linux/slab.h>
++#include <linux/spinlock.h>
+ 
+ #include "sprd_sipc.h"
+ 
++#define SMSG_CH_PM_CTRL		22
++#define DVFS_CMD_INQ_DDR_FREQ	0x0500
++#define DVFS_RET_INQ_SUCCEED	0x0500
++
+ struct sipc_dfs {
+ 	struct sipc_channel *channel;
+-	struct dentry *debugfs;
++	struct device_attribute freq;
++	struct mutex reader;
+ 	spinlock_t lock;
+-	bool have_rsp;
+-	u8 rsp_type;
+-	u16 rsp_cmd;
+-	u32 rsp_value;
+-	struct completion rsp_done;
++	struct completion done;
++	bool pending;
++	bool expired;
++	int result;
++	u32 value;
+ };
+ 
+ static void sipc_dfs_rx(struct sipc_channel *channel, u8 type, u16 cmd, u32 value)
+@@ -35,90 +34,102 @@
+ 	struct sipc_dfs *dfs = channel->priv;
+ 	unsigned long flags;
+ 
+-	dev_info(channel->parent, "dfs rx: type=0x%02x flag=0x%04x value=0x%08x\n",
+-		 type, cmd, value);
++	if (type != SMSG_TYPE_DFS_RSP)
++		return;
+ 
+ 	spin_lock_irqsave(&dfs->lock, flags);
+-	dfs->have_rsp = true;
+-	dfs->rsp_type = type;
+-	dfs->rsp_cmd = cmd;
+-	dfs->rsp_value = value;
++	if (dfs->pending) {
++		dfs->result = cmd == DVFS_RET_INQ_SUCCEED && value ? 0 : -EPROTO;
++		dfs->value = value;
++		dfs->pending = false;
++		complete(&dfs->done);
++	}
+ 	spin_unlock_irqrestore(&dfs->lock, flags);
+-	complete(&dfs->rsp_done);
+ }
+ 
+ static int sipc_dfs_open(struct sipc_channel *channel)
+ {
+-	dev_info(channel->parent, "dfs channel %d: remote opened\n", channel->id);
+ 	return 0;
+ }
+ 
+ static void sipc_dfs_close(struct sipc_channel *channel)
+ {
+-	dev_info(channel->parent, "dfs channel %d: closed\n", channel->id);
++	struct sipc_dfs *dfs = channel->priv;
++	unsigned long flags;
++
++	spin_lock_irqsave(&dfs->lock, flags);
++	if (dfs->pending) {
++		dfs->result = -ENOTCONN;
++		dfs->pending = false;
++		dfs->expired = true;
++		complete(&dfs->done);
++	}
++	spin_unlock_irqrestore(&dfs->lock, flags);
++}
++
++static ssize_t pm_ddr_freq_show(struct device *dev, struct device_attribute *attr,
++				char *buf)
++{
++	struct sipc_dfs *dfs = container_of(attr, struct sipc_dfs, freq);
++	struct sipc_channel *channel = dfs->channel;
++	unsigned long flags, remaining;
++	ssize_t ret;
++
++	if (!mutex_trylock(&dfs->reader))
++		return -EBUSY;
++
++	spin_lock_irqsave(&dfs->lock, flags);
++	if (dfs->expired) {
++		ret = -ETIMEDOUT;
++		goto unlock;
++	}
++	if (!test_bit(SIPC_REMOTE_OPEN, &channel->state) ||
++	    !test_bit(SIPC_OPEN, &channel->state) ||
++	    test_bit(SIPC_FORCE_CLOSE, &channel->state)) {
++		ret = -ENOTCONN;
++		goto unlock;
++	}
++	reinit_completion(&dfs->done);
++	dfs->pending = true;
++	dfs->result = -EINPROGRESS;
++	/* UMS512 uses a nonblocking, IRQ-completed mailbox. */
++	ret = sipc_send(channel, SMSG_TYPE_DFS, DVFS_CMD_INQ_DDR_FREQ, 0);
++	if (ret) {
++		dfs->pending = false;
++		goto unlock;
++	}
++	spin_unlock_irqrestore(&dfs->lock, flags);
++
++	remaining = wait_for_completion_timeout(&dfs->done, msecs_to_jiffies(500));
++	spin_lock_irqsave(&dfs->lock, flags);
++	if (!remaining) {
++		/* No wire transaction ID. Never reuse a timed-out session,
++		 * since a delayed reply could satisfy the next read.
++		 */
++		dfs->pending = false;
++		dfs->expired = true;
++		ret = -ETIMEDOUT;
++	} else if (!test_bit(SIPC_REMOTE_OPEN, &channel->state) ||
++		   test_bit(SIPC_FORCE_CLOSE, &channel->state)) {
++		ret = -ENOTCONN;
++	} else {
++		ret = dfs->result;
++	}
++unlock:
++	spin_unlock_irqrestore(&dfs->lock, flags);
++	if (!ret)
++		ret = sysfs_emit(buf, "%u\n", dfs->value);
++	mutex_unlock(&dfs->reader);
++	return ret;
+ }
+ 
+ static void sipc_dfs_free(struct sipc_channel *channel)
+ {
+ 	struct sipc_dfs *dfs = channel->priv;
+ 
+-	debugfs_remove_recursive(dfs->debugfs);
++	device_remove_file(channel->parent, &dfs->freq);
+ 	kfree(dfs);
+ }
+-
+-static ssize_t sipc_dfs_send_write(struct file *file, const char __user *buf,
+-				   size_t count, loff_t *ppos)
+-{
+-	struct sipc_dfs *dfs = file->private_data;
+-	char kbuf[32];
+-	unsigned int cmd, value = 0;
+-	int n, ret;
+-
+-	if (count >= sizeof(kbuf))
+-		return -EINVAL;
+-	if (copy_from_user(kbuf, buf, count))
+-		return -EFAULT;
+-	kbuf[count] = '\0';
+-
+-	n = sscanf(kbuf, "%x %x", &cmd, &value);
+-	if (n < 1 || cmd > 0xffff)
+-		return -EINVAL;
+-
+-	reinit_completion(&dfs->rsp_done);
+-	ret = sipc_send(dfs->channel, SMSG_TYPE_DFS, cmd, value);
+-	if (ret)
+-		return ret;
+-
+-	if (!wait_for_completion_timeout(&dfs->rsp_done, msecs_to_jiffies(2000)))
+-		dev_warn(dfs->channel->parent, "dfs cmd 0x%04x: no response\n", cmd);
+-
+-	return count;
+-}
+-
+-static const struct file_operations sipc_dfs_send_fops = {
+-	.owner = THIS_MODULE,
+-	.open = simple_open,
+-	.write = sipc_dfs_send_write,
+-};
+-
+-static int sipc_dfs_status_show(struct seq_file *s, void *unused)
+-{
+-	struct sipc_dfs *dfs = s->private;
+-	struct sipc_channel *channel = dfs->channel;
+-	unsigned long flags;
+-
+-	seq_printf(s, "remote_open: %d\n",
+-		   !!test_bit(SIPC_REMOTE_OPEN, &channel->state));
+-	spin_lock_irqsave(&dfs->lock, flags);
+-	if (dfs->have_rsp)
+-		seq_printf(s, "last_rsp: type=0x%02x flag=0x%04x value=0x%08x\n",
+-			   dfs->rsp_type, dfs->rsp_cmd, dfs->rsp_value);
+-	else
+-		seq_puts(s, "last_rsp: none\n");
+-	spin_unlock_irqrestore(&dfs->lock, flags);
+-	return 0;
+-}
+-DEFINE_SHOW_ATTRIBUTE(sipc_dfs_status);
+ 
+ static struct sipc_channel_ops sipc_dfs_ops = {
+ 	.rx = sipc_dfs_rx,
+@@ -130,21 +141,27 @@
+ int sipc_dfs_init(struct sipc_channel *channel)
+ {
+ 	struct sipc_dfs *dfs;
++	int ret;
+ 
++	if (channel->id != SMSG_CH_PM_CTRL || strcmp(channel->name, "pm_ctrl"))
++		return -EINVAL;
+ 	dfs = kzalloc_obj(*dfs, GFP_KERNEL);
+ 	if (!dfs)
+ 		return -ENOMEM;
+ 
+ 	dfs->channel = channel;
++	mutex_init(&dfs->reader);
+ 	spin_lock_init(&dfs->lock);
+-	init_completion(&dfs->rsp_done);
+-
+-	dfs->debugfs = debugfs_create_dir("sprd-sipc-dfs", NULL);
+-	debugfs_create_file("send", 0200, dfs->debugfs, dfs, &sipc_dfs_send_fops);
+-	debugfs_create_file("status", 0444, dfs->debugfs, dfs, &sipc_dfs_status_fops);
++	init_completion(&dfs->done);
++	dfs->freq = (struct device_attribute)__ATTR_RO(pm_ddr_freq);
++	sysfs_attr_init(&dfs->freq.attr);
++	ret = device_create_file(channel->parent, &dfs->freq);
++	if (ret) {
++		kfree(dfs);
++		return ret;
++	}
+ 
+ 	channel->priv = dfs;
+ 	channel->ops = &sipc_dfs_ops;
+-
+ 	return 0;
+ }
+--- a/drivers/mailbox/sprd-mailbox.c
++++ b/drivers/mailbox/sprd-mailbox.c
+@@ -13,6 +13,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/rcupdate.h>
+ #include <linux/clk.h>
+ 
+ #define SPRD_MBOX_ID		0x0
+@@ -87,6 +88,9 @@
+ 
+ 	const struct sprd_mbox_info *info;
+ 
++	/* The core serializes each channel, but all clients use one inbox. */
++	spinlock_t		inbox_lock;
++	unsigned long		active;
+ 	struct mutex		lock;
+ 	u32			refcnt;
+ 	struct mbox_chan	chan[SPRD_MBOX_R2_CHAN_MAX];
+@@ -142,12 +146,15 @@
+ 		msg[1] = readl(base + SPRD_MBOX_MSG_HIGH);
+ 		id = readl(base + SPRD_MBOX_ID);
+ 
+-		chan = &priv->chan[id];
+-		if (chan->cl)
++		chan = (unsigned int)id < priv->mbox.num_chans ? &priv->chan[id] : NULL;
++		rcu_read_lock();
++		if (chan && test_bit(id, &priv->active) && chan->cl)
+ 			mbox_chan_received_data(chan, (void *)msg);
+ 		else
+ 			dev_warn_ratelimited(priv->dev,
+ 				    "message's been dropped at ch[%d]\n", id);
++
++		rcu_read_unlock();
+ 
+ 		/* Trigger to update outbox FIFO pointer */
+ 		writel(0x1, base + SPRD_MBOX_TRIGGER);
+@@ -221,8 +228,10 @@
+ 		else
+ 			busy = fifo_sts & SPRD_INBOX_FIFO_BUSY_MASK;
+ 
+-		if (!(busy & BIT(id)))
++		rcu_read_lock();
++		if (!(busy & BIT(id)) && test_bit(id, &priv->active))
+ 			mbox_chan_txdone(chan, 0);
++		rcu_read_unlock();
+ 	}
+ 
+ 	/* Clear irq status */
+@@ -236,6 +245,9 @@
+ 	struct sprd_mbox_priv *priv = to_sprd_mbox_priv(chan->mbox);
+ 	unsigned long id = (unsigned long)chan->con_priv;
+ 	u32 *data = msg;
++	unsigned long flags;
++
++	spin_lock_irqsave(&priv->inbox_lock, flags);
+ 
+ 	/* Write data into inbox FIFO, and only support 8 bytes every time */
+ 	writel(data[0], priv->inbox_base + SPRD_MBOX_MSG_LOW);
+@@ -246,6 +258,7 @@
+ 
+ 	/* Trigger remote request */
+ 	writel(0x1, priv->inbox_base + SPRD_MBOX_TRIGGER);
++	spin_unlock_irqrestore(&priv->inbox_lock, flags);
+ 
+ 	return 0;
+ }
+@@ -278,6 +291,7 @@
+ 	u32 val;
+ 
+ 	mutex_lock(&priv->lock);
++	set_bit((unsigned long)chan->con_priv, &priv->active);
+ 	if (priv->refcnt++ == 0) {
+ 		/* Select outbox FIFO mode and reset the outbox FIFO status */
+ 		writel(0x0, priv->outbox_base + SPRD_MBOX_FIFO_RST);
+@@ -308,6 +322,7 @@
+ 	struct sprd_mbox_priv *priv = to_sprd_mbox_priv(chan->mbox);
+ 
+ 	mutex_lock(&priv->lock);
++	clear_bit((unsigned long)chan->con_priv, &priv->active);
+ 	if (--priv->refcnt == 0) {
+ 		/* Disable inbox & outbox interrupt */
+ 		writel(SPRD_INBOX_FIFO_IRQ_MASK, priv->inbox_base + SPRD_MBOX_IRQ_MSK);
+@@ -318,6 +333,8 @@
+ 			       priv->supp_base + SPRD_MBOX_IRQ_MSK);
+ 	}
+ 	mutex_unlock(&priv->lock);
++	/* A different client can keep the shared IRQ live after shutdown. */
++	synchronize_rcu();
+ }
+ 
+ static const struct mbox_chan_ops sprd_mbox_ops = {
+@@ -341,6 +358,7 @@
+ 
+ 	priv->dev = dev;
+ 	mutex_init(&priv->lock);
++	spin_lock_init(&priv->inbox_lock);
+ 
+ 	priv->info = of_device_get_match_data(dev);
+ 	if (!priv->info)

@@ -1,0 +1,98 @@
+#!/usr/bin/python3 -IB
+"""Record completed page flips of whatever program owns the panel.
+
+Usage, as root: rotate-flips SECONDS [CSV]
+The display driver lists each flip with its vblank sequence. Nothing is loaded
+into the program and nothing is written to the card during the run.
+"""
+import glob
+import json
+import sys
+import time
+
+FLIPS = '/sys/kernel/debug/dri/*/crtc-0/flips'
+
+
+def parse(text):
+    """Flips by running number: time in us, process, sequence."""
+    rows = {}
+    for line in text.splitlines():
+        number, ns, sequence, pid = map(int, line.split())
+        rows[number] = (ns // 1000, pid, sequence)
+    return rows
+
+
+def join(blocks):
+    """Rows seen after the first reading, and how many the ring overwrote."""
+    first, rows = blocks[0], {}
+    for block in blocks[1:]:
+        rows.update(block)
+    start = max(first, default=-1) + 1
+    rows = {n: row for n, row in rows.items() if n >= start}
+    if not rows:
+        return [], 0
+    return [rows[n] for n in sorted(rows)], max(rows) + 1 - start - len(rows)
+
+
+def report(rows, lost=0):
+    """Figures for one program. Raise ValueError for an unusable run."""
+    if len(rows) < 3:
+        raise ValueError('Too few page flips. Does a program draw?')
+    if lost:
+        raise ValueError('%d flips were not read in time' % lost)
+    if len({row[1] for row in rows}) != 1:
+        raise ValueError('The program that owns the panel changed during the run')
+    steps = [b[2] - a[2] for a, b in zip(rows, rows[1:])]
+    if any(not 0 < step < 100000 for step in steps):
+        raise ValueError('The refresh sequence did not advance')
+    span = rows[-1][0] - rows[0][0]
+    if span <= 0:
+        raise ValueError('The clock did not advance')
+    gaps = sorted(b[0] - a[0] for a, b in zip(rows, rows[1:]))
+
+    def part(share):
+        return round(gaps[min(len(gaps) - 1, int(share * len(gaps)))] / 1000, 2)
+    held = {}
+    for step in steps:
+        held[step] = held.get(step, 0) + 1
+    return {
+        'seconds': round(span / 1e6, 2), 'flips': len(rows),
+        'flips_per_s': round((len(rows) - 1) * 1e6 / span, 2),
+        'refresh_hz': round(sum(steps) * 1e6 / span, 2),
+        'refreshes_per_picture': {str(k): held[k] for k in sorted(held)},
+        'gap_ms': {'median': part(.5), 'p95': part(.95), 'p99': part(.99), 'max': part(1)},
+    }
+
+
+def capture(seconds):
+    path = sorted(glob.glob(FLIPS))
+    if not path:
+        raise SystemExit('This kernel has no list of flips')
+
+    def read():
+        with open(path[0]) as f:
+            return parse(f.read())
+    blocks, end = [read()], time.monotonic() + seconds
+    while time.monotonic() < end:
+        # The list holds 8.5 seconds at 60 Hz.
+        time.sleep(min(3, max(0, end - time.monotonic())))
+        blocks.append(read())
+    return join(blocks)
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or not sys.argv[1].isdigit() or not 1 <= int(sys.argv[1]) <= 3600:
+        raise SystemExit(__doc__)
+    rows, lost = capture(int(sys.argv[1]))
+    if len(sys.argv) == 3:
+        with open(sys.argv[2], 'x') as f:
+            f.write('us,sequence\n')
+            f.writelines('%d,%d\n' % (row[0], row[2]) for row in rows)
+    try:
+        print(json.dumps(report(rows, lost)))
+    except ValueError as error:
+        raise SystemExit(str(error))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,1 @@
+| `flycast2021_libretro.so` | Dreamcast | GPL-2.0-or-later | https://github.com/metallic77/flycast at 603814c (ROCKNIX's flycast2021-lr pin, a fork of libretro's Flycast), plus ZyperOS's `mk/patches/flycast2021-postprocess-render.patch`, `mk/patches/flycast2021-disk-paths.patch` and `mk/patches/flycast2021-vmem-fd.patch`; built by `mk/build-flycast2021.sh`, not the buildbot |

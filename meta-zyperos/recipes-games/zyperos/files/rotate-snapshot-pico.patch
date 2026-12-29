@@ -1,0 +1,38 @@
+Subject: [PATCH] Require shared cart data before launching PICO-8
+
+Upstream-Status: Inappropriate [RG Rotate native save policy]
+
+--- a/sd/zyperos/PICO-8.sh
++++ b/sd/zyperos/PICO-8.sh
+@@ -52,12 +52,25 @@
+ # without the program's: put back where it can be
+ [ -x "$P8/pico8_64" ] || chmod +x "$P8/pico8_64" 2> /dev/null
+ 
+-mkdir -p "$HOME_DIR/cdata" "$HOME_DIR/desktop" "$CDATA"
+-# One set of cart saves with fake08's: Saves/cdata seen as PICO-8's own
+-if ! grep -q " $HOME_DIR/cdata " /proc/mounts 2> /dev/null; then
+-	mount --bind "$CDATA" "$HOME_DIR/cdata" ||
+-		echo "pico8: could not bind Saves/cdata; its cart saves stay in Saves/PICO-8/cdata"
+-fi
++# Require one set of cart saves with fake08. Do not mask an older,
++# independent save directory left by a previous unsuccessful bind.
++shared_cart_data() {
++	for dir in "$CARD/Saves" "$HOME_DIR" "$HOME_DIR/cdata" "$CDATA" "$HOME_DIR/desktop"; do
++		[ ! -L "$dir" ] || return 1
++	done
++	mkdir -p "$HOME_DIR/cdata" "$HOME_DIR/desktop" "$CDATA" || return 1
++	[ "$CDATA" -ef "$HOME_DIR/cdata" ] && return 0
++	[ -r "$HOME_DIR/cdata" ] && [ -x "$HOME_DIR/cdata" ] || return 1
++	for item in "$HOME_DIR/cdata"/* "$HOME_DIR/cdata"/.[!.]* "$HOME_DIR/cdata"/..?*; do
++		if [ -e "$item" ] || [ -L "$item" ]; then return 1; fi
++	done
++	if grep -Fq " $HOME_DIR/cdata " /proc/mounts; then return 1; fi
++	mount --bind "$CDATA" "$HOME_DIR/cdata" && [ "$CDATA" -ef "$HOME_DIR/cdata" ]
++}
++shared_cart_data || {
++	echo "pico8: cannot share Saves/cdata safely, check both cart save folders" >&2
++	exit 1
++}
+ 
+ VERSION=
+ [ -f "$P8/version.txt" ] && read -r VERSION < "$P8/version.txt"

@@ -1,0 +1,495 @@
+Subject: [PATCH] Release both media outputs for Rotate suspend
+
+Upstream-Status: Inappropriate [RG Rotate power protocol]
+
+--- a/src/mp4d/mp4d.c
++++ b/src/mp4d/mp4d.c
+@@ -80,6 +80,7 @@
+ #include "tags.h"
+ #include "vid.h"
+ #include "snap.h"
++#include "rotate-sleep.h"
+ 
+ #define SOCK_PATH "/tmp/mp4d.sock"
+ #define PATH_MAX_ 1024
+@@ -97,6 +98,8 @@ static struct {
+ 	pthread_cond_t  cv;
+ 
+ 	st     state;
++	int sleep_peer;
++	bool parking;
+ 	char   path[PATH_MAX_];
+ 	double heard, len, speed;
+ 	/* What the file says about itself, copied out when it opens so the
+@@ -111,7 +114,7 @@ static struct {
+ 	char   ev_err[160];
+ 	char   sink[128];                 /* g_dev, for the main thread to report */
+ } S = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
+-        .sink = "default" };
++        .sink = "default", .sleep_peer = -1 };
+ 
+ /* Commands waiting for the player thread, in order.
+  *
+@@ -281,6 +284,7 @@ static void drop(void)
+ 
+ static void fail(const char *why)
+ {
++	pcm_close();
+ 	snprintf(S.ev_err, sizeof S.ev_err, "%s", why);
+ 	S.state = ST_STOPPED;
+ 	S.ev_state = 1;
+@@ -327,6 +331,63 @@ static void snapshot(void)
+ 	}
+ }
+ 
++static void report_sink(void)
++{
++	snprintf(S.sink, sizeof S.sink, "%s", g_dev);
++	S.ev_sink = 1;
++	wake();
++}
++
++static void pause_output(void)
++{
++	drop();
++	pcm_close();
++	S.state = ST_PAUSED;
++	S.ev_state = 1;
++	vid_clock(S.heard, false);
++	wake();
++}
++
++/* Only the player opens PCM. Allow Diatom to release an exclusive
++ * headset. An absent local route must never be reported as a bad file. */
++static bool rotate_output(void)
++{
++	if (pcm_is_open()) return true;
++	if (strcmp(g_dev, "default")) {
++		for (int i = 0; i < 10; ++i) {
++			if (pcm_open(g_dev)) return true;
++			if (!pcm_busy() || i == 9 || S.sleep_peer >= 0 || g_quit) break;
++			pthread_mutex_unlock(&S.mu);
++			usleep(100000);
++			pthread_mutex_lock(&S.mu);
++		}
++		snprintf(g_dev, sizeof g_dev, "default");
++		report_sink();
++	}
++	if (pcm_open(g_dev)) return true;
++	say("audio unavailable, paused");
++	pause_output();
++	return false;
++}
++
++/* Called between decode chunks with S.mu held. While parked the
++ * control thread can still queue commands, including STOP. */
++static void rotate_checkpoint(int peer)
++{
++	S.parking = true;
++	vid_clock(S.heard, false);
++	pthread_mutex_unlock(&S.mu);
++	bool ready = snap_suspend(true);
++	drop();
++	pcm_close();
++	rs_park(peer, ready && !pcm_is_open());
++	snap_suspend(false);
++	pthread_mutex_lock(&S.mu);
++	S.parking = false;
++	if (S.state == ST_PLAYING && !g_quit && reopen(S.heard) && !q_len && rotate_output())
++		vid_clock(S.heard, true);
++}
++
+ static void handle(const qcmd *q)
+ {
+ 	static const char *const names[] = { "none", "PLAY", "PAUSE", "RESUME", "STOP",
+@@ -353,7 +414,8 @@ static void handle(const qcmd *q)
+ 			 * RESUME plays from S.heard, which reopen set to `at`, and a
+ 			 * video's first picture there goes out paused as after a
+ 			 * seek (vid.c) - MP4 back after a power-off (11.67) */
+-			S.state = q->paused ? ST_PAUSED : ST_PLAYING;
++			if (q->paused) pause_output();
++			else if (rotate_output()) S.state = ST_PLAYING;
+ 			S.ev_meta = S.ev_state = 1;
+ 			wake();
+ 		}
+@@ -363,14 +425,11 @@ static void handle(const qcmd *q)
+ 		/* What has been HEARD, not what the decoder reached: the queue is
+ 		 * thrown away, so resuming from the decoder's position would skip
+ 		 * the 200 ms that never played - a word, in an audiobook. */
+-		drop();
+-		S.state = ST_PAUSED;
+-		S.ev_state = 1;
+-		wake();
++		pause_output();
+ 		break;
+ 	case C_RESUME:
+ 		if (S.state != ST_PAUSED) break;
+-		if (reopen(S.heard)) { S.state = ST_PLAYING; S.ev_state = 1; wake(); }
++		if (reopen(S.heard) && rotate_output()) { S.state = ST_PLAYING; S.ev_state = 1; wake(); }
+ 		break;
+ 	case C_SEEK:
+ 		if (S.state == ST_STOPPED) break;
+@@ -385,61 +444,18 @@ static void handle(const qcmd *q)
+ 		drop();
+ 		reopen(S.heard);
+ 		break;
+-	case C_SINK: {
+-		/* Tried for up to a second before falling back, because a headset
+-		 * is handed over rather than shared. bluealsa 3.1 gives an A2DP PCM
+-		 * to one client at a time - measured 2026-09-25, a second open fails
+-		 * in hw_params - so MP4 can only have it once Diatom has let go,
+-		 * and the launcher tells Diatom first but cannot see when it has.
+-		 * `default` is dmix and always opens, so it is tried once. */
+-		int tries = strcmp(q->dev, "default") ? 10 : 1, i;
+-		struct timespec t0, t1;
+-
+-		/* Already there: reported, and nothing reopened. The launcher resends
+-		 * a headset that came back under the same name, and a reopen here
+-		 * would put a gap in a song that never left it. Diatom's port does
+-		 * the same for the same reason. */
+-		if (!strcmp(q->dev, g_dev) && pcm_is_open()) {
+-			S.ev_sink = 1;
+-			wake();
+-			break;
+-		}
+-		clock_gettime(CLOCK_MONOTONIC, &t0);
+-		snprintf(g_dev, sizeof g_dev, "%s", q->dev);
+-		for (i = 0; i < tries; i++) {
+-			if (pcm_open(g_dev)) break;
+-			/* Only busy is worth a wait - Diatom letting go. Anything else
+-			 * fails the same way ten times: a rate the device would not take
+-			 * spent the whole second before falling back, 2026-09-25. */
+-			if (!pcm_busy()) { i = tries; break; }
+-			if (i + 1 < tries) {
+-				/* Unlocked while it waits, so the socket thread can still
+-				 * take commands and answer STATUS. */
+-				pthread_mutex_unlock(&S.mu);
+-				usleep(100000);
+-				pthread_mutex_lock(&S.mu);
+-			}
+-		}
+-		clock_gettime(CLOCK_MONOTONIC, &t1);
+-		if (i == tries) {
+-			say("%s; falling back to default", pcm_error());
+-			snprintf(g_dev, sizeof g_dev, "default");
+-			pcm_open(g_dev);
+-		} else {
+-			/* Logged every time: it happens only at a handover, and how long
+-			 * the other side took to let go is the number worth having. */
+-			say("sink %s after %ld ms, %d tr%s", g_dev,
+-			    (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000,
+-			    i + 1, i ? "ies" : "y");
++	case C_SINK:
++		if (strcmp(q->dev, g_dev)) {
++			drop();
++			pcm_close();
++			snprintf(g_dev, sizeof g_dev, "%s", q->dev);
++			if (S.state == ST_PLAYING && reopen(S.heard)) rotate_output();
+ 		}
+-		snprintf(S.sink, sizeof S.sink, "%s", g_dev);
+-		S.ev_sink = 1;
+-		wake();
+-		if (S.state == ST_PLAYING) reopen(S.heard);
++		report_sink();
+ 		break;
+-	}
+ 	case C_STOP:
+ 		drop();
++		pcm_close();
+ 		dec_close(g_dec);
+ 		g_dec = NULL;
+ 		vid_close();
+@@ -457,24 +473,37 @@ static void *player(void *arg)
+ 
+ 	(void)arg;
+ 	eq_init(&eq, DEC_RATE);
+-	if (!pcm_open(g_dev)) say("%s", pcm_error());
++	bool retried = false;
+ 	pthread_mutex_lock(&S.mu);
+ 	while (!g_quit) {
+ 		int n;
+ 		bool lost = false;
+ 
+-		while (q_len == 0 && S.state != ST_PLAYING && !g_quit)
++		while (S.sleep_peer < 0 && q_len == 0 && S.state != ST_PLAYING && !g_quit)
+ 			pthread_cond_wait(&S.cv, &S.mu);
++		if (g_quit) break;
++		if (S.sleep_peer >= 0) {
++			struct rs_guard lease = {S.sleep_peer, true};
++			S.sleep_peer = -1;
++			if (rs_held(&lease)) rotate_checkpoint(lease.fd);
++			else close(lease.fd);
++			continue;
++		}
+ 		if (q_len > 0) {
+ 			qcmd q = Q[q_head];
+ 
+ 			q_head = (q_head + 1) % QCAP;
+ 			q_len--;
+ 			handle(&q);
+-			vid_clock(S.heard, S.state == ST_PLAYING);
++			retried = false;
++			vid_clock(S.heard, S.state == ST_PLAYING && pcm_is_open());
+ 			continue;
+ 		}
+ 		if (S.state != ST_PLAYING || !g_dec) continue;
++		if (!pcm_is_open()) {
++			if (rotate_output()) vid_clock(S.heard, true);
++			continue;
++		}
+ 
+ 		/* Decode and write WITHOUT the lock: the write blocks for as long as
+ 		 * the device takes to drain, and a command arriving meanwhile must
+@@ -491,20 +520,19 @@ static void *player(void *arg)
+ 		if (n > 0) bands_feed(buf, n, pcm_queued());
+ 		pthread_mutex_lock(&S.mu);
+ 
+-		/* A headset that went away mid-song: the default, and on from what was
+-		 * heard, the way Diatom's port falls back when its sink dies. Reported
+-		 * as an ERROR this was read as a track that would not open, so every
+-		 * write that failed skipped one: a headset switched off ran through the
+-		 * album, measured 2026-09-25. SINK says where it went, and the launcher
+-		 * sends the headset back when it reconnects. */
+-		if (lost && strcmp(g_dev, "default") && g_dec) {
+-			say("%s; the headset went, falling back to default", pcm_error());
++		/* A successful enqueue does not prove that the asynchronous
++		 * writer recovered. Limit recovery to once per playback command. */
++		if (lost) {
++			if (retried) {
++				pause_output();
++				continue;
++			}
++			retried = true;
++			drop();
++			pcm_close();
+ 			snprintf(g_dev, sizeof g_dev, "default");
+-			pcm_open(g_dev);
+-			snprintf(S.sink, sizeof S.sink, "%s", g_dev);
+-			S.ev_sink = 1;
+-			wake();
+-			reopen(S.heard);
++			report_sink();
++			if (reopen(S.heard)) rotate_output();
+ 			continue;
+ 		}
+ 
+@@ -523,7 +551,7 @@ static void *player(void *arg)
+ 			 * second. A command meanwhile ends the wait. */
+ 			int waited = 0;
+ 
+-			while (pcm_ahead() > 0 && q_len == 0 && !g_quit && waited < 1000) {
++			while (pcm_queued() > 0 && S.sleep_peer < 0 && q_len == 0 && !g_quit && waited < 1000) {
+ 				struct timespec ts = { 0, 10 * 1000000L };
+ 				double h = dec_pos(g_dec) - (double)pcm_queued() * S.speed / DEC_RATE;
+ 
+@@ -533,6 +561,8 @@ static void *player(void *arg)
+ 				pthread_mutex_lock(&S.mu);
+ 				waited += 10;
+ 			}
++			if (S.sleep_peer >= 0) continue;
++			pcm_close();
+ 			dec_close(g_dec);
+ 			g_dec = NULL;
+ 			S.state = ST_STOPPED;
+@@ -915,7 +945,7 @@ static bool watch(void)
+ 	static double last_heard = -1;
+ 	static time_t since;
+ 	static int    misses, reported;
+-	time_t now = time(NULL);
++	time_t now = mono_ms() / 1000;
+ 	char   why[256];
+ 	bool   playing;
+ 	double heard;
+@@ -925,7 +955,7 @@ static bool watch(void)
+ 		return false;
+ 	}
+ 	misses = 0;
+-	playing = S.state == ST_PLAYING;
++	playing = S.state == ST_PLAYING && !S.parking;
+ 	heard = S.heard;
+ 	snprintf(why, sizeof why, "playing on %s, stuck at %.1f s for 5 s", S.sink, heard);
+ 	pthread_mutex_unlock(&S.mu);
+@@ -958,8 +988,59 @@ static void on_fatal(int sig)
+ 	raise(sig);                         /* SA_RESETHAND: the default this time */
+ }
+ 
+-int main(void)
++/* G4 runs with a private ALSA config and generated silence. No
++ * launcher, device control sockets, frame files or power actions. */
++static bool check_park(st expected)
+ {
++	int pair[2];
++	char reply = 0;
++	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) < 0) return false;
++	shutdown(pair[1], SHUT_WR);
++	rotate_checkpoint(pair[0]);
++	bool ok = recv(pair[1], &reply, 1, 0) == 1 && reply == 'R';
++	close(pair[1]);
++	return ok && !S.parking && S.state == expected && !S.ev_end && !S.ev_err[0] &&
++	       pcm_is_open() == (expected == ST_PLAYING);
++}
++
++static int check_media(bool missing)
++{
++	int16_t buf[CHUNK * DEC_CHANNELS];
++	qcmd play = {.c = C_PLAY, .path = "silence.wav", .at = 0.25, .speed = 1.0};
++	pthread_mutex_lock(&S.mu);
++	handle(&play);
++	if (!g_dec || S.heard != play.at || S.ev_end || S.ev_err[0]) return 1;
++	if (missing) {
++		if (S.state != ST_PAUSED || pcm_is_open()) return 1;
++		handle(&(qcmd){.c = C_RESUME});
++		if (!check_park(ST_PAUSED) || S.heard != play.at) return 1;
++	} else {
++		if (S.state != ST_PLAYING || !pcm_is_open()) return 1;
++		int n = dec_read(g_dec, buf, CHUNK);
++		if (n <= 0 || !pcm_write(buf, n) || dec_pos(g_dec) <= S.heard) return 1;
++		if (!check_park(ST_PLAYING) || S.heard != play.at || dec_pos(g_dec) != play.at)
++			return 1;
++		handle(&(qcmd){.c = C_SINK, .dev = "rotate_missing"});
++		if (strcmp(S.sink, "default") || !pcm_is_open()) return 1;
++		handle(&(qcmd){.c = C_PAUSE});
++		if (pcm_is_open() || !check_park(ST_PAUSED)) return 1;
++		handle(&(qcmd){.c = C_RESUME});
++		if (!pcm_is_open() || S.state != ST_PLAYING || S.heard != play.at) return 1;
++	}
++	handle(&(qcmd){.c = C_STOP});
++	if (!check_park(ST_STOPPED) || g_dec) return 1;
++	pthread_mutex_unlock(&S.mu);
++	puts(missing ? "PASS media unavailable" : "PASS media sleep");
++	return 0;
++}
++
++int main(int argc, char **argv)
++{
++	if (argc == 2 && !strcmp(argv[1], "--rotate-check")) {
++		const char *headless = getenv("ZYPEROS_HEADLESS");
++		if (!headless || strcmp(headless, "1") || !getenv("ALSA_CONFIG_PATH")) return 2;
++		return check_media(getenv("ROTATE_NO_OUTPUT") != NULL);
++	}
+ 	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+ 	pthread_t th;
+ 	int lfd, cfd = -1;
+@@ -993,6 +1074,8 @@ int main(void)
+ 		return 0;
+ 	}
+ 	close(lfd);
++	struct rs_game media;
++	if (!rs_start_at(&media, &rs_media)) return 1;
+ 	unlink(SOCK_PATH);
+ 	lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+ 	if (bind(lfd, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(lfd, 2) < 0) {
+@@ -1010,13 +1093,26 @@ int main(void)
+ 	say("listening on %s", SOCK_PATH);
+ 
+ 	while (!g_quit) {
+-		struct pollfd p[3] = {
++		struct pollfd p[4] = {
+ 			{ lfd, POLLIN, 0 }, { g_wake[0], POLLIN, 0 }, { cfd, POLLIN, 0 },
++			{ media.listener, POLLIN, 0 },
+ 		};
+-		int r = poll(p, cfd >= 0 ? 3 : 2, bands_tick(cfd));
++		int r = poll(p, 4, bands_tick(cfd));
+ 
+ 		if (r < 0 && errno != EINTR) break;
+ 
++		if (p[3].revents & POLLIN) {
++			int peer = rs_peer(media.listener);
++			if (peer >= 0) {
++				pthread_mutex_lock(&S.mu);
++				if (S.parking || S.sleep_peer >= 0) close(peer);
++				else {
++					S.sleep_peer = peer;
++					pthread_cond_signal(&S.cv);
++				}
++				pthread_mutex_unlock(&S.mu);
++			}
++		}
+ 		if (p[0].revents & POLLIN) {
+ 			/* The launcher, again: it restarted, and the newest connection is
+ 			 * the one that is alive. */
+@@ -1083,5 +1179,6 @@ int main(void)
+ 	if (cfd >= 0) close(cfd);
+ 	close(lfd);
+ 	unlink(SOCK_PATH);
++	rs_end_at(&media, &rs_media);
+ 	return 0;
+ }
+--- a/src/mp4d/snap.c
++++ b/src/mp4d/snap.c
+@@ -42,7 +42,7 @@ static struct {
+ 	char            path[1024];
+ 	int             vol;
+ 	bool            hold;     /* snap.h: the first picture out, then wait */
+-	bool            quit;
++	bool            quit, suspended, audio_busy;
+ } S = { .mu = PTHREAD_MUTEX_INITIALIZER };
+ 
+ static pthread_t g_th, g_ath;
+@@ -235,6 +235,10 @@ static void *sthread(void *arg)
+ 		double pts, due;
+ 		int r;
+ 
++		if (S.suspended) {
++			pthread_cond_wait(&S.cv, &S.mu);
++			continue;
++		}
+ 		if (S.req != seen) {
+ 			char path[1024];
+ 
+@@ -325,13 +329,14 @@ static void *athread(void *arg)
+ 		dec *d = NULL;
+ 		int vol;
+ 
+-		if (S.req == seen) {
++		if (S.suspended || S.req == seen) {
+ 			pthread_cond_wait(&S.cv, &S.mu);
+ 			continue;
+ 		}
+ 		seen = S.req;
+ 		snprintf(path, sizeof path, "%s", S.path);
+ 		vol = S.vol;
++		S.audio_busy = true;
+ 		pthread_mutex_unlock(&S.mu);
+ 		if (path[0] && vol > 0 && (d = dec_open(path, 0, 1.0, err, sizeof err)) &&
+ 		    snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0 &&
+@@ -366,11 +371,29 @@ static void *athread(void *arg)
+ 		if (pcm) snd_pcm_close(pcm);
+ 		if (d) dec_close(d);
+ 		pthread_mutex_lock(&S.mu);
++		S.audio_busy = false;
++		pthread_cond_broadcast(&S.cv);
+ 	}
+ 	pthread_mutex_unlock(&S.mu);
+ 	return NULL;
+ }
+ 
++/* Invalidate even a held preview. Both workers restart the latest
++ * request together after wake. Only the sound worker owns an ALSA PCM. */
++bool snap_suspend(bool suspend)
++{
++	if (!g_started) return true;
++	pthread_mutex_lock(&S.mu);
++	S.suspended = suspend;
++	if (suspend) S.req++;
++	pthread_cond_broadcast(&S.cv);
++	double deadline = mono() + 1.0;
++	while (suspend && S.audio_busy && mono() < deadline) wait_until(deadline);
++	bool ready = !S.audio_busy;
++	pthread_mutex_unlock(&S.mu);
++	return ready;
++}
++
+ bool snap_init(void)
+ {
+ 	pthread_condattr_t ca;
+--- a/src/mp4d/snap.h
++++ b/src/mp4d/snap.h
+@@ -20,6 +20,7 @@
+  * the launcher asks for held (below) while its wait bar fills. */
+ 
+ bool snap_init(void);
++bool snap_suspend(bool suspend);
+ void snap_quit(void);
+ 
+ /* Play `path` from its start, looping; NULL or "" stops. A second call with

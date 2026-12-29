@@ -1,0 +1,31 @@
+arm64: dts: bind the Rotate Home/Back pad to its gpio-keys group
+
+The SD loader sets KEYIN0 to GPIO for AP line 124. Include its pin and
+input pull-up in the Linux group so the menu key does not depend on
+inherited pin state. Keep the existing KEYIN1 and KEYIN2 settings.
+
+Upstream-Status: Inappropriate [Rotate input wiring]
+
+--- a/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
+@@ -462,7 +462,8 @@
+ 	joypad_pins_func: joypad-pins-func {
+ 		pins = "UMS512_RFSDA0", "UMS512_RFSCK0", "UMS512_RFSEN0",
+ 		       "UMS512_RFSEN1", "UMS512_RFCTL6", "UMS512_RFCTL7",
+-		       "UMS512_IIS3DO", "UMS512_KEYIN1", "UMS512_KEYIN2";
++		       "UMS512_IIS3DO", "UMS512_KEYIN0", "UMS512_KEYIN1",
++		       "UMS512_KEYIN2";
+ 		function = "func4";
+ 	};
+ 
+@@ -470,8 +471,8 @@
+ 		pins = "UMS512_RFSDA0_MISC", "UMS512_RFSCK0_MISC",
+ 		       "UMS512_RFSEN0_MISC", "UMS512_RFSEN1_MISC",
+ 		       "UMS512_RFCTL6_MISC", "UMS512_RFCTL7_MISC",
+-		       "UMS512_IIS3DO_MISC", "UMS512_KEYIN1_MISC",
+-		       "UMS512_KEYIN2_MISC";
++		       "UMS512_IIS3DO_MISC", "UMS512_KEYIN0_MISC",
++		       "UMS512_KEYIN1_MISC", "UMS512_KEYIN2_MISC";
+ 		input-enable;
+ 		bias-pull-up = <20000>;
+ 	};

@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Non-exclusive inventory and clock check for the unprivileged SSH account.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fail() { echo "$1" >&2; exit 1; }
+input_count() {
+    count=0
+    for file in /sys/class/input/event*/device/name; do
+        [ -r "$file" ] || continue
+        if [ "$(cat "$file")" = "$1" ]; then count=$((count+1)); fi
+    done
+    [ "$count" = 1 ] || fail "Expected one $1 input"
+}
+input_count 'Goodix Capacitive TouchScreen'
+input_count 'sc27xx:vibrator'
+for label in green yellow; do
+    led=/sys/class/leds/sc27xx:$label
+    [ "$(cat "$led/max_brightness")" -ge 80 ] || fail "Insufficient LED range for $label"
+    value=$(cat "$led/brightness")
+    case "$value" in ''|*[!0-9]*) fail "Invalid LED level for $label" ;; esac
+    [ "$value" -le 80 ] || fail "Unexpected LED level for $label"
+done
+rtc=/sys/class/rtc/rtc0
+case "$(cat "$rtc/name")" in 'sprd-rtc '*) ;; *) fail 'Unexpected RTC driver' ;; esac
+[ "$(cat "$rtc/hctosys")" = 1 ] || fail 'RTC did not initialize system time. Set UTC and retest after reboot.'
+sample() {
+    before=$(date -u +%s)
+    hw=$(cat "$rtc/since_epoch")
+    after=$(date -u +%s)
+    case "$hw" in ''|*[!0-9]*) fail 'Invalid RTC reading' ;; esac
+    [ "$hw" -ge "$((before-2))" ] && [ "$hw" -le "$((after+2))" ] ||
+        fail 'RTC and system time differ by more than two seconds'
+}
+sample
+first=$hw
+sleep 2
+sample
+[ "$hw" -gt "$first" ] || fail 'RTC did not advance'
+sync_state=offline
+if [ -f /run/rotate-clock ]; then read -r sync_state < /run/rotate-clock; fi
+case "$sync_state" in
+    rtc-write-failed) fail 'Network time was not saved to RTC' ;;
+    synced|pending|unreachable|offline) ;;
+    *) fail 'Invalid clock sync state' ;;
+esac
+echo "PASS peripheral inventory and ticking RTC (network clock $sync_state)"

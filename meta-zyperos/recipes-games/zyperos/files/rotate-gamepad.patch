@@ -1,0 +1,189 @@
+Handle local controllers independently of network Player 2 and Same Buttons.
+Upstream-Status: Inappropriate [Rotate evdev and player policy]
+
+--- a/diatom/src/diatom.h
++++ b/diatom/src/diatom.h
+@@ -235,6 +235,9 @@
+  * stopped. For the idle timer, since a guest pressing is somebody being
+  * there too. */
+ uint32_t diatom_env_p2_pad(void);
++void diatom_local_begin(const char *tag, int ports);
++void diatom_local_end(void);
++bool diatom_local_poll(void);
+ 
+ /* Silence a core's DEBUG/INFO chatter once a game is running, and log each of
+  * its warnings only the first time. See core_log in env.c for the measurements
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -63,6 +63,7 @@
+  * lifecycle comment lives with run_session_inner below, which is what actually
+  * runs one. */
+ typedef struct diatom_session {
++	const char *local_tag;
+ 	const char   *core, *rom, *shot, *state_load, *state_exit;
+ 	const char   *preview;    /* BMP of the frame, written on pause and exit */
+ 	const char   *card;       /* BMP for the game's card: one frame, a minute
+@@ -1681,6 +1682,7 @@
+ 	uint64_t released = diatom_port_now_us();
+ 	rotate_audio_sleep(false);
+ 	diatom_port_input_reset();
++	diatom_local_end();
+ 	idle_restart();
+ 	if (!g_paused && !in_frame) {
+ 		diatom_rumble_hold(false);
+@@ -1793,6 +1795,7 @@
+ 			/* And whatever was pressed in it is the launcher's, already
+ 			 * acted on: dropped here, not read back on the next poll. */
+ 			diatom_port_input_reset();
++			diatom_local_end();
+ 			/* The menu was time somebody spent pressing buttons, on a pad
+ 			 * this loop could not see. Counting it as idle is the opposite of
+ 			 * what happened. */
+@@ -3518,6 +3521,7 @@
+ 	/* The guests' ports are set when player 2 first turns on (guest_ports),
+ 	 * port 1 for Same Buttons when it first turns on (same_set) */
+ 	memset(g_port_dev, 0, sizeof g_port_dev);
++	diatom_local_begin(sn->local_tag, g_core->ports);
+ 
+ 	/* SRAM first: it is the game's own data and is not optional. A state, if
+ 	 * the launcher asked for one, is layered on top - and a state that fails
+@@ -4006,6 +4010,9 @@
+ 				if (rt_pointer(g_planes, g_nplanes, &px, &py)) pd = true;
+ 				diatom_env_pointer(pd, px, py);
+ 			}
++			/* Outside retro_run. Match port zero's device, including
++			 * DualShock, only on a connected local second pad. */
++			if (diatom_local_poll()) port_give(1, g_port0_dev);
+ 			diatom_env_frame_begin();
+ 			g_frame_pic = false;
+ 			g_core->run();
+@@ -4499,6 +4506,7 @@
+ 					 * press - one press produced two menus. On release now, a
+ 					 * MENU held across the resume would otherwise arm, and open
+ 					 * the menu again when let go. */
++					diatom_local_end();
+ 					diatom_env_input_poll();
+ 					prev_buttons = diatom_env_input_state();
+ 					(void)diatom_env_pressed();
+@@ -4883,6 +4891,7 @@
+ 	rotate_sleep_watch(rotate_game.listener);
+ 	rc = run_session_inner(sn);
+ 	rt_close();
++	diatom_local_end();
+ 	rotate_audio_idle(); /* Includes early load failures. */
+ 	rotate_sleep_watch(-1);
+ 	rs_end(&rotate_game);
+@@ -5192,6 +5201,7 @@
+ 			              : !strcmp(m.power, "medium") ? DIATOM_POWER_MEDIUM
+ 			              : DIATOM_POWER_FULL;
+ 			sn.controller = m.controller;
++			sn.local_tag = m.tag;
+ 			/* The player's Rumble level times the system's share of
+ 			 * the core's rumble, this game on (0: Off) */
+ 			diatom_env_rumble_scale(m.rumble);
+--- a/diatom/src/env.c
++++ b/diatom/src/env.c
+@@ -23,6 +23,7 @@
+ #include "mic.h"
+ #include "player2.h"
+ #include "stick.h"
++#include "rotate-guest.h"
+ 
+ /* Experimental commands carry 0x10000, and the same command reads the same
+  * with or without it. ONLY that bit: RetroArch's private commands sit at
+@@ -803,6 +804,37 @@
+ /* Same Buttons (diatom.h): port 1 answers as port 0 while it is on and no
+  * guest has port 1 */
+ static bool g_same;
++static struct rg_pad local_pad = RG_PAD_INIT;
++static bool local_second, local_digital;
++static uint32_t local_buttons, local_edges;
++
++void diatom_local_end(void)
++{
++	rg_end(&local_pad);
++	local_buttons = local_edges = 0;
++}
++
++void diatom_local_begin(const char *tag, int ports)
++{
++	diatom_local_end();
++	local_second = rg_multiplayer(tag, ports);
++	local_digital = tag && strcmp(tag, "PS1") && strcmp(tag, "N64") &&
++		strcmp(tag, "DC") && strcmp(tag, "NAOMI") && strcmp(tag, "AW");
++}
++
++bool diatom_local_poll(void)
++{
++	if (!rg_available(p2_on(), g_same)) {
++		if (local_pad.fd >= 0 || local_pad.watch >= 0) diatom_local_end();
++		return false;
++	}
++	rg_poll(&local_pad);
++	if (!local_second) {
++		local_edges = rg_canonical(local_digital ? local_pad.nav_pressed : local_pad.pressed);
++		local_buttons = local_edges | rg_canonical(local_digital ? local_pad.current.nav : local_pad.current.pad);
++	}
++	return local_second && local_pad.fd >= 0;
++}
+ 
+ void diatom_input_set_same(bool on)
+ {
+@@ -858,7 +890,7 @@
+ {
+ 	int16_t x, y;
+ 
+-	g_pad_was = as_menu(diatom_port_input_state()) | g_lstick;
++	g_pad_was = as_menu(diatom_port_input_state()) | local_buttons | g_lstick;
+ 	diatom_port_input_poll();
+ 	g_lstick = g_lstick_on && diatom_port_input_lstick(&x, &y)
+ 	         ? stick_dpad_of(g_lstick, x, y, STICK_FULL) : 0;
+@@ -867,13 +899,13 @@
+ 
+ uint32_t diatom_env_input_state(void)
+ {
+-	return as_menu(diatom_port_input_state()) | g_lstick;
++	return as_menu(diatom_port_input_state()) | local_buttons | g_lstick;
+ }
+ 
+ /* What went down at the last poll, the stick's d-pad's too */
+ static uint32_t env_input_pressed(void)
+ {
+-	return as_menu(diatom_port_input_pressed()) | g_lstick_down;
++	return as_menu(diatom_port_input_pressed()) | local_edges | g_lstick_down;
+ }
+ 
+ static void cb_input_poll(void)
+@@ -901,7 +933,12 @@
+ {
+ 	uint32_t any = 0;
+ 
+-	if (!p2_on()) return 0;
++	if (!p2_on()) {
++		const struct rg_frame *f = &local_pad.current;
++		if (g_same) return 0;
++		return f->pad || local_pad.pressed || f->axis[0] || f->axis[1] ||
++		       f->axis[2] || f->axis[3] || f->trigger[0] || f->trigger[1];
++	}
+ 	for (unsigned k = 0; k < P2S_GUESTS; k++) any |= g_p2_pad[k];
+ 	return any;
+ }
+@@ -1379,6 +1416,9 @@
+ 	    (device == RETRO_DEVICE_JOYPAD || device == RETRO_DEVICE_ANALOG))
+ 		port = 0;
+ 
++	if (port == 1 && local_second && !p2_on() && !g_same)
++		return rg_player_two(&local_pad, device, index, id, local_digital);
++
+ 	/* The left stick, from the d-pad (RUN stick=dpad), with the same buttons
+ 	 * hidden and given as the joypad's below; centered while the SELECT rule
+ 	 * gives the d-pad to the game's D-pad. Under stick=plain the joypad keeps
+@@ -1397,6 +1437,8 @@
+ 			x = axes[index * 2];
+ 			y = axes[index * 2 + 1];
+ 		}
++		if (!x && !y && !local_second && !p2_on() && !g_same)
++			return rg_analog(&local_pad.current,index,id);
+ 		return id == RETRO_DEVICE_ID_ANALOG_X ? x : id == RETRO_DEVICE_ID_ANALOG_Y ? y : 0;
+ 	}
+ 	/* Ports 1 to 3 are the guests' joypads, as p2d wrote them: no map, no

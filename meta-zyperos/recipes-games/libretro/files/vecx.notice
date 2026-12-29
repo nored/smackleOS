@@ -1,0 +1,1 @@
+| `vecx_libretro.so` | Vectrex | GPL-3.0 | https://github.com/libretro/libretro-vecx at dccff54, built with its software renderer by `mk/build-small-cores.sh`, not the buildbot |

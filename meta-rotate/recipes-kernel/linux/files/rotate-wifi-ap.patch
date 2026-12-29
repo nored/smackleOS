@@ -1,0 +1,647 @@
+Subject: [PATCH] wifi: unisoc: add access point mode
+
+The driver advertised access points but had no operation to start one. Add
+start, beacon update, stop and station removal, and report stations that join
+or leave. Relay frames between two stations, use the context the firmware
+assigns, and close the old mode before opening a new one.
+
+The command and event layouts come from the GPL-2.0 vendor driver wlan_combo
+in kernel_modules/kernel5.4/wcn/wlan of the pinned UMS512 5.4 tree.
+Upstream-Status: Inappropriate [RG Rotate vendor kernel access point support]
+
+--- a/drivers/net/wireless/unisoc/protocol.h
++++ b/drivers/net/wireless/unisoc/protocol.h
+@@ -46,7 +46,9 @@
+ #define SC23XX_RX_LAST_MSDU	BIT(5)
+ #define SC23XX_RX_STA_LUT_IDX	GENMASK(15, 11)
+ /* sc23xx_rx_data_hdr.flags_1 */
++#define SC23XX_RX_MC_W2W		BIT(3)	/* group frame between stations */
+ #define SC23XX_RX_BROADCAST	BIT(4)
++#define SC23XX_RX_UC_W2W		BIT(5)	/* unicast to another station */
+ #define SC23XX_RX_QOS_FLAG	BIT(13)
+ /* sc23xx_rx_data_hdr.seq_info */
+ #define SC23XX_RX_TID		GENMASK(3, 0)
+@@ -170,6 +172,8 @@
+ 	CMD_SCHED_SCAN = 0x0c,
+ 	CMD_DISCONNECT = 0x0d,
+ 	CMD_KEY = 0x0e,
++	CMD_START_AP = 0x11,
++	CMD_DEL_STATION = 0x12,
+ 	CMD_TX_MGMT = 0x15,
+ 	CMD_SET_IE = 0x19,
+ 	CMD_NOTIFY_IP_ACQUIRED = 0x1a,
+@@ -185,6 +189,7 @@
+ 	EVT_SCAN_DONE = 0x82,
+ 	EVT_MGMT_FRAME = 0x83,
+ 	EVT_MGMT_TX_STATUS = 0x84,
++	EVT_NEW_STATION = 0xa0,
+ 	EVT_MAC_POWER = 0xa2,
+ 	EVT_SDIO_FLOWCON = 0xb3,
+ 	EVT_BA = 0xf3,
+@@ -314,6 +319,11 @@
+ 	u8 kek[NL80211_KEK_LEN];
+ 	u8 kck[NL80211_KCK_LEN];
+ 	u8 replay_ctr[NL80211_REPLAY_CTR_LEN];
++} __packed;
++
++struct sc23xx_req_del_station {
++	u8 mac[ETH_ALEN];
++	__le16 reason_code;
+ } __packed;
+ 
+ struct sc23xx_req_mgmt_tx {
+@@ -434,6 +444,12 @@
+ 	__le16 len;
+ } __packed;
+ 
++struct sc23xx_evt_new_station {
++	u8 is_connect;
++	u8 mac[ETH_ALEN];
++	__le16 ie_len;
++} __packed;
++
+ struct sc23xx_evt_mgmt_tx_status {
+ 	__le64 cookie;
+ 	u8 ack;
+--- a/drivers/net/wireless/unisoc/cmd.h
++++ b/drivers/net/wireless/unisoc/cmd.h
+@@ -19,6 +19,12 @@
+ 		       const u8 *mac_addr, struct key_params *params);
+ int sc23xx_cmd_del_key(struct sc23xx_vif *vif, u8 key_index, bool pairwise,
+ 		       const u8 *mac_addr);
++int sc23xx_cmd_set_ap_ies(struct sc23xx_vif *vif,
++			  const struct cfg80211_beacon_data *beacon);
++int sc23xx_cmd_start_ap(struct sc23xx_vif *vif,
++			const struct cfg80211_ap_settings *settings);
++int sc23xx_cmd_del_station(struct sc23xx_vif *vif, const u8 *mac_addr,
++			   u16 reason_code);
+ int sc23xx_cmd_set_def_key(struct sc23xx_vif *vif, u8 key_index);
+ int sc23xx_cmd_set_probe_req_ie(struct sc23xx_vif *vif, const u8 *ie, u16 ie_len);
+ int sc23xx_cmd_scan(struct sc23xx_vif *vif,
+--- a/drivers/net/wireless/unisoc/cmd.c
++++ b/drivers/net/wireless/unisoc/cmd.c
+@@ -290,20 +290,50 @@
+ 	dev_kfree_skb_any(skb);
+ }
+ 
+-int sc23xx_cmd_open(struct sc23xx_vif *vif, const u8 *mac_addr)
++static int sc23xx_cmd_close_context(struct sc23xx_vif *vif, u8 ctx_id)
+ {
+-	struct sc23xx_req_open *req;
++	struct sc23xx_req_close *req;
+ 	struct sk_buff *skb;
+ 
+-	skb = sc23xx_cmd_alloc_skb(CMD_OPEN, sizeof(*req), vif->idx);
++	skb = sc23xx_cmd_alloc_skb(CMD_CLOSE, sizeof(*req), ctx_id);
+ 	if (!skb)
+ 		return -ENOMEM;
+ 
+ 	req = skb_put(skb, sizeof(*req));
+ 	req->mode = vif->mode;
+-	memcpy(req->mac, mac_addr, ETH_ALEN);
+-
++
+ 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
++}
++
++int sc23xx_cmd_open(struct sc23xx_vif *vif, const u8 *mac_addr)
++{
++	struct sc23xx_req_open *req;
++	struct sk_buff *skb, *rskb;
++	int ret;
++
++	/* The interface has no context yet. The firmware assigns one. */
++	skb = sc23xx_cmd_alloc_skb(CMD_OPEN, sizeof(*req), 0);
++	if (!skb)
++		return -ENOMEM;
++
++	req = skb_put(skb, sizeof(*req));
++	req->mode = vif->mode;
++	memcpy(req->mac, mac_addr, ETH_ALEN);
++
++	ret = sc23xx_send_cmd_wait(vif->sdev, skb, &rskb, 0);
++	if (ret)
++		return ret;
++
++	if (rskb->len) {
++		u8 ctx_id = rskb->data[0];
++
++		ret = sc23xx_vif_set_context(vif, ctx_id);
++		if (ret)
++			sc23xx_cmd_close_context(vif, ctx_id);
++	}
++	dev_kfree_skb(rskb);
++
++	return ret;
+ }
+ 
+ static int sc23xx_cmd_set_ie(struct sc23xx_vif *vif, u8 type,
+@@ -322,21 +352,104 @@
+ 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+ }
+ 
+-int sc23xx_cmd_close(struct sc23xx_vif *vif)
++int sc23xx_cmd_set_ap_ies(struct sc23xx_vif *vif,
++			  const struct cfg80211_beacon_data *beacon)
+ {
+-	struct sc23xx_req_close *req;
++	const struct {
++		u8 type;
++		const u8 *ie;
++		size_t len;
++	} ies[] = {
++		{ SC23XX_IE_BEACON, beacon->beacon_ies, beacon->beacon_ies_len },
++		{ SC23XX_IE_PROBE_RESP, beacon->proberesp_ies,
++		  beacon->proberesp_ies_len },
++		{ SC23XX_IE_ASSOC_RESP, beacon->assocresp_ies,
++		  beacon->assocresp_ies_len },
++	};
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(ies); i++) {
++		/* The firmware rejects an empty element list. */
++		if (!ies[i].ie || !ies[i].len)
++			continue;
++		if (ies[i].len > IEEE80211_MAX_DATA_LEN)
++			return -EINVAL;
++
++		ret = sc23xx_cmd_set_ie(vif, ies[i].type, ies[i].ie, ies[i].len);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++/*
++ * CMD_START_AP carries the beacon template with a changed SSID element: the
++ * real SSID, even for a hidden network, then one byte with the hidden mode.
++ * That byte is counted in the element length.
++ */
++int sc23xx_cmd_start_ap(struct sc23xx_vif *vif,
++			const struct cfg80211_ap_settings *settings)
++{
++	const struct cfg80211_beacon_data *beacon = &settings->beacon;
++	const size_t ssid_ie = offsetof(struct ieee80211_mgmt, u.beacon.variable);
++	size_t rest, len;
+ 	struct sk_buff *skb;
+ 
+-	skb = sc23xx_cmd_alloc_skb(CMD_CLOSE, sizeof(*req), vif->idx);
++	if (!settings->ssid || !settings->ssid_len ||
++	    settings->ssid_len > IEEE80211_MAX_SSID_LEN)
++		return -EINVAL;
++	if (!beacon->head || beacon->head_len < ssid_ie + 2 ||
++	    beacon->head[ssid_ie] != WLAN_EID_SSID)
++		return -EINVAL;
++
++	rest = ssid_ie + 2 + beacon->head[ssid_ie + 1];
++	if (beacon->head_len < rest)
++		return -EINVAL;
++
++	len = ssid_ie + 2 + settings->ssid_len + 1 +
++	      beacon->head_len - rest + beacon->tail_len;
++	if (len > IEEE80211_MAX_DATA_LEN)
++		return -EINVAL;
++
++	skb = sc23xx_cmd_alloc_skb(CMD_START_AP, sizeof(__le16) + len, vif->idx);
+ 	if (!skb)
+ 		return -ENOMEM;
+ 
+-	req = skb_put(skb, sizeof(*req));
+-	req->mode = vif->mode;
++	put_unaligned_le16(len, skb_put(skb, sizeof(__le16)));
++	skb_put_data(skb, beacon->head, ssid_ie + 1);
++	skb_put_u8(skb, settings->ssid_len + 1);
++	skb_put_data(skb, settings->ssid, settings->ssid_len);
++	skb_put_u8(skb, settings->hidden_ssid);
++	skb_put_data(skb, beacon->head + rest, beacon->head_len - rest);
++	if (beacon->tail_len)
++		skb_put_data(skb, beacon->tail, beacon->tail_len);
++
++	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
++}
++
++int sc23xx_cmd_del_station(struct sc23xx_vif *vif, const u8 *mac_addr,
++			   u16 reason_code)
++{
++	struct sc23xx_req_del_station *req;
++	struct sk_buff *skb;
+ 
++	skb = sc23xx_cmd_alloc_skb(CMD_DEL_STATION, sizeof(*req), vif->idx);
++	if (!skb)
++		return -ENOMEM;
++
++	req = skb_put(skb, sizeof(*req));
++	memcpy(req->mac, mac_addr, ETH_ALEN);
++	req->reason_code = cpu_to_le16(reason_code);
++
+ 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+ }
+ 
++int sc23xx_cmd_close(struct sc23xx_vif *vif)
++{
++	return sc23xx_cmd_close_context(vif, vif->idx);
++}
++
+ int sc23xx_cmd_set_power_save(struct sc23xx_vif *vif, bool enabled)
+ {
+ 	struct sk_buff *skb;
+@@ -1393,7 +1506,48 @@
+ 	default:
+ 		wiphy_err(wiphy, "unhandled MGMT frame type %d\n", hdr->type);
+ 		break;
++	}
++}
++
++static void sc23xx_handle_new_station(struct sc23xx_vif *vif, struct sk_buff *skb)
++{
++	struct wiphy *wiphy = vif->wdev.wiphy;
++	struct sc23xx_evt_new_station *hdr;
++	struct station_info *sinfo;
++	u16 ie_len;
++
++	hdr = skb_pull_data(skb, sizeof(*hdr));
++	if (!hdr) {
++		wiphy_err(wiphy, "station event is too short\n");
++		return;
+ 	}
++
++	ie_len = le16_to_cpu(hdr->ie_len);
++	if (skb->len < ie_len) {
++		wiphy_err(wiphy, "station event: length %d but got only %d bytes\n",
++			  ie_len, skb->len);
++		return;
++	}
++
++	/* A late event may follow the stop of the access point. */
++	if (vif->mode != SC23XX_MODE_AP || vif->state != SC23XX_STATE_CONNECTED)
++		return;
++
++	if (!hdr->is_connect) {
++		cfg80211_del_sta(&vif->wdev, hdr->mac, GFP_KERNEL);
++		return;
++	}
++
++	sinfo = kzalloc(sizeof(*sinfo), GFP_KERNEL);
++	if (!sinfo)
++		return;
++
++	if (ie_len) {
++		sinfo->assoc_req_ies = skb->data;
++		sinfo->assoc_req_ies_len = ie_len;
++	}
++	cfg80211_new_sta(&vif->wdev, hdr->mac, sinfo, GFP_KERNEL);
++	kfree(sinfo);
+ }
+ 
+ static void sc23xx_handle_mgmt_tx_status(struct sc23xx_vif *vif, struct sk_buff *skb)
+@@ -1489,8 +1643,7 @@
+ 		sta->ctx_id = hdr->ctx_id;
+ 		memcpy(sta->addr, hdr->addr, ETH_ALEN);
+ 	} else {
+-		sta->valid = false;
+-		sta->ht_enabled = false;
++		sc23xx_sta_clear(sta);
+ 	}
+ 	spin_unlock_irq(&sdev->sta_lock);
+ 
+@@ -1687,6 +1840,9 @@
+ 	case EVT_MGMT_FRAME:
+ 		sc23xx_handle_mgmt_frame(vif, evt->skb);
+ 		break;
++	case EVT_NEW_STATION:
++		sc23xx_handle_new_station(vif, evt->skb);
++		break;
+ 	case EVT_MGMT_TX_STATUS:
+ 		sc23xx_handle_mgmt_tx_status(vif, evt->skb);
+ 		break;
+--- a/drivers/net/wireless/unisoc/txrx.h
++++ b/drivers/net/wireless/unisoc/txrx.h
+@@ -11,6 +11,7 @@
+ void sc23xx_rx_reorder(struct sc23xx_dev *sdev, struct sk_buff *skb);
+ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
+ 			 u16 win_start, u16 win_size);
++void sc23xx_sta_clear(struct sc23xx_sta *sta);
+ void sc23xx_rx_delba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid);
+ void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb);
+ int sc23xx_tx_prepare(struct sc23xx_vif *vif, struct sk_buff *skb);
+--- a/drivers/net/wireless/unisoc/reorder.c
++++ b/drivers/net/wireless/unisoc/reorder.c
+@@ -318,8 +318,38 @@
+ 	ret = sc23xx_cmd_addba_rsp(sdev, sta, tid);
+ 	if (ret)
+ 		wiphy_err(sdev->wiphy, "failed to send addba rsp: %d\n", ret);
++}
++
++/* Called with sta_lock held */
++static void reorder_free(struct sc23xx_reorder_data *r)
++{
++	struct sk_buff *skb, *tmp;
++	int i;
++
++	if (!r->buf)
++		return;
++
++	for (i = 0; i < r->win_size; i++)
++		list_for_each_entry_safe(skb, tmp, &r->buf[i], list) {
++			skb_list_del_init(skb);
++			dev_kfree_skb_any(skb);
++		}
++	kfree(r->buf);
++	r->buf = NULL;
++	timer_shutdown(&r->timer);
+ }
+ 
++/* Forget a station and its block-ack sessions. Called with sta_lock held. */
++void sc23xx_sta_clear(struct sc23xx_sta *sta)
++{
++	int tid;
++
++	sta->valid = false;
++	sta->ht_enabled = false;
++	for (tid = 0; tid < SC23XX_MAX_TID_NUM; tid++)
++		reorder_free(&sta->r[tid]);
++}
++
+ void sc23xx_rx_delba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid)
+ {
+ 	struct sc23xx_sta *sta;
+@@ -328,8 +358,6 @@
+ 
+ 	spin_lock_irq(&sdev->sta_lock);
+ 	sta = &sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN];
+-	kfree(sta->r[tid].buf);
+-	sta->r[tid].buf = NULL;
+-	timer_shutdown(&sta->r[tid].timer);
++	reorder_free(&sta->r[tid]);
+ 	spin_unlock_irq(&sdev->sta_lock);
+ }
+--- a/drivers/net/wireless/unisoc/txrx.c
++++ b/drivers/net/wireless/unisoc/txrx.c
+@@ -50,19 +50,32 @@
+ 	       get_unaligned_le32(&addr->l));
+ }
+ 
++/* Send a received Ethernet frame back out through the access point. */
++static void sc23xx_tx_relay(struct net_device *ndev, struct sk_buff *skb)
++{
++	skb->dev = ndev;
++	skb->protocol = ((struct ethhdr *)skb->data)->h_proto;
++	skb_reset_mac_header(skb);
++	skb_set_network_header(skb, ETH_HLEN);
++	skb_set_transport_header(skb, ETH_HLEN);
++	dev_queue_xmit(skb);
++}
++
+ void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ {
+ 	struct sc23xx_rx_data_hdr *hdr = (void *)skb->data;
+ 	struct sc23xx_vif *vif;
+ 	struct net_device *ndev;
+ 	int srcu_idx;
+-	u16 len;
++	u16 len, flags_1;
+ 
+ 	srcu_idx = srcu_read_lock(&sdev->vif_srcu);
+ 
+ 	vif = sc23xx_get_vif(sdev, hdr->common.ctx_id);
+-	if (!vif)
++	if (!vif) {
++		dev_kfree_skb_any(skb);
+ 		goto out_unlock;
++	}
+ 	ndev = vif->wdev.netdev;
+ 	if (!ndev) {
+ 		dev_kfree_skb_any(skb);
+@@ -76,9 +89,24 @@
+ 		goto out_unlock;
+ 	}
+ 
++	flags_1 = le16_to_cpu(hdr->flags_1);
+ 	skb_pull(skb, hdr->offset);
+ 	skb_trim(skb, len);
++
++	/* The firmware leaves traffic between two stations to the host. */
++	if (vif->mode == SC23XX_MODE_AP && len >= ETH_HLEN) {
++		if (flags_1 & SC23XX_RX_UC_W2W) {
++			sc23xx_tx_relay(ndev, skb);
++			goto out_unlock;
++		}
++		if (flags_1 & SC23XX_RX_MC_W2W) {
++			struct sk_buff *copy = skb_copy(skb, GFP_ATOMIC);
+ 
++			if (copy)
++				sc23xx_tx_relay(ndev, copy);
++		}
++	}
++
+ 	skb->dev = ndev;
+ 	skb->protocol = eth_type_trans(skb, ndev);
+ 	ndev->stats.rx_packets++;
+@@ -366,8 +394,12 @@
+ 	}
+ 	spin_unlock_irqrestore(&vif->sdev->sta_lock, flags);
+ 
+-	if (!hdr->sta_lut_index && vif->mode == SC23XX_MODE_AP)
++	if (!hdr->sta_lut_index && vif->mode == SC23XX_MODE_AP) {
+ 		hdr->sta_lut_index = SC23XX_STA_IDX_AP_MULTICAST;
++		/* Vendor rule: group frames go out as background traffic (TID 1),
++		 * other priorities can hang the firmware. */
++		hdr->msdu_tid = 1;
++	}
+ 
+ 	/*
+ 	 * The firmware asserts (module_id=7 vdev op on sta_idx=0 -> reset) if we
+--- a/drivers/net/wireless/unisoc/vif.h
++++ b/drivers/net/wireless/unisoc/vif.h
+@@ -55,6 +55,7 @@
+ struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,
+ 				  enum nl80211_iftype iftype);
+ int sc23xx_vif_reopen(struct sc23xx_vif *vif, enum nl80211_iftype iftype);
++int sc23xx_vif_set_context(struct sc23xx_vif *vif, u8 idx);
+ void sc23xx_notify_scan_done(struct sc23xx_vif *vif, bool aborted);
+ struct sc23xx_vif *sc23xx_get_vif(struct sc23xx_dev *sdev, int idx);
+ 
+--- a/drivers/net/wireless/unisoc/vif.c
++++ b/drivers/net/wireless/unisoc/vif.c
+@@ -111,6 +111,11 @@
+ 	atomic_set(&sdev->tx_seq, 0);
+ 	for (i = 0; i < SC23XX_TX_COLORS; i++)
+ 		atomic_set(&sdev->tx_credit[i], 0);
++	/* It knows no stations either, and sent no events for the old ones. */
++	spin_lock_irq(&sdev->sta_lock);
++	for (i = 0; i < SC23XX_STA_IDX_NUM; i++)
++		sc23xx_sta_clear(&sdev->sta[i]);
++	spin_unlock_irq(&sdev->sta_lock);
+ 	sdev->powered_off = false;
+ 
+ 	return 0;
+@@ -170,6 +175,7 @@
+ 		return ret;
+ 
+ 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
++	vif->state = SC23XX_STATE_DISCONNECTED;
+ 	if (atomic_dec_return(&vif->sdev->open_count) == 0) {
+ 		sc23xx_free_txrx_buffers(vif->sdev);
+ 		if (vif->sdev->bus_ops->power_off) {
+@@ -384,9 +390,42 @@
+ 	return ERR_PTR(ret);
+ }
+ 
++/*
++ * Events, stations and received frames carry the context the firmware chose
++ * when it opened the interface. File the interface under that number.
++ */
++int sc23xx_vif_set_context(struct sc23xx_vif *vif, u8 idx)
++{
++	struct sc23xx_dev *sdev = vif->sdev;
++	struct sc23xx_vif *other;
++	int ret = 0;
++
++	if (idx == vif->idx)
++		return 0;
++	if (idx >= SC23XX_VIF_NUM) {
++		wiphy_err(sdev->wiphy, "firmware opened unknown context %u\n", idx);
++		return -EINVAL;
++	}
++
++	mutex_lock(&sdev->vif_lock);
++	other = rcu_access_pointer(sdev->vif[idx]);
++	if (other && other != vif) {
++		wiphy_err(sdev->wiphy, "firmware context %u is in use\n", idx);
++		ret = -EBUSY;
++	} else {
++		rcu_assign_pointer(sdev->vif[idx], vif);
++		rcu_assign_pointer(sdev->vif[vif->idx], NULL);
++		vif->idx = idx;
++	}
++	mutex_unlock(&sdev->vif_lock);
++
++	return ret;
++}
++
+ int sc23xx_vif_reopen(struct sc23xx_vif *vif, enum nl80211_iftype iftype)
+ {
+-	enum sc23xx_vif_mode mode;
++	enum nl80211_iftype old_iftype = vif->wdev.iftype;
++	enum sc23xx_vif_mode mode, old_mode = vif->mode;
+ 	struct sc23xx_vif *other;
+ 	int ret;
+ 	u8 idx;
+@@ -414,9 +453,9 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	/* Not when the chip is off: that firmware has no interface to close. */
+-	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags) &&
+-	    !vif->sdev->powered_off) {
++	/* The firmware holds one mode per context. End the old one first. */
++	if (test_bit(SC23XX_FLAG_OPENED, &vif->flags)) {
++		sc23xx_notify_scan_done(vif, true);
+ 		ret = sc23xx_cmd_close(vif);
+ 		if (ret) {
+ 			mutex_unlock(&vif->sdev->vif_lock);
+@@ -431,11 +470,19 @@
+ 
+ 	vif->wdev.iftype = iftype;
+ 	vif->mode = mode;
++	vif->state = SC23XX_STATE_DISCONNECTED;
+ 
+ 	if (test_bit(SC23XX_FLAG_OPENED, &vif->flags)) {
+ 		ret = sc23xx_cmd_open(vif, vif->wdev.netdev->dev_addr);
+-		if (ret)
++		if (ret) {
++			/* Keep the running interface usable in its old mode. */
++			vif->wdev.iftype = old_iftype;
++			vif->mode = old_mode;
++			if (sc23xx_cmd_open(vif, vif->wdev.netdev->dev_addr))
++				netdev_err(vif->wdev.netdev,
++					   "failed to restore the old mode\n");
+ 			return ret;
++		}
+ 	}
+ 
+ 	return 0;
+--- a/drivers/net/wireless/unisoc/main.c
++++ b/drivers/net/wireless/unisoc/main.c
+@@ -266,8 +266,68 @@
+ 	struct sc23xx_vif *vif = netdev_priv(ndev);
+ 
+ 	return sc23xx_vif_reopen(vif, type);
++}
++
++static int sc23xx_start_ap(struct wiphy *wiphy, struct net_device *ndev,
++			   struct cfg80211_ap_settings *settings)
++{
++	struct sc23xx_vif *vif = netdev_priv(ndev);
++	int ret;
++
++	ret = sc23xx_cmd_set_ap_ies(vif, &settings->beacon);
++	if (ret)
++		return ret;
++
++	ret = sc23xx_cmd_start_ap(vif, settings);
++	if (ret)
++		return ret;
++
++	vif->state = SC23XX_STATE_CONNECTED;
++	if (!vif->sdev->tx_blocked)
++		sc23xx_netif_tx(vif->sdev, true);
++
++	return 0;
+ }
+ 
++static int sc23xx_change_beacon(struct wiphy *wiphy, struct net_device *ndev,
++				struct cfg80211_ap_update *info)
++{
++	return sc23xx_cmd_set_ap_ies(netdev_priv(ndev), &info->beacon);
++}
++
++/*
++ * The firmware has no stop command. It beacons until the interface closes or
++ * changes its mode, and hostapd does one of the two when it exits.
++ */
++static int sc23xx_stop_ap(struct wiphy *wiphy, struct net_device *ndev,
++			  unsigned int link_id)
++{
++	struct sc23xx_vif *vif = netdev_priv(ndev);
++
++	vif->state = SC23XX_STATE_DISCONNECTED;
++
++	return 0;
++}
++
++static int sc23xx_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			      struct station_del_parameters *params)
++{
++	struct sc23xx_vif *vif = netdev_priv(wdev->netdev);
++
++	/* hostapd flushes the station list before the firmware has any. */
++	if (!params->mac)
++		return 0;
++
++	return sc23xx_cmd_del_station(vif, params->mac, params->reason_code);
++}
++
++/* The firmware opens the port itself once the pairwise key is installed. */
++static int sc23xx_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++				 const u8 *mac, struct station_parameters *params)
++{
++	return 0;
++}
++
+ static int sc23xx_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 			  struct cfg80211_mgmt_tx_params *params, u64 *cookie)
+ {
+@@ -332,6 +392,11 @@
+ 	.add_virtual_intf = sc23xx_add_virtual_intf,
+ 	.del_virtual_intf = sc23xx_del_virtual_intf,
+ 	.change_virtual_intf = sc23xx_change_virtual_intf,
++	.start_ap = sc23xx_start_ap,
++	.change_beacon = sc23xx_change_beacon,
++	.stop_ap = sc23xx_stop_ap,
++	.del_station = sc23xx_del_station,
++	.change_station = sc23xx_change_station,
+ 	.mgmt_tx = sc23xx_mgmt_tx,
+ 	.set_power_mgmt = sc23xx_set_power_mgmt,
+ 	.sched_scan_start = sc23xx_sched_scan_start,

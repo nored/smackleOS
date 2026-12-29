@@ -1,0 +1,158 @@
+Subject: [PATCH] Match automatic resume to persisted cartridge data and slot previews
+
+Upstream-Status: Inappropriate [RG Rotate native save policy]
+
+--- a/src/launch_screen.c
++++ b/src/launch_screen.c
+@@ -57,6 +57,7 @@
+ #include "rumble.h"
+ #include "remapstore.h"
+ #include "resumesave.h"
++#include "rotate-autosave.h"
+ #include "syncconfl.h"
+ #include "../diatom/include/diatom_save.h"
+ #include "shelfbuild.h"
+@@ -1106,7 +1107,7 @@
+  * after an emulator that died too, since plat_resident_send uses them up.
+  * `g`: the game as its shelf has it, `romfile` its file; `paused`: held at its first frame;
+  * `gba_use`: the BIOS a Game Boy Advance resume needs, "" for the player's. */
+-static void game_hand_over(app *a, const system_cfg *s, const char *romfile, const game_entry *g,
++static bool game_hand_over(app *a, const system_cfg *s, const char *romfile, const game_entry *g,
+                            const char *save, const char *saves_dir, const char *gba_use,
+                            bool paused, bool cheats_without)
+ {
+@@ -1220,7 +1221,9 @@
+ 		snprintf(keys + strlen(keys), sizeof keys - strlen(keys), "%spaused=1",
+ 		         keys[0] ? "\t" : "");
+ 	/* Its battery save's folder (saves=), where it is not Saves/ itself */
+-	if (strcmp(saves_dir, save) && strlen(keys) + strlen(saves_dir) + 8 <= sizeof keys)
++	if (strcmp(saves_dir, save) && strlen(keys) + strlen(saves_dir) + 8 > sizeof keys)
++		return false;
++	if (strcmp(saves_dir, save))
+ 		snprintf(keys + strlen(keys), sizeof keys - strlen(keys), "%ssaves=%s",
+ 		         keys[0] ? "\t" : "", saves_dir);
+ 	if (keys[0]) plat_resident_run_keys(keys);
+@@ -1237,6 +1240,7 @@
+ 		plat_resident_opt(GBB_USE_BIOS_KEY, gba_use[0] ? gba_use : gba_use_bios(s));
+ 	else
+ 		plat_resident_opt(NULL, NULL);
++	return true;
+ }
+ 
+ /* What a game's end has to say, over the shelf and in the log */
+@@ -1547,19 +1551,30 @@
+ 
+ 		/* The file Diatom reads, named by Diatom's own function, in the
+ 		 * folder it is handed both ways (RUN saves= and --saves) */
+-		save_fresh = diatom_save_file(srm, sizeof srm, saves_dir[0] ? saves_dir : save, rom, ".srm") &&
+-		             rsv_save_changed(st, srm);
++		save_fresh = !diatom_save_file(srm, sizeof srm, saves_dir[0] ? saves_dir : save, rom, ".srm") ||
++		             rotate_stamp_changed(st, srm) || rsv_save_changed(st, srm);
+ 		if (save_fresh)
+ 			fprintf(stderr, "resumesave: %s: its battery save is not the one its auto state "
+ 			        "was made with: starting it from the save\n", romfile);
+ 	}
+-	if (ds_fresh || core_fresh || bios_fresh || save_fresh) keep_refused_resume(st);
++	const char *exit_state = st;
++	if (ds_fresh || core_fresh || bios_fresh || save_fresh) {
++		struct stat left;
++		keep_refused_resume(st);
++		/* Do not overwrite an incompatible save when archiving failed. */
++		if (!lstat(st, &left) || errno != ENOENT) {
++			exit_state = NULL;
++			int fd = open("/run/rotate-session.save-error",
++			              O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
++			if (fd >= 0) close(fd);
++			fprintf(stderr, "resume: cannot archive prior state, exit snapshot disabled\n");
++		}
++	}
+ 	/* Not for a start without the resume */
+ 	if (save_fresh || g_ctl_fresh) gba_use[0] = '\0';
+ 	ds_had = ds_lang[0] && stat(st, &ds_before) == 0;
+ 	quick_bind(a, o, sv_game(v, v->cursor));
+-	/* The scratch, not the Auto card - see pause_preview_path. The card is
+-	 * written from this only when the game actually ends, below. */
++	/* Menu scratch only. Diatom owns the committed slot picture. */
+ 	pause_preview_path(pv, sizeof pv);
+ 	/* and the frame its card will show once played (src/cardart.h) */
+ 	card_frame_path(a, o, sv_game(v, v->cursor), cf, sizeof cf);
+@@ -1714,12 +1729,12 @@
+ 		syncd_game_begin();
+ 		meshd_game_begin();
+ 		/* Beside the RUN they go with, so what is on now is what is sent */
+-		game_hand_over(a, s, romfile, sv_game(v, v->cursor), save, saves_dir, gba_use,
+-		               want_menu || link_open, cheats_without);
+-		if (plat_resident_send(&(plat_game_run){
++		if (game_hand_over(a, s, romfile, sv_game(v, v->cursor), save, saves_dir, gba_use,
++		               want_menu || link_open, cheats_without) &&
++		    plat_resident_send(&(plat_game_run){
+ 		        .tag = s->tag, .core = core, .rom = rom,
+ 		        .resume = ds_fresh || core_fresh || bios_fresh || save_fresh || g_ctl_fresh ? "" : st,
+-		        .exit_state = st, .preview = pv, .card = cf,
++		        .exit_state = exit_state, .preview = pv, .card = cf,
+ 		        .console = console, .cheevos = active[0] ? active : NULL })) {
+ 			int r;
+ 
+@@ -1900,17 +1915,8 @@
+ 			 * one's Wi-Fi back as it was */
+ 			link_game_end(a);
+ 
+-			/* The Auto card's picture, written ONLY here - at the same moment
+-			 * Diatom wrote the state it belongs to, so the two cannot drift.
+-			 * Between exits the card keeps the previous session's frame, which
+-			 * is exactly what resuming would give you. */
+-			if (resident && !died) {
+-				char ap[LIB_PATH * 2];
+-
+-				preview_path(a, o, sv_game(v, v->cursor),
+-				             ap, sizeof ap);
+-				copy_file(plat_resident_last_preview(), ap);
+-			}
++			/* Never publish a paused frame or crash as an exit state. Diatom
++			 * publishes the automatic slot frame after its write succeeds. */
+ 
+ 			/* The game is over, so this is the one write that is synced -
+ 			 * on the path where the player is waiting for the shelf rather
+--- a/src/ingame_screen.c
++++ b/src/ingame_screen.c
+@@ -2649,18 +2649,12 @@
+ 		if (slot) {
+ 			sysview *sv = &a->view[a->sys_cursor];
+ 			int o = shelf_owner(a, a->sys_cursor, sv->cursor);   /* see slot_strip */
+-			char sp[LIB_PATH * 2], pp[LIB_PATH * 2];
++			char sp[LIB_PATH * 2];
+ 
+ 			slot_state_path(a, o, sv_game(sv, sv->cursor),
+ 			                slot, sp, sizeof sp);
+ 			if (sel == GM_SAVE) {
+ 				gm_after(LOADSTATE_CONTINUE, "SAVE\tpath=%s", sp);
+-				/* The paused frame is what the save holds, and Diatom already
+-				 * wrote it as the pause preview: copy it beside the state so
+-				 * the strip can show what is inside the slot. */
+-				slot_preview_path(a, o, sv_game(sv, sv->cursor),
+-				                  slot, pp, sizeof pp);
+-				copy_file(plat_resident_last_preview(), pp);
+ 			} else {
+ 				char up[LIB_PATH * 2];
+ 
+--- a/src/resident.c
++++ b/src/resident.c
+@@ -131,7 +131,17 @@
+ 	n = vsnprintf(line, sizeof line - 1, fmt, ap);
+ 	va_end(ap);
+ 	if (n < 0) return false;
+-	if (n >= (int)sizeof line - 1) n = (int)sizeof line - 2;
++	/* A shortened RUN can lose its final saves= field. Never send a
++	 * partial command or a name wider than diatom_msg can represent. */
++	if (n >= (int)sizeof line - 1) return false;
++	for (const char *key = strchr(line, '\t'); key; key = strchr(key + 1, '\t')) {
++		static const char *names[] = { "rom=", "saves=", "path=", "resume=", "exit_state=", "preview=", "card=" };
++		for (size_t j = 0; j < sizeof names / sizeof names[0]; ++j) {
++			size_t k = strlen(names[j]);
++			if (!strncmp(key + 1, names[j], k) && strcspn(key + 1 + k, "\t\n") >= 1024)
++				return false;
++		}
++	}
+ 	if (n == 0 || line[n - 1] != '\n') line[n++] = '\n';
+ 	if (n == 5 && !memcmp(line, "STOP", 4)) d_stop_asked = true;
+ 	/* send and MSG_NOSIGNAL, not write. Nothing in this process ignores

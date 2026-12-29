@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Install an update from the games partition before anything uses the card.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+case "${1:-}" in
+start)
+    if ls /mnt/SDCARD/Update/rotate-linux-*.update > /dev/null 2>&1 || [ -e /.rotate-update/app-changed ]; then
+        rotate-update start 2>&1 | while IFS= read -r line; do
+            echo "$line" > /dev/kmsg
+            case "$line" in
+            *": Checking"*)
+                # Words instead of the start picture. This takes minutes.
+                kill $(pidof rotate-splash) 2> /dev/null && usleep 300000
+                printf '\033c\n\n  Rotate Linux update\n\n  Do not switch off the handheld.\n\n' > /dev/tty0 ;;
+            esac
+            case "$line" in *": Checking"*|*": Unpacking"*) echo "  ${line#rotate-update: }" > /dev/tty0 ;; esac
+        done
+        # The result is in the boot entry, not in the pipe.
+        if [ -f /.rotate-update/trial ] && read -r count name < /.rotate-update/trial &&
+           [ "$count" = 0 ] && [ "$name" != "$(cat /usr/lib/rotate/release)" ]; then
+            sync
+            reboot
+            # Keep the launcher from starting in between.
+            sleep 60
+        fi
+    fi
+    if [ -f /.rotate-update/trial ]; then
+        setsid rotate-update confirm < /dev/null > /dev/kmsg 2>&1 &
+    fi ;;
+stop) ;;
+*) exit 2 ;;
+esac

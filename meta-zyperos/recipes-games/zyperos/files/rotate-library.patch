@@ -1,0 +1,47 @@
+Subject: [PATCH] Exercise the saved library on a headless test card
+
+Upstream-Status: Inappropriate [Rotate image smoke test]
+
+--- a/src/main.c
++++ b/src/main.c
+@@ -7278,9 +7278,18 @@
+ /* The start's scan off the main thread (main says why): from the saved
+  * library when there is one (src/savedlib.h), except for a shot, which shows
+  * the card it is given */
++static bool rotate_library_check(void)
++{
++	const char *v = getenv("ZYPEROS_ROTATE_LIBRARY_CHECK");
++
++	return shot_path && v && !strcmp(v, "1") && getenv("ZYPEROS_HEADLESS") &&
++	       getenv("ZYPEROS_CARD") && getenv("ZYPEROS_ROMS") &&
++	       getenv("ZYPEROS_USERDATA") && getenv("ZYPEROS_SHARED");
++}
++
+ static int scan_thread(void *ctx)
+ {
+-	scan_all_start(ctx, !shot_path);
++	scan_all_start(ctx, !shot_path || rotate_library_check());
+ 	t_mark("library scan");
+ 	return 0;
+ }
+@@ -9774,6 +9783,20 @@
+ 	a.tint = a.sys.systems[a.sys_cursor].accent;
+ 	t_mark("restore place");
+ 
++	/* G4 on an isolated card. A shot exits before the background card
++	 * reader normally runs, so drive its scan and reconciliation here. */
++	if (rotate_library_check()) {
++		lib_check *check = lib_check_begin();
++		lib_change delta;
++
++		if (!check) return 1;
++		fprintf(stderr, "rotate startup system: %s\n", a.sys.systems[a.sys_cursor].name);
++		lib_check_run(check);
++		lib_check_apply(&a, check, &delta, false);
++		lib_check_free(check);
++		if (!delta.known) return 1;
++	}
++
+ 	/* Home art decodes on texload's workers. Finished art wakes the loop. */
+ 	prime_window(&a, a.sys_cursor);
+ 	prime_home(&a);

@@ -1,0 +1,75 @@
+Subject: [PATCH] wifi: unisoc: connect to WPA3 networks
+
+The firmware runs the SAE exchange when it has the password. Advertise SAE and
+pass the vendor element that wpa_supplicant appends to the connect request
+with the firmware's own SAE element command. The firmware returns the PMK in
+the association response elements.
+
+The command order comes from sprd_cfg80211_connect in the GPL-2.0 vendor
+driver wlan_combo of the pinned UMS512 5.4 tree.
+Upstream-Status: Inappropriate [needs the matching wpa_supplicant change]
+
+--- a/drivers/net/wireless/unisoc/cmd.c
++++ b/drivers/net/wireless/unisoc/cmd.c
+@@ -498,6 +498,8 @@
+ {
+ 	struct sc23xx_req_connect *req;
+ 	struct sk_buff *skb;
++	const u8 *sae = NULL;
++	size_t ie_len;
+ 	int ret;
+ 
+ 	if (vif->state == SC23XX_STATE_CONNECTED)
+@@ -522,9 +524,26 @@
+ 	/* The firmware rejects a zero-length IE blob with ARG_ERROR, failing
+ 	 * the whole connect. No extra assoc IEs is valid (e.g. iw's plain
+ 	 * open-system connect), so only send the command when there are any. */
+-	if (sme->ie_len) {
+-		ret = sc23xx_cmd_set_ie(vif, SC23XX_IE_ASSOC_REQ, sme->ie,
+-					sme->ie_len);
++	ie_len = sme->ie_len;
++	if (ie_len) {
++		/* The firmware runs SAE. wpa_supplicant puts the password in a
++		 * vendor element at the end. It has its own command and must
++		 * not go out in the association request. */
++		sae = cfg80211_find_vendor_ie(SC23XX_OUI, SC23XX_OUI_TYPE_SAE,
++					      sme->ie, sme->ie_len);
++		if (sae)
++			ie_len = sae - sme->ie;
++	}
++
++	if (ie_len) {
++		ret = sc23xx_cmd_set_ie(vif, SC23XX_IE_ASSOC_REQ, sme->ie, ie_len);
++		if (ret)
++			return ret;
++	}
++
++	if (sae) {
++		ret = sc23xx_cmd_set_ie(vif, SC23XX_IE_SAE, sae,
++					sme->ie_len - ie_len);
+ 		if (ret)
+ 			return ret;
+ 	}
+--- a/drivers/net/wireless/unisoc/main.c
++++ b/drivers/net/wireless/unisoc/main.c
+@@ -591,6 +591,7 @@
+ 	wiphy->flags |= WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL;
+ 	wiphy->max_remain_on_channel_duration = 5000;
+ 	wiphy->max_num_pmkids = SC23XX_MAX_NUM_PMKIDS;
++	wiphy->features |= NL80211_FEATURE_SAE;
+ 	wiphy->max_scan_ssids = SC23XX_MAX_SCAN_SSIDS;
+ 	wiphy->max_scan_ie_len = SC23XX_MAX_SCAN_IE_LEN;
+ 	wiphy->cipher_suites = sc23xx_cipher_suites;
+--- a/drivers/net/wireless/unisoc/protocol.h
++++ b/drivers/net/wireless/unisoc/protocol.h
+@@ -344,6 +344,10 @@
+ 	SC23XX_IE_BEACON_TAIL,
+ 	SC23XX_IE_SAE,
+ };
++
++/* Vendor element with the SAE password, from wpa_supplicant to the firmware */
++#define SC23XX_OUI		0x4045da
++#define SC23XX_OUI_TYPE_SAE	2
+ 
+ struct sc23xx_req_tx_addba {
+ 	u8 sta_lut_index;

@@ -1,0 +1,178 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The card's games partition: exFAT, so macOS and Windows can read it. Based on
+# plastron's datapart. The image has three partitions. The first start adds
+# the fourth over the rest of the card.
+#
+# Games, saves, BIOS files and music live on it. ZyperOS and its settings stay
+# on the Linux partition and are bound into place, so a computer cannot
+# damage them. Without a usable games partition the folder on the Linux
+# partition is used and the handheld still starts.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+card=/mnt/SDCARD
+own=/var/lib/rotate-card
+making=/var/lib/rotate-games.new
+filled=/var/lib/rotate-games.id
+log=.userdata/rgrotate/logs/card-check.txt
+report=/run/rotate-games.check
+label=ZYPEROS
+type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+least=2097152
+root=
+[ ! -r /dev/.rotate-root ] || read -r root unused < /dev/.rotate-root
+conf=${ROTATE_GAMES_CONF:-/etc/default/rotate-games}
+[ ! -r "$conf" ] || . "$conf"
+kmsg=${kmsg:-/dev/kmsg}
+
+say() { echo "rotate-games: $*" > "$kmsg"; }
+mounted() { grep -q "^[^ ]* $1 " /proc/mounts; }
+
+# Only partition 3 of an SD card can have a games partition behind it.
+find_card() {
+    case "$root" in *p3) ;; *) return 1 ;; esac
+    disk=${root%p3}
+    part=${root%3}4
+    sys=${sys:-/sys/class/block}
+    [ "${medium:-$(cat "$sys/$disk/device/type")}" = SD ]
+}
+
+create() {
+    read -r total < "$sys/$disk/size" && read -r at < "$sys/$root/start" &&
+        read -r size < "$sys/$root/size" || return 1
+    # On 4 MiB boundaries, leaving the last MiB to the backup table.
+    first=$(( (at + size + 8191) / 8192 * 8192 ))
+    count=$(( (total - 2048) / 8192 * 8192 - first ))
+    if [ "$count" -lt "$least" ]; then
+        say "no room for a games partition"
+        return 1
+    fi
+    say "adding the games partition"
+    # The image's backup table sits where the image ended.
+    sfdisk --quiet --no-reread --relocate gpt-bak-std "/dev/$disk" > /dev/null || return 1
+    # From here an interrupted start formats the partition again.
+    : > "$making" && sync || return 1
+    echo "start=$first, size=$count, type=$type, name=$label" |
+        sfdisk --quiet --append --no-reread --no-tell-kernel "/dev/$disk" > /dev/null || return 1
+    # The root partition is in use, so the kernel gets only the new entry.
+    partx --add --nr 4 "/dev/$disk"
+}
+
+format() {
+    n=0
+    while [ ! -b "/dev/$part" ]; do
+        n=$((n + 1))
+        [ "$n" -lt 50 ] || return 1
+        usleep 100000
+    done
+    mkfs.exfat -c 32K -L "$label" "/dev/$part" > /dev/null || return 1
+    rm -f "$making" "$filled" && sync
+    say "games partition ready"
+}
+
+check() {
+    say "$1, checking the games partition"
+    fsck.exfat -p "/dev/$part" > "$report" 2>&1
+    echo "status $?, $1" >> "$report"
+}
+
+# Linux never clears the dirty flag of a volume that was dirty when mounted.
+# It is bit 1 of byte 106.
+dirty() {
+    flags=$(od -An -tu1 -j106 -N1 "/dev/$part" | tr -d ' ')
+    case "$flags" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((flags & 2)) -ne 0 ]
+}
+
+join() {
+    mount -t exfat -o noatime,nosuid,nodev,umask=022 "/dev/$part" "$card"
+}
+
+# ZyperOS and its settings, from the Linux partition into the card folder.
+bind() {
+    for dir in ZyperOS .userdata; do
+        mkdir -p "$own/$dir" "$card/$dir" && mount --bind "$own/$dir" "$card/$dir" || return 1
+    done
+}
+
+leave() {
+    for dir in "$card/.userdata" "$card/ZyperOS" "$card"; do
+        n=0
+        while mounted "$dir"; do
+            umount "$dir" 2> /dev/null && continue
+            n=$((n + 1))
+            if [ "$n" -ge 60 ]; then
+                say "$dir is still in use"
+                return 1
+            fi
+            usleep 50000
+        done
+    done
+}
+
+# The packaged folders and BIOS files, once for each formatted partition.
+# Existing files stay as they are.
+fill() {
+    id=$(blkid -p -s UUID -o value "/dev/$part") && [ -n "$id" ] || return 1
+    [ ! -r "$filled" ] || read -r last < "$filled"
+    [ "${last:-}" != "$id" ] || return 0
+    # Keeps macOS from indexing the card.
+    : > "$card/.metadata_never_index"
+    (cd "$own" && find . -mindepth 1 \( -path ./ZyperOS -o -path ./.userdata -o -path ./.rotate-restore \) -prune \
+        -o -type d -print) | while IFS= read -r dir; do mkdir -p "$card/$dir" || exit 1; done || return 1
+    (cd "$own" && find . -mindepth 1 \( -path ./ZyperOS -o -path ./.userdata -o -path ./.rotate-restore \) -prune \
+        -o -type f -print) | while IFS= read -r file; do
+        [ ! -e "$card/$file" ] || continue
+        cp "$own/$file" "$card/$file.rotate-new" && mv "$card/$file.rotate-new" "$card/$file" || exit 1
+    done || return 1
+    sync
+    echo "$id" > "$filled.tmp" && mv "$filled.tmp" "$filled" && sync
+}
+
+start() {
+    ! mounted "$card" || return 0
+    find_card || return 0
+    if [ ! -b "/dev/$part" ]; then
+        create || return 1
+        format || return 1
+    elif [ -e "$making" ]; then
+        format || return 1
+    fi
+    if [ "$(blkid -p -s TYPE -o value "/dev/$part")" != exfat ]; then
+        say "$part is not an exFAT partition, left alone"
+        return 1
+    fi
+    ! dirty || check "not unmounted cleanly"
+    if ! mounted "$own"; then
+        mkdir -p "$own" && mount --bind "$card" "$own" || return 1
+    fi
+    if ! join; then
+        check "mount refused"
+        join || { umount "$own"; return 1; }
+    fi
+    if ! bind; then
+        leave && umount "$own"
+        return 1
+    fi
+    if [ -s "$report" ]; then
+        mkdir -p "$card/${log%/*}"
+        { date; cat "$report"; } >> "$card/$log" && rm -f "$report"
+    fi
+    fill || say "packaged files not copied, trying again at the next start"
+    return 0
+}
+
+stop() {
+    mounted "$own" || return 0
+    leave && umount "$own"
+}
+
+case "${1:-}" in
+start) start || say "using the Linux partition for games" ;;
+stop) stop ;;
+# Flash Drive, from the launcher's mount view: free the partition in this
+# view and the system's, and later mount it in both again.
+lend) leave && nsenter -t 1 -m "$0" stop ;;
+back) nsenter -t 1 -m "$0" start; mounted "$card" || { find_card && join && bind; } ;;
+device) find_card && echo "/dev/$part" ;;
+*) exit 2 ;;
+esac

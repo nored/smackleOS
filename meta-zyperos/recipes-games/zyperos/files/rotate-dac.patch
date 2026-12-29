@@ -1,0 +1,145 @@
+Route USB audio by playback endpoint and devtmpfs lifetime.
+Upstream-Status: Inappropriate [Rotate specific ALSA routing]
+
+--- a/src/audioout.h
++++ b/src/audioout.h
+@@ -49,7 +49,11 @@
+ 	bool        wired;     /* a jack is inserted, from SW_HEADPHONE_INSERT */
+ 	bool        usb;       /* a USB sound card is plugged in */
+ 	const char *bt_sink;   /* ALSA device for a connected sink, else NULL/"" */
++	char        usb_name[32];
+ } aout_state;
++
++bool aout_is_usb(const char *dev);
++const char *rotate_usb_pcm(void);
+ 
+ /* usb > wired > bluetooth > speaker. A cable is the clearest statement of
+  * intent a player can make, and it beats a headset that merely happens to be
+--- a/src/audioout.c
++++ b/src/audioout.c
+@@ -24,7 +24,7 @@
+ 	 * through dmix - and therefore both the speaker AND the wired jack. */
+ 	switch (aout_resolve(s)) {
+ 	case AOUT_BT:  return s->bt_sink;
+-	case AOUT_USB: return AOUT_USB_DEVICE;
++	case AOUT_USB: return s->usb_name[0] ? s->usb_name : AOUT_USB_DEVICE;
+ 	default:       return "";
+ 	}
+ }
+@@ -42,9 +42,14 @@
+ 	return !mp4_stays && aout_resolve(s) == AOUT_BT ? s->bt_sink : "";
+ }
+ 
++bool aout_is_usb(const char *dev)
++{
++	return dev && (!strcmp(dev, AOUT_USB_DEVICE) || !strncmp(dev, "usb:", 4));
++}
++
+ bool aout_device_mixed(const char *dev)
+ {
+-	return !dev || !dev[0] || !strcmp(dev, "default") || !strcmp(dev, AOUT_USB_DEVICE);
++	return !dev || !dev[0] || !strcmp(dev, "default") || aout_is_usb(dev);
+ }
+ 
+ const char *aout_policy_name(aout_policy p)
+@@ -67,7 +72,7 @@
+ aout_dest aout_dest_of(const aout_state *s, const char *dev)
+ {
+ 	if (!dev || !dev[0]) return s->wired ? AOUT_WIRED : AOUT_SPK;
+-	return strcmp(dev, AOUT_USB_DEVICE) ? AOUT_BT : AOUT_USB;
++	return aout_is_usb(dev) ? AOUT_USB : AOUT_BT;
+ }
+ 
+ aout_channels aout_channels_for(aout_channels chosen, aout_dest d, bool one_speaker)
+--- a/src/uisound.c
++++ b/src/uisound.c
+@@ -77,7 +77,7 @@
+ {
+ 	switch (aout_resolve(s)) {
+ 	case AOUT_BT:  return headset_ours ? s->bt_sink : NULL;
+-	case AOUT_USB: return AOUT_USB_DEVICE;
++	case AOUT_USB: return aout_device(s);
+ 	default:       return "default";
+ 	}
+ }
+--- a/src/aout_route.c
++++ b/src/aout_route.c
+@@ -193,6 +193,7 @@
+ 	s.policy  = g_aout_policy;
+ 	s.wired   = plat_headphones_present();
+ 	s.usb     = usb;
++	snprintf(s.usb_name, sizeof s.usb_name, "%s", usb ? rotate_usb_pcm() : "");
+ 	s.bt_sink = aout_bt_sink();
+ 	return s;
+ }
+@@ -227,12 +228,12 @@
+ 	/* MP4 holding the headset is where the sound is, whatever Diatom says:
+ 	 * Diatom was moved off it to let MP4 have it. */
+ 	if (mp4c_heard() && mp4[0] && strcmp(mp4, "default"))
+-		return strcmp(mp4, AOUT_USB_DEVICE) ? AOUT_BT : AOUT_USB;
++		return aout_is_usb(mp4) ? AOUT_USB : AOUT_BT;
+ 	/* ...and the launcher holding it, on its own screens: Diatom was moved
+ 	 * off it for the menu music and the interface sounds */
+ 	if (aout_resolve(s) == AOUT_BT && holder_now() == AOUT_HOLDS_LAUNCHER) return AOUT_BT;
+ 	if (!plat_resident_audio(at, sizeof at)) return aout_resolve(s);
+-	if (at[0]) return strcmp(at, AOUT_USB_DEVICE) ? AOUT_BT : AOUT_USB;
++	if (at[0]) return aout_is_usb(at) ? AOUT_USB : AOUT_BT;
+ 	return s->wired ? AOUT_WIRED : AOUT_SPK;
+ }
+ 
+--- a/src/mp4d/pcm.c
++++ b/src/mp4d/pcm.c
+@@ -6,6 +6,7 @@
+ #include "../xrunburst.h"
+ 
+ #include <alsa/asoundlib.h>
++#include "../device/rotate-dac.h"
+ #include <errno.h>
+ #include <pthread.h>
+ #include <sched.h>
+@@ -162,7 +163,8 @@
+ 	}
+ 	ahead_hold();
+ 	snprintf(g_sink, sizeof g_sink, "%s", device);
+-	r = snd_pcm_open(&g_pcm, device, SND_PCM_STREAM_PLAYBACK, 0);
++	r = rotate_dac_current(device) ?
++	    snd_pcm_open(&g_pcm, device, SND_PCM_STREAM_PLAYBACK, 0) : -ENODEV;
+ 	g_last = r < 0 ? r : 0;
+ 	if (r < 0) {
+ 		snprintf(g_err, sizeof g_err, "open %s: %s", device, snd_strerror(r));
+@@ -189,7 +191,7 @@
+ 	 * converter to allow: soft_resample 1 on the PCM itself failed the same
+ 	 * way, measured the same day. Only on a rate mismatch, which is -EINVAL
+ 	 * here; busy stays busy, for the caller to retry. */
+-	if (r == -EINVAL && strcmp(device, "default")) {
++	if (r == -EINVAL && strcmp(device, "default") && strncmp(device, "usb:", 4)) {
+ 		char plug[160];
+ 
+ 		snd_pcm_close(g_pcm);   /* held already: not pcm_close, which holds */
+--- a/src/pcm_out.c
++++ b/src/pcm_out.c
+@@ -15,6 +15,7 @@
+ 
+ #ifdef __linux__
+ #include <alsa/asoundlib.h>
++#include "device/rotate-dac.h"
+ #include <errno.h>
+ 
+ bool pcm_out_open(pcm_out *o, const char *dev)
+@@ -28,6 +29,7 @@
+ 	/* Opened without blocking, so a device someone holds whole says so at
+ 	 * once instead of keeping the player's thread - and the launcher's exit,
+ 	 * which waits for it - until they let go; then blocking, for the writes. */
++	if (!rotate_dac_current(dev)) return false;
+ 	r = snd_pcm_open(&pcm, dev, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK);
+ 	if (r >= 0 && (r = snd_pcm_nonblock(pcm, 0)) < 0) snd_pcm_close(pcm);
+ 	if (r < 0) {
+@@ -45,7 +47,7 @@
+ 	 * refuses 48 here. Through `plug:` it converts, as MP4's own output
+ 	 * does for the same headset (src/mp4d/pcm.c). Only on that refusal:
+ 	 * busy stays busy. */
+-	if (r == -EINVAL && strcmp(dev, "default") && strncmp(dev, "plug:", 5)) {
++	if (r == -EINVAL && strcmp(dev, "default") && strncmp(dev, "plug:", 5) && strncmp(dev, "usb:", 4)) {
+ 		char plug[160];
+ 
+ 		snd_pcm_close(pcm);

@@ -1,0 +1,64 @@
+Keep OE link flags, pass an explicit archive operation and use the
+same empty Git identifiers as the standalone source archive.
+
+Upstream-Status: Inappropriate [Yocto cross build]
+
+--- a/backends/platform/libretro/Makefile
++++ b/backends/platform/libretro/Makefile
+@@ -27,7 +27,7 @@
+ TARGET_64BIT := $(BUILD_64BIT)
+ 
+ LD        = $(CXX)
+-AR       := ar cru
++AR       := ar
+ RANLIB   := ranlib
+ LS       := ls
+ MKDIR    := mkdir -p
+@@ -36,7 +36,7 @@
+ CP       := cp
+ 
+ 
+-LDFLAGS :=
++LDFLAGS ?=
+ 
+ 
+ # Raspberry Pi 1
+@@ -680,11 +680,11 @@
+ 
+ libdeps.a: $(OBJS_DEPS)
+ 	@echo Linking $@...
+-	$(HIDE)$(AR) $@ $^
++	$(HIDE)$(AR) crs $@ $^
+ 
+ libdetect.a: $(DETECT_OBJS)
+ 	@echo Linking $@...
+-	$(HIDE)$(AR) $@ $^
++	$(HIDE)$(AR) crs $@ $^
+ 
+ %.o: %.c
+ 	@echo Compiling $(<F)...
+--- a/backends/platform/libretro/Makefile.common
++++ b/backends/platform/libretro/Makefile.common
+@@ -215,9 +215,9 @@
+ SHARED_MOD_MAKE      := $(ROOT_PATH)/shared_modules.mk
+ 
+ # Core version shown in frontend
+-GIT_TAG := $(shell cd $(ROOT_PATH) 2>/dev/null && git describe --tags 2>/dev/null)
++GIT_TAG :=
+ ifeq ($(GIT_TAG),)
+-   GIT_HASH := $(shell cd $(ROOT_PATH) 2>/dev/null && git rev-parse --short HEAD 2>/dev/null)
++   GIT_HASH :=
+    ifneq ($(GIT_HASH),)
+       DEFINES += -DGIT_HASH=\"$(GIT_HASH)\"
+    endif
+--- a/rules.mk
++++ b/rules.mk
+@@ -79,7 +79,7 @@
+ # Convenience library target
+ $(MODULE_LIB-$(MODULE)): $(MODULE_OBJS-$(MODULE))
+ 	$(QUIET)-$(RM) $@
+-	$(QUIET_AR)$(AR) $@ $+
++	$(QUIET_AR)$(AR) crs $@ $+
+ 	$(QUIET_RANLIB)$(RANLIB) $@
+ 	$(QUIET)$(LS) $@
+ 

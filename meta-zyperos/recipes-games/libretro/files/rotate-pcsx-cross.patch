@@ -1,0 +1,45 @@
+Read save-state identifiers from the pinned recipe. Avoid Git directory
+probes and global configuration changes. Accept the selected target ISA.
+
+Upstream-Status: Inappropriate [Yocto cross build]
+
+--- a/Makefile.libretro
++++ b/Makefile.libretro
+@@ -109,15 +109,9 @@
+ endif
+ CC_AS ?= $(CC)
+ 
+-# workaround wrong owner in libretro infra
+-GIT_VERSION1 := $(shell test -d /builds/libretro/pcsx_rearmed && git rev-parse --short HEAD 2>&1)
+-ifneq ($(findstring dubious ownership,$(GIT_VERSION1)),)
+-DUMMY := $(shell git config --global --add safe.directory /builds/libretro/pcsx_rearmed)
+-endif
+-
+ TARGET_NAME := pcsx_rearmed
+-ARCH_DETECTED := $(shell $(firstword $(CC)) -dumpmachine $(CFLAGS) | awk -F- '{print $$1}')
+-GIT_VERSION := " $(shell git rev-parse --short HEAD || echo unknown)"
++ARCH_DETECTED := $(ARCH)
++GIT_VERSION := " $(ROTATE_REVISION)"
+ ifneq ($(GIT_VERSION)," unknown")
+ 	CFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
+ endif
+--- a/Makefile
++++ b/Makefile
+@@ -509,7 +509,7 @@
+ 	@exit 1
+ 
+ include/revision.h: FORCE
+-	@(git describe --always || echo) | sed -e 's/.*/#define REV "\0"/' > $@_
++	@printf '#define REV "%s"\n' "$(ROTATE_DESCRIBE)" > $@_
+ 	@diff -q $@_ $@ > /dev/null 2>&1 || cp $@_ $@
+ 	@rm $@_
+ 
+@@ -577,7 +577,7 @@
+ 
+ # ----------- release -----------
+ 
+-VER ?= $(shell git describe --always HEAD)
++VER ?= $(ROTATE_DESCRIBE)
+ 
+ ifeq "$(PLATFORM)" "generic"
+ OUT = pcsx_rearmed_$(VER)

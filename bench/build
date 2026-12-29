@@ -1,0 +1,32 @@
+#!/bin/bash
+# Build the bench image or single bench packages on the build Mac.
+# Usage: build TARGET...      Fetching is allowed. Releases use ../run.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH=$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.orbstack/bin
+[[ $# -ge 1 ]] || { echo "usage: build TARGET..." >&2; exit 2; }
+for target in "$@"; do
+    case "$target" in rotate-image|rotate-internal-rootfs|world|universe) echo "$target is gated. Use ../run" >&2; exit 1 ;; esac
+done
+oe=$PWD/../sources/meta-openembedded
+[[ $(git -C .cache/poky rev-parse HEAD) == 0096c7084e2bcfb9f136e827a7fe94920744ac6a ]]
+[[ $(git -C "$oe" rev-parse HEAD) == 4cfdccb464215941c86909ed2539908d6e264adb ]]
+# Docker's containerd store reports the manifest ID, the older store the config
+# ID in quality/host.lock. Compare the file layers, which are equal in both.
+layers=9e4ab726f837befc2d9c3cb6ff304274dcd901390ef12bbea1ef12b59c376dc2
+image=$(docker image inspect --format '{{.Id}}' local/oe-host:24.04)
+[[ $(docker image inspect --format '{{json .RootFS.Layers}}' "$image" | shasum -a 256 | cut -d' ' -f1) == "$layers" ]] ||
+    { echo "Build host differs from quality/host.lock" >&2; exit 1; }
+if docker inspect rotate-bench-build >/dev/null 2>&1; then echo "A bench build is already running" >&2; exit 1; fi
+snap=$(mktemp -d "$PWD/.cache/bench.XXXXXXXX")
+cp -R meta-rotate meta-zyperos meta-distro conf bench "$snap/"
+mkdir -p out/bench
+jobs=$(docker info --format '{{.NCPU}}')
+exec docker run --rm --name rotate-bench-build --init --pull=never --hostname builder \
+    -e "ROTATE_JOBS=$jobs" -v rotate-bench-v1:/work \
+    -v "$PWD/.cache/poky:/work/poky:ro" -v "$PWD/.cache/sources:/work/sources:ro" \
+    -v "$snap/meta-rotate:/work/meta-rotate:ro" -v "$snap/meta-zyperos:/work/meta-zyperos:ro" \
+    -v "$snap/meta-distro:/work/meta-distro:ro" -v "$oe/meta-oe:/work/meta-oe:ro" \
+    -v "$oe/meta-python:/work/meta-python:ro" -v "$oe/meta-multimedia:/work/meta-multimedia:ro" \
+    -v "$oe/meta-networking:/work/meta-networking:ro" -v "$snap/conf:/config:ro" \
+    -v "$snap/bench:/bench:ro" -v "$PWD/out/bench:/out" "$image" bash /bench/inside "$@"

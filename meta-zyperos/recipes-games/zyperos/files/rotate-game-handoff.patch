@@ -1,0 +1,165 @@
+Subject: [PATCH] Release game audio at the shelf and keep paused sessions owned
+Upstream-Status: Inappropriate [RG Rotate launcher and Diatom lifecycle]
+
+--- a/diatom/port/pixel2.c
++++ b/diatom/port/pixel2.c
+@@ -1407,6 +1407,24 @@ static size_t audio_queued(void)
+ 	return SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES;
+ }
+ 
++static bool rotate_playing;
++
++static void rotate_close_locked(void)
++{
++	if (!g_audio) return;
++	SDL_ClearQueuedAudio(g_audio);
++	SDL_CloseAudioDevice(g_audio);
++	g_audio = 0;
++}
++
++void rotate_audio_idle(void)
++{
++	pthread_mutex_lock(&g_audio_dev_mx);
++	rotate_playing = false;
++	rotate_close_locked();
++	pthread_mutex_unlock(&g_audio_dev_mx);
++}
++
+ bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
+ {
+ 	const char *want = name ? name : "";
+@@ -1427,6 +1445,8 @@ bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
+ 		snprintf(g_audio_dev, sizeof g_audio_dev, "%s", name ? name : "");
+ 	}
+ 	audio_get(actual, cap);
++	/* Verify a SETAUDIO request at the shelf, then release the PCM. */
++	if (!rotate_playing) rotate_close_locked();
+ 	pthread_mutex_unlock(&g_audio_dev_mx);
+ 	return ok;
+ }
+@@ -1443,10 +1463,14 @@ bool diatom_port_audio_start(void)
+ 	bool ok = true;
+ 
+ 	pthread_mutex_lock(&g_audio_dev_mx);
++	rotate_playing = true;
+ 	if (!g_audio) {
+-		ok = audio_open(NULL);
+-		if (ok) g_audio_dev[0] = '\0';
+-		else    port_logf(DIATOM_LOG_WARN,
++		ok = audio_open(g_audio_dev);
++		if (!ok && g_audio_dev[0]) {
++			g_audio_dev[0] = '\0';
++			ok = audio_open(NULL);
++		}
++		if (!ok) port_logf(DIATOM_LOG_WARN,
+ 		                  "audio unavailable (%s); continuing without sound",
+ 		                  SDL_GetError());
+ 	}
+--- a/diatom/src/diatom.h
++++ b/diatom/src/diatom.h
+@@ -673,6 +673,7 @@ void diatom_proto_wake_fd(int fd);
+ void rotate_sleep_watch(int fd);
+ bool rotate_sleep_requested(void);
+ bool diatom_save_checkpoint(bool inside_frame);
++void rotate_audio_idle(void);
+ void rotate_audio_sleep(bool park);
+ 
+ /* An fd polled alongside the socket for its owner, unlike the wake fd: once
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -1706,6 +1706,7 @@ static bool menu_pause_inner(const diatom_session *sn, bool in_frame, int link_f
+ 	 * player stopped on. Parking the same picture that is already showing is
+ 	 * invisible, which is why this handover never flashed. */
+ 	diatom_port_present_stop(DIATOM_PARK_KEEP);
++	rotate_audio_idle();
+ 	g_paused_preview = sn->preview;
+ 	/* A rumble the game had going would run under the launcher's menu for as
+ 	 * long as the menu is up: the core is not running to stop it. */
+@@ -1733,7 +1734,10 @@ static bool menu_pause_inner(const diatom_session *sn, bool in_frame, int link_f
+ 	 * termination means anyway. */
+ 	while (!g_terminate) {
+ 		diatom_msg m;
+-		diatom_msg_kind k = diatom_proto_poll(&m, -1, false);
++		/* A paused game still owns a session. A new launcher must wait for EXIT. */
++		diatom_msg_kind k = diatom_proto_poll(&m, -1, true);
++		if (k == DIATOM_MSG_HANGUP && !diatom_proto_connected())
++			k = DIATOM_MSG_RESUME;
+ 		if (k == DIATOM_MSG_NONE) rotate_checkpoint(in_frame, NULL);
+ 
+ 		/* The other game goes on (its GO is there), or the link ended (its
+@@ -1781,6 +1785,7 @@ static bool menu_pause_inner(const diatom_session *sn, bool in_frame, int link_f
+ 			 * what happened. */
+ 			idle_restart();
+ 			diatom_rumble_hold(false);
++			diatom_port_audio_start();
+ 			diatom_proto_send("RUNNING");
+ 			return true;
+ 		case DIATOM_MSG_STOP:
+@@ -1791,13 +1796,9 @@ static bool menu_pause_inner(const diatom_session *sn, bool in_frame, int link_f
+ 			g_quit_requested = true;
+ 			return false;
+ 		case DIATOM_MSG_HANGUP:
+-			diatom_loading_end();
+-			/* The launcher died while holding the menu open. Resuming is the
+-			 * kinder failure: the alternative strands the player in a paused
+-			 * game with nothing left to talk to. */
+-			diatom_port_log(DIATOM_LOG_WARN,
+-			                "launcher vanished during menu; resuming the game");
+-			return true;
++			/* The replacement client is waiting for save shutdown and EXIT. */
++			load_refused();
++			return false;
+ 		/* The game's verbs and the whole state plane, by falling through
+ 		 * rather than by a list. This enumerated five of the seven, so
+ 		 * DISPLAY and SETDISPLAY sent from an open menu parsed correctly,
+@@ -2663,11 +2664,8 @@ static bool state_plane_msg(const diatom_msg *m)
+ 	case DIATOM_MSG_SAME:       same_emit();         return true;
+ 	case DIATOM_MSG_SETSAME:    same_set(m->on != 0); return true;
+ 	case DIATOM_MSG_PREMAP:
+-		/* The launcher has drawn: the cores it names and the sound device,
+-		 * which both waited so as not to compete with its start. Said again
+-		 * when its home gains a system: the audio start is a no-op then. */
++		/* Shelf warmup needs no PCM. */
+ 		premap_ask(m->cores);
+-		diatom_port_audio_start();
+ 		return true;
+ 	case DIATOM_MSG_SPEED:    speed_emit();      return true;
+ 	case DIATOM_MSG_DISPLAY:
+@@ -3238,7 +3236,7 @@ static bool start_paused(const diatom_session *sn)
+ 			g_quit_requested = true;
+ 			return false;
+ 		}
+-		if (k == DIATOM_MSG_HANGUP) return true;
++		if (k == DIATOM_MSG_HANGUP) return !diatom_proto_connected();
+ 		game_msg(&m);
+ 	}
+ 	/* A software core's frame is the warmup's last, kept in g_frame; a GPU
+@@ -4824,6 +4822,7 @@ static int run_session_inner(const diatom_session *sn)
+ 	 * produced elsewhere: `crash` by the handler above, since a crash never
+ 	 * reaches this line, and `error` by nothing yet - there is no post-RUNNING
+ 	 * failure Diatom can currently detect that is not a crash. */
++	rotate_audio_idle();
+ 	diatom_proto_send("EXIT\treason=user");
+ 	return 0;
+ }
+@@ -4847,6 +4846,7 @@ static int run_session(const diatom_session *sn)
+ 	rotate_sleep_watch(rotate_game.listener);
+ 	rc = run_session_inner(sn);
+ 	rt_close();
++	rotate_audio_idle(); /* Includes early load failures. */
+ 	rotate_sleep_watch(-1);
+ 	rs_end(&rotate_game);
+ 	diatom_now_end();
+--- a/diatom/src/proto.c
++++ b/diatom/src/proto.c
+@@ -743,9 +743,7 @@ diatom_msg_kind diatom_proto_poll(diatom_msg *out, int timeout_ms, bool running)
+ 		 * Diatom ignores the key and reads the PAUSE about ten frames
+ 		 * into the game, as before; an old launcher sends none. */
+ 		diatom_proto_send("READY\tproto=14\tstate=%s", running ? "running" : "idle");
+-		/* A displaced launcher is a vanished one, and every loop already
+-		 * knows what that means - the in-game menu resumes the game. Said
+-		 * after READY, so the new launcher hears where things stand first. */
++		/* HANGUP with a live peer identifies a replacement launcher. */
+ 		return displaced ? DIATOM_MSG_HANGUP : DIATOM_MSG_NONE;
+ 	}
+ 

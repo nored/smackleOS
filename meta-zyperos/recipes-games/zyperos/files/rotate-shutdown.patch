@@ -1,0 +1,204 @@
+RG Rotate board input and power ownership.
+Upstream-Status: Inappropriate [device-specific integration]
+
+--- a/src/platform.c
++++ b/src/platform.c
+@@ -492,6 +492,14 @@
+ 	ie_button(engine(), &s, b, down);
+ }
+ 
++/* Diagnostic observer only. Do not feed the launcher's powerhold. */
++void rotate_observe_power(in_state *st, int code, int value)
++{
++	if (!g_capture) return;
++	st->held[IN_POWER] = value != 0;
++	if (g_watch) g_watch(1, code, value);
++}
++
+ bool plat_in_key(in_state *st, int code, int value)
+ {
+ 	const ie_sink s = sink_of(st);
+@@ -826,7 +834,7 @@
+ 	/* Escape hatch: a core that dead-ends (a bad ROM, a missing BIOS) leaves
+ 	 * the child showing an error screen that eats no input. Watch the power
+ 	 * button while waiting and end the child on a press. */
+-	device_power_pressed();          /* drain stale events */
++	plat_input_flush();              /* preserve a pending shutdown */
+ 	int ms_since_term = -1;
+ 	for (;;) {
+ 		pid_t r = waitpid(pid, &status, WNOHANG);
+--- a/src/platform.h
++++ b/src/platform.h
+@@ -240,6 +240,7 @@
+  * says, so a press shows and turns nothing off, a click locks nothing, and
+  * POWER held turns the handheld off as ever (src/powerhold.h). A keyboard
+  * or desk mode's button is told as the code its table gives it. */
++void rotate_observe_power(in_state *st, int code, int value);
+ void plat_in_capture(bool on, void (*watch)(int type, int code, int value));   /* shared: platform.c */
+ /* Where stick `stick` (DEV_STICK_L, DEV_STICK_R) is now, as the kernel last
+  * reported its axes (-1800..1800, STICKCAL_FULL, where the sticks can be
+--- a/src/devtools_buttons.c
++++ b/src/devtools_buttons.c
+@@ -8,6 +8,7 @@
+  * Nothing is read from the keys until A starts the test: before it the
+  * model rests and the keys are the page's. A handheld with no model has the
+  * flat picture of its controls instead. */
++#include "device/rotate-evdev.h"
+ #include "devtools_page.h"
+ 
+ #include "ds/gauge.h"       /* ds_ring_fill */
+@@ -708,6 +709,11 @@
+ 	float k;
+ 
+ 	g_bt.start = false;
++	int capture_lock = rotate_test_begin();
++	if (capture_lock < 0) {
++		fprintf(stderr, "button test unavailable\n");
++		return false;
++	}
+ 	plat_input_flush();
+ 	memset(&a->in, 0, sizeof a->in);
+ 	g_bt.last_seen = false;
+@@ -764,6 +770,7 @@
+ 		        "%.2f ms each (most %.2f)\n", g_bt.frames, g_bt.ms / g_bt.frames, g_bt.ms_max, g_bt.made,
+ 		        g_bt.made ? g_bt.made_ms / g_bt.made : 0.0, g_bt.made_max);
+ 	plat_in_capture(false, NULL);
++	close(capture_lock);
+ 	plat_sticks_raw(false);
+ 	plat_input_flush();
+ 	memset(&a->in, 0, sizeof a->in);
+--- a/src/resident.c
++++ b/src/resident.c
+@@ -1385,11 +1385,8 @@
+ 	unsigned stop_at = 0, start = plat_now_ms();
+ 	gamestall stall;
+ 	int autostop_s = getenv("ZYPEROS_AUTOSTOP_S") ? atoi(getenv("ZYPEROS_AUTOSTOP_S")) : 0;
+-	/* Stale presses drained; but a hold that comes due here is the hold, and
+-	 * one under way goes on, so Diatom is told of it. A press with music
+-	 * playing is a hold in either mode (src/powerhold.h); a click let go
+-	 * while nobody read the key is stale too */
+-	bool power = device_power_pressed() && (powerhold_mode() || plat_power_by_music());
++	/* rotate-power already classified the completed hold. */
++	bool power = device_power_pressed();
+ 
+ 	(void)plat_power_clicked();
+ 
+--- a/src/sysmenu_screen.c
++++ b/src/sysmenu_screen.c
+@@ -91,6 +91,9 @@
+ #include <math.h>
+ #include <sys/stat.h>
+ #include <stdio.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
+ #include <string.h>
+ #include <time.h>
+ 
+@@ -1760,6 +1763,22 @@
+  * moment it is chosen, which keeps it for the next start, and in the
+  * device's database for every start after to set again (a battery run flat
+  * puts the chip's own back). */
++/* Keep the user preference in ZyperOS. Only the power daemon
++ * interprets physical presses, also while running a port. */
++static bool rotate_power_mode(bool hold)
++{
++	const char *path = "/run/rotate-tap-off";
++	if (hold) {
++		if (unlink(path) < 0 && errno != ENOENT) return false;
++	} else {
++		int fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
++		if (fd < 0) return false;
++		close(fd);
++	}
++	powerhold_set_mode(hold);
++	return true;
++}
++
+ enum { PW_ON, PW_OFF, PW_ROWS };
+ static const unsigned char POWER_SOUND[PW_ROWS] = { MENU_SND_RING, MENU_SND_RING };
+ static menu_choice g_pw_choice[PW_ROWS];
+@@ -1810,7 +1829,7 @@
+ 	(void)a; (void)ctx;
+ 	if (!d && key != IN_ACCEPT) return MENU_STAY;
+ 	if (id == PW_OFF) {
+-		powerhold_set_mode(!powerhold_mode());
++		if (!rotate_power_mode(!powerhold_mode())) return MENU_STAY;
+ 		db_set_str(db_dev(), POWERHOLD_KEY, powerhold_mode() ? "hold" : "press");
+ 		fprintf(stderr, "power: POWER %s turns the handheld off\n",
+ 		        powerhold_mode() ? "held for a second" : "pressed");
+@@ -3667,14 +3686,16 @@
+ 	lights_rows_report();
+ }
+ 
+-/* MENU > Power Button as saved: "hold" is Hold, anything else Press, the
+- * default (src/powerhold.h). Once, as the launcher starts. */
++/* A tap sleeps unless the user explicitly selects Press to turn off. */
+ void power_button_load(void)
+ {
+ 	char v[8];
+ 
+-	db_get_str(db_dev(), POWERHOLD_KEY, v, sizeof v, "press");
+-	powerhold_set_mode(!strcmp(v, "hold"));
++	db_get_str(db_dev(), POWERHOLD_KEY, v, sizeof v, "hold");
++	if (!rotate_power_mode(strcmp(v, "press") != 0)) {
++		powerhold_set_mode(access("/run/rotate-tap-off", F_OK) != 0);
++		fprintf(stderr, "power preference unavailable\n");
++	}
+ 	/* ...and how long POWER is held to turn the handheld on, into its power
+ 	 * chip for the next start (src/pwron.h): the time chosen, or the chip's
+ 	 * shortest. At every start, as a battery run flat puts the chip's own
+--- a/src/powerscreens.c
++++ b/src/powerscreens.c
+@@ -625,15 +625,26 @@
+  * back during the send-off is the screen again */
+ static int charging_run(app *a);
+ 
++/* Let this screen handle POWER until the startup hold or unplug ends. */
++extern bool rotate_charge_begin(void);
++extern void rotate_charge_end(void);
+ static int charging_until(app *a)
+ {
+ 	int st;
++
++	if (!rotate_charge_begin()) {
++		fprintf(stderr, "charging: power key ownership unavailable\n");
++		return CS_START;
++	}
+ 
+ 	for (;;) {
+ 		st = charging_run(a);
+-		if (st != CS_OFF) return st;
+-		if ((st = chg_send_off(a)) != CS_LIT) return st;
+-	}
++		if (st != CS_OFF) break;
++		if ((st = chg_send_off(a)) != CS_LIT) break;
++	}
++	rotate_charge_end();
++	a->in.held[IN_POWER] = a->in.down[IN_POWER] = a->in.power_tap = false;
++	return st;
+ }
+ 
+ /* Nothing: the send-off has played and the screen is dark */
+@@ -750,11 +750,16 @@
+ 		fclose(f);
+ 	}
+ 	{
+-		/* the word, not one that starts with it */
+-		const char *w = strstr(cmd, "zycharge=1");
+-
+-		if ((!w || (w != cmd && w[-1] != ' ') || (w[10] != '\0' && w[10] != ' ' && w[10] != '\n')) &&
+-		    !(pending && chg_cable_in()))
++		/* Accept the explicit charger cause observed on the Rotate and
++		 * the normal ZyperOS handoff. A cable alone is not a boot cause. */
++		bool marked = false;
++		char *save = NULL;
++		for (char *word = strtok_r(cmd, " \t\n", &save); word;
++		     word = strtok_r(NULL, " \t\n", &save)) {
++			if (!strcmp(word, "zycharge=1") || !strcmp(word, "androidboot.mode=charger"))
++				marked = true;
++		}
++		if (!marked && !(pending && chg_cable_in()))
+ 			return false;
+ 	}
+ 	if ((f = fopen(plat_flag(CHG_TAKEN), "w"))) fclose(f);

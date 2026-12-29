@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "$#" in 0|1) ;; *) exit 2;; esac
+oe=$PWD/../sources/meta-openembedded
+if [[ ! -d $oe/meta-oe ]]; then oe=$PWD/.cache/meta-openembedded; fi
+[[ $(git -C .cache/poky rev-parse HEAD) == 0096c7084e2bcfb9f136e827a7fe94920744ac6a ]]
+[[ $(git -C "$oe" rev-parse HEAD) == 4cfdccb464215941c86909ed2539908d6e264adb ]]
+[[ -z $(git -C .cache/poky status --porcelain) && -z $(git -C "$oe" status --porcelain) ]]
+mkdir -p out/diagnostic
+snap=$(mktemp -d "$PWD/.cache/diagnostic.XXXXXXXX")
+cp -R meta-rotate meta-zyperos meta-distro conf diagnostic "$snap/"
+if [[ $# == 1 ]]; then
+    python3 -B diagnostic/reference.py "$1" "$snap/diagnostic/reference.bin"
+fi
+grep '  linux-.*tar$' inputs.sha256 | (cd .cache/sources && shasum -a 256 -c -)
+image=$(docker image inspect --format '{{.Id}}' local/oe-host:24.04)
+if docker inspect oe-sd-probe >/dev/null 2>&1; then
+    echo "An SD task is already running" >&2
+    exit 1
+fi
+if [[ -f out/diagnostic/build.log ]]; then
+    mv out/diagnostic/build.log "out/diagnostic/prior-$(basename "$snap").log"
+fi
+echo "Host $image snapshot $(basename "$snap")" | tee out/diagnostic/build.log
+exec docker run --rm --name oe-sd-probe --network none --init --pull=never --hostname builder \
+    -v oe-build-arm64-v1:/work \
+    -v "$PWD/.cache/poky:/work/poky:ro" \
+    -v "$PWD/.cache/sources:/work/sources:ro" \
+    -v "$snap/meta-rotate:/work/meta-rotate:ro" \
+    -v "$snap/meta-zyperos:/work/meta-zyperos:ro" \
+    -v "$snap/meta-distro:/work/meta-distro:ro" \
+    -v "$oe/meta-oe:/work/meta-oe:ro" \
+    -v "$oe/meta-python:/work/meta-python:ro" \
+    -v "$oe/meta-multimedia:/work/meta-multimedia:ro" \
+    -v "$oe/meta-networking:/work/meta-networking:ro" \
+    -v "$snap/conf:/config:ro" \
+    -v "$snap/diagnostic:/probe:ro" \
+    -v "$PWD/out/diagnostic:/out" \
+    "$image" bash /probe/inside 2>&1 | tee -a out/diagnostic/build.log

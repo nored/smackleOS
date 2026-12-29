@@ -1,0 +1,53 @@
+#!/bin/sh
+# Compare the stock partition names and capacities without opening block devices.
+# This is only an inventory. It cannot authorize installation or recovery.
+set -eu
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+block=/sys/class/block
+disk=$block/mmcblk3
+grep -qx MMC "$disk/device/type"
+grep -qx 0 "$disk/removable"
+[ -d "$disk"boot0 ] && [ -d "$disk"boot1 ] || exit 1
+read -r capacity < "$disk/size"
+# Emit a completion sentinel only after every sysfs read succeeds. A failed
+# producer in a POSIX pipeline otherwise has no effect on the exit status.
+{
+    for part in "$disk"p[0-9]*; do
+        read -r number < "$part/partition" || exit 1
+        [ "$part" = "$disk"p"$number" ] || exit 1
+        read -r start < "$part/start" || exit 1
+        read -r length < "$part/size" || exit 1
+        label=$(awk -F= '/^PARTNAME=/ {n++; if (NF==2) name=$2}
+             END {if(n!=1 || name !~ /^[a-z0-9_]+$/) exit 1; print name}' "$part/uevent") || exit 1
+        printf '%s %s %s %s\n' "$label" "$number" "$start" "$length"
+    done
+    echo END
+} | awk -v capacity="$capacity" '
+    NR==FNR {
+        if(NF!=4 || $1 in expected || $4 !~ /^[1-9][0-9]*$/ || ($2 !~ /^[1-9][0-9]*$/ && !($1=="userdata" && $2=="variable"))) exit 1
+        expected[$1]=$2
+        ordinal[$1]=$4
+        total++
+        next
+    }
+    $0=="END" {complete++; next}
+    {
+        if(complete || NF!=4 || !($1 in expected) || seen[$1]++ ||
+           $2 !~ /^[1-9][0-9]*$/ || $2 > total || $2 != ordinal[$1] || ids[$2]++ ||
+           $3 !~ /^[1-9][0-9]*$/ || $4 !~ /^[1-9][0-9]*$/) exit 1
+        start=$3+0
+        end=start+$4
+        if(start < 34 || end > capacity-33) exit 1
+        if(expected[$1]!="variable" && $4 != expected[$1]*2048) exit 1
+        for(i in lo) if(start < hi[i] && end > lo[i]) exit 1
+        lo[$1]=start
+        hi[$1]=end
+        found++
+    }
+    END {
+        if(total!=74 || found!=total || complete!=1 || capacity !~ /^[1-9][0-9]*$/ ||
+           capacity > 4294967296 || !("userdata" in lo)) exit 1
+        for(i in hi) if(hi[i] > hi["userdata"]) exit 1
+        print "PASS eMMC stock inventory"
+    }
+' /usr/share/rotate/stock-emmc.tsv -

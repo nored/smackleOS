@@ -1,0 +1,19 @@
+Subject: [PATCH] arm64: dts: sprd: match the Rotate firmware memory extent
+
+The stock live device tree and the Rotate reference kernel at 8dd3fac9
+both stop one 4 KiB page short of the nominal 3 GiB extent. Use the same
+range for the SD kernel. The loader's working bank is only 512 MiB.
+
+Upstream-Status: Inappropriate [RG Rotate board firmware memory map]
+
+--- a/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
+@@ -27,7 +27,7 @@
+ 
+ 	memory@80000000 {
+ 		device_type = "memory";
+-		reg = <0x0 0x80000000 0x0 0xC0000000>;
++		reg = <0x0 0x80000000 0x0 0xbffff000>;
+ 	};
+ 
+ 	chosen {

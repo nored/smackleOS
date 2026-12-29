@@ -1,0 +1,33 @@
+Keep Flycast console RAM out of the BIOS directory when POSIX shared
+memory is unavailable. The virtual layout and JIT allocation stay unchanged.
+
+Upstream-Status: Inappropriate [RG Rotate native Linux storage policy]
+
+--- a/core/libretro/vmem_utils.cpp
++++ b/core/libretro/vmem_utils.cpp
+@@ -250,6 +250,17 @@
+ 
+ 	if(R_FAILED(svcSetProcessMemoryPermission(envGetOwnProcessHandle(), vmem_fd_codememory, size_aligned, Perm_Rx)))
+ 		printf("Failed to set perms (platform_int)...\n");
++#elif defined(__linux__) && !defined(_ANDROID)
++	// Use a private, memory-backed object for the emulated RAM aliases.
++	// Keep the existing slow-memory fallback on allocation failure.
++	vmem_fd = memfd_create("rotate-flycast-ram", MFD_CLOEXEC);
++	if (vmem_fd < 0)
++		return MemTypeError;
++	if (ftruncate(vmem_fd, RAM_SIZE_MAX + VRAM_SIZE_MAX + ARAM_SIZE_MAX) != 0) {
++		close(vmem_fd);
++		vmem_fd = -1;
++		return MemTypeError;
++	}
+ #else
+ 	// Firt let's try to allocate the shm-backed memory
+ 	vmem_fd = allocate_shared_filemem(RAM_SIZE_MAX + VRAM_SIZE_MAX + ARAM_SIZE_MAX);
+@@ -270,6 +281,7 @@
+ 		if (!reserved_base) {
+ #ifndef HAVE_LIBNX
+ 			close(vmem_fd);
++			vmem_fd = -1;
+ #endif // HAVE_LIBNX
+ 			return MemTypeError;
+ 		}

@@ -1,0 +1,51 @@
+Subject: [PATCH] MAME 2003-Plus: use target zlib and keep MiniZip
+
+Keep quoted includes for unzip.h and ioapi.h. Angle-bracket zlib.h
+must resolve to the sysroot. Keep the upstream full driver selection.
+
+Upstream-Status: Inappropriate [Rotate target provider choice]
+
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -9,7 +9,7 @@
+ 	-I$(LIBRETRO_COMM_DIR)/include \
+  	-I$(CORE_DIR)/libretro-deps/libFLAC/include \
+  	-I$(CORE_DIR)/lib/mame-chd \
+-	-I$(CORE_DIR)/lib/zlib
++	-iquote $(CORE_DIR)/lib/zlib
+ 
+ ifneq (,$(findstring msvc200,$(platform)))
+ INCFLAGS += -I$(LIBRETRO_COMM_DIR)/include/compat/msvc
+@@ -2836,18 +2836,9 @@
+ 	$(CORE_DIR)/libretro-deps/libFLAC/stream_decoder.c \
+ 	$(CORE_DIR)/libretro-deps/libFLAC/window.c
+ 
+-SOURCES_C += \
+-	$(CORE_DIR)/lib/zlib/adler32.c \
+-	$(CORE_DIR)/lib/zlib/crc32.c \
+-	$(CORE_DIR)/lib/zlib/deflate.c \
+-	$(CORE_DIR)/lib/zlib/inffast.c \
+-	$(CORE_DIR)/lib/zlib/inflate.c \
+-	$(CORE_DIR)/lib/zlib/inftrees.c \
+-	$(CORE_DIR)/lib/zlib/ioapi.c \
+-	$(CORE_DIR)/lib/zlib/trees.c \
+-	$(CORE_DIR)/lib/zlib/uncompr.c \
+-	$(CORE_DIR)/lib/zlib/unzip.c \
+-	$(CORE_DIR)/lib/zlib/zutil.c
++# MiniZip is vendored, its compression provider is the target sysroot.
++SOURCES_C += $(CORE_DIR)/lib/zlib/ioapi.c $(CORE_DIR)/lib/zlib/unzip.c
++LIBS += -lz
+ 
+ # sljit: run-time code generator of the MIPS recompilers (empty where they are not supported)
+ SOURCES_C += $(CORE_DIR)/lib/sljit/sljit_mame.c
+@@ -2885,10 +2876,6 @@
+ 	$(LIBRETRO_COMM_DIR)/time/rtime.c
+ endif
+ 
+-ifeq ($(ZLIB_UNCOMPRESS), 1)
+-SOURCES_C += \
+-	     $(CORE_DIR)/lib/zlib/uncompr.c
+-endif
+ 
+ ifeq ($(USE_CYCLONE), 1)
+ 	CPUDEFS += -DHAS_CYCLONE=1

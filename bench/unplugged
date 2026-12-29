@@ -1,0 +1,8 @@
+#!/bin/sh
+# Bench card only. Waits until the cable is out, then five short sleeps and one long measured one.
+n=0; while [ $n -lt 4 ]; do case "$(cat /sys/class/udc/*/state)" in configured|default|addressed) n=0;; *) n=$((n+1));; esac; sleep 1; done
+rm -f /root/bench/deepcount.txt
+/root/bench/deepcount short 10 5; sync
+/root/bench/deepcount long 600 1
+cp /sys/kernel/debug/sleepdump /root/bench/dump-long.txt
+echo ALLDONE >> /root/bench/deepcount.txt; sync

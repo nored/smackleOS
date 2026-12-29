@@ -1,0 +1,146 @@
+Subject: [PATCH] Measure Dreamcast ticks, render loss, KMS and ALSA
+
+Upstream-Status: Inappropriate [RG Rotate test instrumentation]
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -543,7 +543,7 @@
+ 
+ 		target_compile_definitions(${PROJECT_NAME} PRIVATE USE_SDL USE_SDL_AUDIO)
+ 		add_subdirectory(core/sdl)
+-		target_sources(${PROJECT_NAME} PRIVATE core/sdl/rotate-pad.c)
++		target_sources(${PROJECT_NAME} PRIVATE core/sdl/rotate-pad.c core/rotate-flycast-trace.cpp)
+ 
+ 		if((UNIX AND NOT APPLE) OR NINTENDO_SWITCH)
+ 			find_package(CURL REQUIRED)
+--- a/core/hw/pvr/spg.cpp
++++ b/core/hw/pvr/spg.cpp
+@@ -1,4 +1,5 @@
+ #include "spg.h"
++#include "../../rotate-flycast-trace.h"
+ #include "hw/holly/holly_intc.h"
+ #include "hw/holly/sb.h"
+ #include "hw/sh4/sh4_sched.h"
+@@ -162,6 +163,7 @@
+ 			else
+ 				SPG_STATUS.fieldnum = 0;
+ 
++			rotate_trace_tick(sh4_sched_now64(), Frame_Cycles);
+ 			rend_vblank();
+ 
+ 			u64 now = getTimeMs();
+--- a/core/hw/pvr/ta_ctx.cpp
++++ b/core/hw/pvr/ta_ctx.cpp
+@@ -1,4 +1,5 @@
+ #include "ta_ctx.h"
++#include "../../rotate-flycast-trace.h"
+ #include "spg.h"
+ #include "cfg/option.h"
+ #include "Renderer_if.h"
+@@ -68,7 +69,10 @@
+ 	{
+ 		tactx_Recycle(ctx);
+ 		if (rend_is_enabled())
++		{
+ 			fskip++;
++			rotate_trace_skip();
++		}
+ 		return false;
+ 	}
+ 	// disable net rollbacks until the render thread has processed the frame
+--- a/core/audio/audiobackend_alsa.cpp
++++ b/core/audio/audiobackend_alsa.cpp
+@@ -4,6 +4,7 @@
+ #include "cfg/cfg.h"
+ #include "cfg/option.h"
+ #include "rotate-dac.h"
++#include "../rotate-flycast-trace.h"
+ #include <cstdlib>
+ #include <ctime>
+ 
+@@ -282,6 +283,7 @@
+ 	{
+ 		refresh();
+ 		if (!handle) {
++			rotate_trace_audio(0, samples, 0);
+ 			// Preserve the audio clock until the output returns.
+ 			if (wait) usleep(uint64_t(samples) * 1000000 / 44100);
+ 			return 1;
+@@ -291,6 +293,8 @@
+ 		// partial writes and allow at most one underrun recovery per batch.
+ 		const auto *data = static_cast<const u8 *>(frame);
+ 		const uint64_t deadline = nowMs() + 100;
++		const u32 requested = samples;
++		unsigned xruns = 0;
+ 		bool recovered = false;
+ 		while (samples) {
+ 			snd_pcm_sframes_t done = snd_pcm_writei(handle, data, samples);
+@@ -307,6 +311,7 @@
+ 					done = ready;
+ 				}
+ 			}
++			if (done == -EPIPE) ++xruns;
+ 			if (!recovered && done == -EPIPE && snd_pcm_prepare(handle) >= 0) {
+ 				recovered = true;
+ 				continue;
+@@ -315,6 +320,7 @@
+ 			retryAt = nextScan = nowMs() + 250;
+ 			break;
+ 		}
++		rotate_trace_audio(requested - samples, samples, xruns);
+ 		return 1;
+ 	}
+ 
+--- a/core/wsi/sdl.cpp
++++ b/core/wsi/sdl.cpp
+@@ -20,6 +20,7 @@
+ */
+ #if defined(USE_SDL)
+ #include "sdl.h"
++#include "../rotate-flycast-trace.h"
+ #include "ui/gui.h"
+ #include "sdl/sdl.h"
+ #include "cfg/option.h"
+@@ -120,6 +121,16 @@
+ 	do_swap_automation();
+ 	changeGLSwapInterval();
++	const bool measuring = rotate_trace_active();
++	const Uint64 *stats = measuring
++		? static_cast<const Uint64 *>(SDL_GetWindowData((SDL_Window *)window, "rotate.kms.v1")) : nullptr;
++	const Uint64 failures = stats ? stats[3] : 0;
+ 	SDL_GL_SwapWindow((SDL_Window *)window);
++	if (measuring) {
++		if (stats && failures == stats[3] && SDL_GL_GetSwapInterval() == 1)
++			rotate_trace_swap(stats[0], stats[1], stats[2], stats[3]);
++		else
++			rotate_trace_swap(0, 0, 0, 0);
++	}
+ 
+ 	// Check if drawable has been resized
+ 	SDL_GL_GetDrawableSize((SDL_Window *)window, &settings.display.width, &settings.display.height);
+--- a/core/emulator.cpp
++++ b/core/emulator.cpp
+@@ -17,6 +17,7 @@
+     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "emulator.h"
++#include "rotate-flycast-trace.h"
+ #include "types.h"
+ #include "stdclass.h"
+ #include "cfg/option.h"
+@@ -804,6 +805,7 @@
+ {
+ 	if (state != Running)
+ 		return;
++	rotate_trace_interrupt();
+ 	// Avoid race condition with GGPO restarting the sh4 for a new frame
+ 	if (config::GGPOEnable)
+ 		NetworkHandshake::term();
+@@ -897,6 +899,7 @@
+ 
+ void Emulator::loadstate(Deserializer& deser)
+ {
++	rotate_trace_interrupt();
+ 	if (!custom_texture.preloaded())
+ 	{
+ 		custom_texture.terminate();

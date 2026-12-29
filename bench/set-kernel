@@ -1,0 +1,16 @@
+#!/bin/sh
+# On the handheld: put a received kernel on the SD boot partition. The previous
+# one stays beside it as .old.    set-kernel <Image.gz> <sha256 of Image>
+set -eu
+m=/run/rotate-boot; mkdir -p "$m"
+[ "$(cat /sys/class/block/mmcblk0/device/type)" = SD ] || { echo "not an SD card"; exit 1; }
+[ "$(gzip -dc "$1" | sha256sum | cut -c1-64)" = "$2" ] || { echo "kernel checksum wrong"; exit 1; }
+mount -t vfat /dev/mmcblk0p2 "$m"; trap 'umount "$m"' EXIT
+# Older cards load the unpacked kernel.
+if grep -q 'KERNEL /Image.gz' "$m/extlinux/extlinux.conf"; then name=Image.gz; cp "$1" "$m/$name.new"
+else name=Image; gzip -dc "$1" > "$m/$name.new"; fi
+want=$(if [ $name = Image ]; then echo "$2"; else sha256sum < "$1" | cut -c1-64; fi)
+sync; echo 3 > /proc/sys/vm/drop_caches
+[ "$(sha256sum < "$m/$name.new" | cut -c1-64)" = "$want" ] || { rm "$m/$name.new"; echo "kernel write failed"; exit 1; }
+[ -e "$m/$name.old" ] || [ ! -e "$m/$name" ] || mv "$m/$name" "$m/$name.old"
+mv -f "$m/$name.new" "$m/$name"; sync; echo "kernel set"

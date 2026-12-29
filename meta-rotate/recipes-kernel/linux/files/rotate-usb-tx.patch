@@ -1,0 +1,127 @@
+usb: musb: sprd: keep the TX DMA mode set between transfers
+
+On the RG Rotate the USB network and serial link stalled as soon as several
+transmits were queued: each packet left only with the next one, and transfers
+over 512 bytes were lost. Leave AUTOSET, DMAMODE and DMAENAB set, take the end
+of a transfer from the DMA interrupt alone, and never write TXPKTRDY back.
+Same handling as musb_sprd in the vendor 5.4 kernel (sprd_musbhsdma.c).
+Upstream-Status: Pending
+
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -215,6 +215,56 @@
+ }
+ 
+ /*
++ * The Unisoc engine reports a transmit as done once it has read the buffer.
++ * The packet that ends it, usually a short one, is committed to the USB core
++ * after that, and only while DMAENAB is still set. So the three DMA bits are
++ * set once and then left alone between transfers, as the vendor driver does.
++ * Clearing them on every completion stranded the end of a transfer in the FIFO
++ * until the next one, and with several requests queued mixed the two.
++ *
++ * TXPKTRDY is never written back: the engine paces itself on FIFO space, and
++ * setting the bit again after the host took the packet queues an empty one.
++ */
++#define SPRD_TXCSR_DMA	(MUSB_TXCSR_AUTOSET | MUSB_TXCSR_DMAMODE | \
++			 MUSB_TXCSR_DMAENAB)
++
++static bool sprd_tx_dma(struct musb *musb, struct musb_request *req,
++			void __iomem *epio, u16 csr)
++{
++	struct dma_controller *c = musb->dma_controller;
++	struct dma_channel *channel = req->ep->dma;
++	struct usb_request *request = &req->request;
++	size_t len = request->length - request->actual;
++
++	if (!is_buffer_mapped(req) || request->dma == DMA_ADDR_INVALID ||
++	    !len || (csr & MUSB_TXCSR_P_SENDSTALL))
++		return false;
++
++	if ((csr & SPRD_TXCSR_DMA) != SPRD_TXCSR_DMA)
++		musb_writew(epio, MUSB_TXCSR, (csr & MUSB_TXCSR_P_ISO) |
++			    MUSB_TXCSR_MODE | SPRD_TXCSR_DMA);
++
++	channel->desired_mode = 1;
++	return c->channel_program(channel, req->ep->packet_sz, 1,
++				  request->dma + request->actual,
++				  min_t(size_t, len, channel->max_len));
++}
++
++/* DMAENAB has to go before DMAMODE. Returns TXCSR as it is afterwards. */
++static u16 sprd_tx_dma_off(void __iomem *epio, u16 csr)
++{
++	if (csr & SPRD_TXCSR_DMA) {
++		csr &= ~(MUSB_TXCSR_AUTOSET | MUSB_TXCSR_DMAENAB |
++			 MUSB_TXCSR_TXPKTRDY | MUSB_TXCSR_P_UNDERRUN);
++		csr |= MUSB_TXCSR_P_WZC_BITS & ~MUSB_TXCSR_P_UNDERRUN;
++		musb_writew(epio, MUSB_TXCSR, csr);
++		csr &= ~MUSB_TXCSR_DMAMODE;
++		musb_writew(epio, MUSB_TXCSR, csr);
++	}
++	return musb_readw(epio, MUSB_TXCSR);
++}
++
++/*
+  * An endpoint is transmitting data. This can be called either from
+  * the IRQ routine or from ep.queue() to kickstart a request on an
+  * endpoint.
+@@ -252,13 +302,14 @@
+ 	fifo_count = min(max_ep_writesize(musb, musb_ep),
+ 			(int)(request->length - request->actual));
+ 
+-	/*
+-	 * The Unisoc DMA engine paces itself on FIFO space, and in DMA mode 1
+-	 * no endpoint interrupt follows a full packet, so waiting here for
+-	 * the previous request's last packet to leave the FIFO would leave
+-	 * the next one stranded. The vendor driver never checks this.
+-	 */
+-	if ((csr & MUSB_TXCSR_TXPKTRDY) && !musb_dma_sprd(musb)) {
++	if (musb_dma_sprd(musb)) {
++		if (sprd_tx_dma(musb, req, epio, csr))
++			return;
++		/* No DMA for this one: the endpoint interrupt has to pace it. */
++		csr = sprd_tx_dma_off(epio, musb_readw(epio, MUSB_TXCSR));
++	}
++
++	if (csr & MUSB_TXCSR_TXPKTRDY) {
+ 		musb_dbg(musb, "%s old packet still ready , txcsr %03x",
+ 				musb_ep->end_point.name, csr);
+ 		return;
+@@ -283,12 +334,12 @@
+ 		request_size = min_t(size_t, request->length - request->actual,
+ 					musb_ep->dma->max_len);
+ 
+-		use_dma = (request->dma != DMA_ADDR_INVALID && request_size);
++		use_dma = (request->dma != DMA_ADDR_INVALID && request_size &&
++			   !musb_dma_sprd(musb));
+ 
+ 		/* MUSB_TXCSR_P_ISO is still set correctly */
+ 
+-		if (musb_dma_inventra(musb) || musb_dma_ux500(musb) ||
+-		    musb_dma_sprd(musb)) {
++		if (musb_dma_inventra(musb) || musb_dma_ux500(musb)) {
+ 			if (request_size < musb_ep->packet_sz)
+ 				musb_ep->dma->desired_mode = 0;
+ 			else
+@@ -463,7 +514,19 @@
+ 
+ 		trace_musb_req_tx(req);
+ 
+-		if (dma && (csr & MUSB_TXCSR_DMAENAB)) {
++		if (dma && musb_dma_sprd(musb)) {
++			/* Only a finished transfer leaves a length here. */
++			request->actual += dma->actual_len;
++			dma->actual_len = 0;
++			/*
++			 * An empty packet has to follow. It is sent by hand,
++			 * so let the endpoint interrupt say when it fits.
++			 */
++			if (request->zero && request->length &&
++			    request->length % musb_ep->packet_sz == 0 &&
++			    request->actual == request->length)
++				csr = sprd_tx_dma_off(epio, csr);
++		} else if (dma && (csr & MUSB_TXCSR_DMAENAB)) {
+ 			csr |= MUSB_TXCSR_P_WZC_BITS;
+ 			csr &= ~(MUSB_TXCSR_DMAENAB | MUSB_TXCSR_P_UNDERRUN |
+ 				 MUSB_TXCSR_TXPKTRDY | MUSB_TXCSR_AUTOSET);

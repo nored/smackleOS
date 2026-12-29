@@ -1,0 +1,76 @@
+Subject: [PATCH] PicoDrive: use pinned revision and target libraries
+
+Avoid interrogating an enclosing repository or probing host Vorbis headers.
+The Rotate build supplies the Git revision, uses Tremor and links target
+zlib. Keep the upstream ARM64 recompiler and its per-object LTO exceptions.
+Check the selected regional Sega CD BIOS before the core copies it.
+
+Upstream-Status: Inappropriate [Yocto cross build]
+
+--- a/Makefile
++++ b/Makefile
+@@ -78,12 +78,6 @@
+ CFLAGS += $(call chkCCflag, -flto)
+ endif
+ endif
+-
+-# revision info from repository if this not a tagged release
+-ifeq "$(shell git describe --tags --exact-match HEAD 2>/dev/null)" ""
+-GIT_REVISION ?= -$(shell git rev-parse --short HEAD || echo unknown)
+-endif
+-CFLAGS += -DREVISION=\"$(GIT_REVISION)\"
+ 
+ # default settings
+ use_libchdr ?= 1
+@@ -387,6 +381,8 @@
+ 	zlib/deflate.o zlib/crc32.o zlib/adler32.o zlib/zutil.o zlib/compress.o zlib/uncompr.o
+ CFLAGS += -Izlib
+ OBJS += $(ZLIB_OBJS)
++else
++LDLIBS += -lz
+ endif
+ # unzip
+ OBJS += unzip/unzip.o
+--- a/Makefile.libretro
++++ b/Makefile.libretro
+@@ -44,7 +44,7 @@
+ LOW_MEMORY := 0
+ TARGET_NAME := picodrive
+ LIBM := -lm
+-GIT_REVISION ?= -$(shell git rev-parse --short HEAD || echo unknown)
++GIT_REVISION ?= -unknown
+ CFLAGS += -DREVISION=\"$(GIT_REVISION)\"
+ 
+ fpic :=
+@@ -722,13 +722,8 @@
+ 	LD = $(CC)
+ endif
+ 
+-# detect if the toolchain contains the vorbis decoder; use internal libtremor
+-# only if not, since there might be name clashes if retroarch also uses vorbis
+-NO_VORBIS_HEADER := $(shell echo '\#include <vorbis/vorbisfile.h>' | \
+-	$(CC) $(CFLAGS) $(CPPFLAGS) -x c - -c -o /dev/null 2>/dev/null && \
+-	echo 0 || echo 1)
+-PLATFORM_TREMOR ?= $(NO_VORBIS_HEADER)
+-PLATFORM_ZLIB ?= 1
++PLATFORM_TREMOR ?= 1
++PLATFORM_ZLIB ?= 0
+ 
+ include Makefile
+ 
+--- a/pico/media.c
++++ b/pico/media.c
+@@ -312,6 +312,13 @@
+       }
+ 
+       if (rom_file != NULL) {
++        /* Only the core knows which regional file the disc requires.
++         * pm_open reports the uncompressed size for archives too. */
++        if (rom_file->size != sizeof(Pico_mcd->bios)) {
++          lprintf("incorrect Sega CD BIOS size\n");
++          media_type = PM_BAD_CD_NO_BIOS;
++          goto out;
++        }
+         ret = PicoCartLoad(rom_file, NULL, 0, &rom_data, &rom_size, 0);
+         if (ret != 0) {
+           lprintf("reading BIOS failed\n");

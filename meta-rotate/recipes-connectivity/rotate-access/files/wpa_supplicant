@@ -1,0 +1,116 @@
+#!/bin/sh
+# ZyperOS launch.sh and wifi.c use this same service.
+set -eu
+umask 077
+conf=/etc/rotate-wifi.conf
+pid=/run/rotate-wpa.pid
+cli=/run/rotate-cli.pid
+action=/usr/libexec/rotate/wifi-dhcp
+sock=/var/run/wpa_supplicant
+# The launcher runs under a private /tmp, early boot does not. Client
+# reply sockets must be reachable from both mount namespaces.
+clients=/run/rotate-wpa-clients
+exec 8>/run/rotate-wifi.lock
+flock -x 8
+
+running() {
+    [ -s "$1" ] && start-stop-daemon -K -q -p "$1" -n "$2" -s 0
+}
+
+stop_radio() {
+    "$action" wlan0 stop 8>&- || return 1
+    start-stop-daemon -K -q -p "$pid" -n wpa_supplicant || :
+    n=0
+    while running "$pid" wpa_supplicant; do
+        n=$((n+1))
+        [ "$n" -lt 100 ] || { echo "Wi-Fi stop timeout" >&2; return 1; }
+        usleep 20000
+    done
+    rm -f "$pid" "$sock/wlan0"
+    ip link set wlan0 down || :
+}
+
+# Eudev has no systemd MACAddressPolicy. Remember only a driver-generated
+# random station address. Do not copy a hardware address into the filesystem.
+station_address() {
+    saved=/etc/rotate-wlan-address
+    read -r kind < /sys/class/net/wlan0/addr_assign_type || return 1
+    [ "$kind" = 1 ] || return 0
+    read -r current < /sys/class/net/wlan0/address || return 1
+    [ ! -L "$saved" ] && [ ! -L "$saved.new" ] || return 1
+    if [ -e "$saved" ]; then
+        [ -f "$saved" ] && read -r addr < "$saved" || return 1
+    else
+        addr=$current
+    fi
+    printf '%s\n' "$addr" | grep -Eq '^[0-9a-f][26ae](:[0-9a-f]{2}){5}$' || return 1
+    if [ ! -e "$saved" ]; then
+        printf '%s\n' "$addr" > "$saved.new" && mv -f "$saved.new" "$saved" || return 1
+    elif [ "$addr" != "$current" ]; then
+        ip link set dev wlan0 address "$addr" || return 1
+    fi
+}
+
+# Load the driver and give wlan0 its address, without a supplicant.
+prepare_radio() {
+    # switch_root has made both the modules and WCN payload available.
+    modprobe sc23xx_wlan_sdio || { echo "Cannot load onboard Wi-Fi" >&2; exit 1; }
+    n=0
+    while [ ! -e /sys/class/net/wlan0 ] && [ "$n" -lt 120 ]; do
+        usleep 100000
+        n=$((n+1))
+    done
+    [ -e /sys/class/net/wlan0 ] || { echo "No wlan0" >&2; exit 1; }
+    grep -qx 'DRIVER=sc23xx-wlan-sdio' /sys/class/net/wlan0/device/uevent ||
+        { echo "wlan0 is not the onboard radio" >&2; exit 1; }
+    station_address || { echo "Wi-Fi station address unavailable" >&2; exit 1; }
+    rfkill unblock wifi || :
+}
+
+case "$1" in
+# The hotspot needs the radio but no supplicant.
+radio) prepare_radio ;;
+start)
+    mkdir -p "$clients"
+    if [ ! -e "$conf" ]; then
+        printf 'ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n' > "$conf"
+    fi
+    if ! running "$pid" wpa_supplicant ||
+       ! wpa_cli -s "$clients" -p "$sock" -i wlan0 ping 2>/dev/null | grep -qx PONG; then
+        if [ -e "$sock/wlan0" ] || [ -s "$pid" ] || [ -s "$cli" ]; then
+            stop_radio
+        fi
+        prepare_radio
+        ip link set wlan0 up
+        # Wait for the event monitor before associating. Keep the UI's
+        # capture pipe and the startup lock out of both daemons.
+        if ! wpa_supplicant -B -W -P "$pid" -i wlan0 -D nl80211 -c "$conf" \
+                8>&- </dev/null >/dev/null 2>&1; then
+            stop_radio
+            echo "Wi-Fi initialization failed" >&2
+            exit 1
+        fi
+    fi
+    if ! running "$cli" wpa_cli; then
+        if ! wpa_cli -B -P "$cli" -s "$clients" -p "$sock" -i wlan0 -a "$action" \
+                8>&- </dev/null >/dev/null 2>&1; then
+            stop_radio
+            echo "Wi-Fi monitor failed" >&2
+            exit 1
+        fi
+    fi
+    # The daemon parent can exit just before its child writes the PID file.
+    n=0
+    while ! running "$cli" wpa_cli; do
+        n=$((n+1))
+        if [ "$n" -ge 100 ]; then
+            stop_radio
+            echo "Wi-Fi monitor timeout" >&2
+            exit 1
+        fi
+        usleep 20000
+    done
+    "$action" wlan0 sync 8>&- ;;
+stop) stop_radio ;;
+*) exit 2 ;;
+esac

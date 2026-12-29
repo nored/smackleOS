@@ -1,0 +1,44 @@
+Keep the handheld awake in the tutorial's power step.
+Upstream-Status: Inappropriate [Rotate power service, a tap is sleep]
+
+--- a/src/tour_screen.c
++++ b/src/tour_screen.c
+@@ -16,6 +16,7 @@
+ #include "zyperdraw.h"
+ #include "zypermark.h"
+ #include "levels.h"
++#include "device/rotate-evdev.h"
+ 
+ #include <SDL.h>
+ #include <SDL_image.h>
+@@ -270,6 +271,9 @@
+ 	 * held is MENU; its answer kept; the own key's presses so far */
+ 	bool other_up = false, other_kept = false;
+ 	unsigned owns;
++	/* Held through the power step: letting go of POWER early only fades its
++	 * bar there, as it does upstream, and does not put the handheld to sleep */
++	int power_lock = -1;
+ 
+ 	/* MENU's chords as MENU > System > Hotkeys has them, for its lesson
+ 	 * and the lock's, and how long SELECT and START open the lock. The
+@@ -301,6 +305,12 @@
+ 	while (!t.over && a->running && !want_quit) {
+ 		uint32_t now;
+ 
++		if (t.step == TOUR_POWER && power_lock < 0) {
++			power_lock = rotate_test_begin();
++		} else if (t.step != TOUR_POWER && power_lock >= 0) {
++			close(power_lock);
++			power_lock = -1;
++		}
+ 		plat_input_poll(&a->in);
+ 		/* Where the sound goes, and MP4's answers, as menu_run_body follows
+ 		 * them: a cable or a headset during the tour is heard at once - its
+@@ -435,6 +445,7 @@
+ 		shown = true;
+ 		ui_frame_rest(6);
+ 	}
++	if (power_lock >= 0) close(power_lock);
+ 	sticks_end();
+ 	if (other_up) plat_menu_as(mb_stand_in(mk_menu_button()));
+ 	mk_tour(false);

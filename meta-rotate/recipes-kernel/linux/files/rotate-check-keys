@@ -1,0 +1,62 @@
+#!/bin/sh
+# Inspect the built DTB. Phandle numbers can change with the compiler.
+set -eu
+tree=$1
+aon=/soc/bus@32000000
+pins=$aon/pinctrl@450000
+pad=/gpio-keys-gamepad
+system=/gpio-keys-system
+fail() { echo "Rotate input mismatch at $1" >&2; exit 1; }
+cells() { fdtget -t u "$tree" "$1" "$2"; }
+ap_gpio=$(cells "$aon/gpio@70000" phandle)
+pmic_eic=$(cells "$aon/spi@100000/pmic@0/gpio@280" phandle)
+eic_async=$(cells /soc/gpio@320000a0 phandle)
+[ -n "$ap_gpio" ] && [ -n "$pmic_eic" ] && [ -n "$eic_async" ] || fail controllers
+for group in "$pad" "$system"; do
+    [ "$(fdtget -t s "$tree" "$group" compatible)" = gpio-keys ] || fail "$group"
+    children=$(fdtget -l "$tree" "$group")
+    set -- $children
+    if [ "$group" = "$pad" ]; then expected=16; else expected=4; fi
+    [ "$#" -eq "$expected" ] || fail "$group"
+done
+for block in joypad-pins-func joypad-pins-misc; do
+    handle=$(cells "$pins/$block" phandle)
+    case " $(cells "$pad" pinctrl-0) " in *" $handle "*) ;; *) fail "$block" ;; esac
+    suffix=
+    if [ "$block" = joypad-pins-misc ]; then suffix=_MISC; fi
+    names=$(fdtget -t s "$tree" "$pins/$block" pins)
+    for pin in UMS512_KEYIN0 UMS512_KEYIN2; do
+        case " $names " in *" $pin$suffix "*) ;; *) fail "$pin$suffix" ;; esac
+    done
+done
+[ "$(fdtget -t s "$tree" "$pins/joypad-pins-func" function)" = func4 ] || fail mux
+fdtget -p "$tree" "$pins/joypad-pins-misc" | grep -Fxq input-enable || fail input-enable
+[ "$(cells "$pins/joypad-pins-misc" bias-pull-up)" = 20000 ] || fail pull-up
+# node, evdev code, controller phandle, line, polarity, debounce ms
+key() {
+    [ "$(cells "$1" linux,code)" = "$2" ] || fail "$1/code"
+    [ "$(cells "$1" gpios)" = "$3 $4 $5" ] || fail "$1/gpios"
+    [ "$(cells "$1" debounce-interval)" = "$6" ] || fail "$1/debounce"
+}
+key "$pad/btn-dpad-up" 544 "$ap_gpio" 26 1 2
+key "$pad/btn-dpad-down" 545 "$ap_gpio" 25 1 2
+key "$pad/btn-dpad-left" 546 "$ap_gpio" 97 1 2
+key "$pad/btn-dpad-right" 547 "$ap_gpio" 86 1 2
+key "$pad/btn-a" 304 "$ap_gpio" 116 1 2
+key "$pad/btn-b" 305 "$ap_gpio" 112 1 2
+key "$pad/btn-x" 307 "$ap_gpio" 88 1 2
+key "$pad/btn-y" 308 "$ap_gpio" 113 1 2
+key "$pad/btn-tl" 310 "$ap_gpio" 14 1 2
+key "$pad/btn-tr" 311 "$ap_gpio" 1 1 2
+key "$pad/btn-tl2" 312 "$ap_gpio" 3 1 2
+key "$pad/btn-tr2" 313 "$ap_gpio" 2 1 2
+key "$pad/btn-select" 314 "$ap_gpio" 55 1 2
+key "$pad/btn-start" 315 "$ap_gpio" 87 1 2
+key "$pad/btn-mode" 316 "$ap_gpio" 124 1 2
+key "$pad/btn-thumbr" 318 "$ap_gpio" 126 1 2
+key "$system/sw-hall" 0 "$eic_async" 15 1 10
+key "$system/key-volumedown" 114 "$pmic_eic" 4 0 2
+key "$system/key-volumeup" 115 "$ap_gpio" 30 1 2
+key "$system/key-power" 116 "$pmic_eic" 1 1 2
+[ "$(cells "$system/sw-hall" linux,input-type)" = 5 ] || fail SW_LID
+fdtget -p "$tree" "$system/key-power" | grep -Fxq wakeup-source || fail KEY_POWER

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Bench card only: ask the Type-C port for the source role for ${1:-6} s with the
+# computer attached, log state and controller registers, then go back.
+P=/sys/class/typec/port0; out=/root/bench/role.txt; R=/sys/kernel/debug/regmap/spi0.0/registers
+reg() { dd if=$R bs=15 skip=$(($1/4)) count=1 2>/dev/null | cut -c7-14; }
+say() { echo "$(cut -d' ' -f1 /proc/uptime) $1 power=$(cat $P/power_role) partner=$([ -e $P-partner ] && echo yes || echo no) role=$(cat /sys/class/usb_role/*/role) en=$(reg 0x380) mode=$(reg 0x384) sts=$(reg 0x39c) sw=$(reg 0x3d4) dbg=$(reg 0x3e0)"; }
+exec > $out 2>&1
+sleep 1; cat /sys/kernel/debug/usb/tcpm-sc2730-pd.6.auto/log > /dev/null; say before
+echo source > $P/port_type; for i in $(seq $(( ${1:-6} * 2 ))); do usleep 400000; say source; done
+echo sink > $P/port_type; for i in 1 2 3 4 5; do usleep 500000; say sink; done; echo dual > $P/port_type; sleep 1; say dual
+cat /sys/kernel/debug/usb/tcpm-sc2730-pd.6.auto/log | cut -c1-150; dmesg | grep -iE 'typec|usb 1|aw32257|sc27xx_pd|vbus' | tail -8; echo ROLE-DONE

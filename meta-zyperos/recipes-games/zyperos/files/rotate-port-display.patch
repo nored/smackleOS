@@ -1,0 +1,24 @@
+Select the SPRD display found by the RG Rotate session.
+Upstream-Status: Inappropriate [device-specific display configuration]
+
+--- a/tools/portkeys.c
++++ b/tools/portkeys.c
+@@ -243,7 +243,8 @@
+  * profile's batt_empty_mv). tools/portkeys-flow-check.c has its own. */
+ static int menu_code = PK_BTN_MENU, batt_empty_mv;
+ 
+-#define CARD       "/dev/dri/card0"
++#include "../src/device/rotate-panel.h"
++#define CARD       rotate_card_path()
+ 
+ /* The launcher's units on the panel (src/canvasfit.h): the canvas the
+  * panel's shape and its lit height make, as the launcher has it there, and
+@@ -4269,7 +4269,7 @@
+ 	if (menu_tag && port_resets(menu_tag)) kbd = pkkbd_open("/dev/uinput");
+ 	pkkeys_init(&K);
+ 	pkhot_init(&HOT);
+-	mixer = open("/dev/snd/controlC0", O_RDWR | O_CLOEXEC);
++	mixer = open("/run/rotate-sound-control", O_RDWR | O_CLOEXEC);
+ 	/* The launcher's device database, from launch.sh: $USERDATA_PATH/zyperos.db */
+ 	if (argc > 1 && sqlite3_open_v2(argv[1], &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+ 		fprintf(stderr, "portkeys: no settings at %s\n", argv[1]);

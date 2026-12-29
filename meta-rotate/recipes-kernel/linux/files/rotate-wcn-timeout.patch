@@ -1,0 +1,149 @@
+From c18a3b5580edab7e75cddf6e2e46bc9f5b38dbf7 Mon Sep 17 00:00:00 2001
+From: crackerjacques <jack@supremeoverlordjabs.co>
+Date: Thu, 1 Oct 2026 03:41:53 +0900
+Subject: [PATCH] sprdwcn: fail fast when the BTWF firmware is missing
+
+pre_btwifi_download_sdio() only completes marlin_dev->download_done when
+btwifi_download_firmware() and marlin_start_run() both succeed. When the
+firmware is not there the completion is never signalled, so every caller
+sits out the full POWERUP_WAIT_MS - 60 seconds - before printing
+"marlin download timeout" and giving up anyway.
+
+The WCN core is built in on this board (CONFIG_UNISOC_WCN_BSP=y), so it
+probes from the initramfs, where wcnmodem.bin is deliberately absent: with
+it present marlin commits to a full chip bring-up while udev is still
+settling, which stalls the initramfs scripts. The result was two of these
+60-second waits back to back, before the rootfs was even mounted:
+
+  [    5.81] WCN BASEno find wcnmodem.bin errno:(-2)(ignore!!)
+  [   66.53] WCN BASEmarlin download timeout
+  [  126.64] EXT4-fs (mmcblk0p3): mounted filesystem ...
+
+That is 120 of the 137 seconds this board spent before reaching systemd.
+
+Signal the completion on the failure path as well, and record that it was
+a failure so the waiters still take the error path. Wi-Fi is unaffected:
+sc23xx_wlan_sdio calls start_marlin() again after switch_root, where the
+
+Signal that completion after sprdwcn_bus_runtime_get() rather than before it, and
+skip wcn_firmware_init() on the failure path. Two reasons, both about what the
+worker does after the branch. The AT commands - four of them, each waiting up to
+three seconds - go to a chip the waiter has already powered down:
+
+  [   10.568080] WCN BASEmarlin download timeout
+  [   10.568144] WCN BASEpre_btwifi_download_sdio is not pcie
+  [   10.573678] WCN BASE error: wcn_send_atcmd,Timeout(3 sec) ... at+spatgetcp2info
+  [   11.996845] WCN BASE error: wcn_send_atcmd,Timeout(3 sec) ... at+armlog=1
+  [   15.072528] WCN BASE error: wcn_send_atcmd,Timeout(3 sec) ... at+loglevel?
+  [   15.072746] WCN BASEmarlin btwifi_download_firmware from ... start!
+
+That is 4.5 seconds in front of a Wi-Fi download that was ready at 10.573. And
+the waiter's error path puts the same runtime reference this worker gets; on SDIO
+that put disables the rx IRQ the get enables, so completing first lets them land
+in the wrong order and leaves the IRQ enabled after teardown.
+
+firmware is on the rootfs and the download succeeds as before.
+
+Signed-off-by: crackerjacques <jack@supremeoverlordjabs.co>
+
+Upstream-Status: Backport [https://github.com/crackerjacques/linux-mainline-sprd/commit/c18a3b5580edab7e75cddf6e2e46bc9f5b38dbf7]
+---
+ .../net/wireless/sprdwcn/platform/wcn_boot.c  | 39 +++++++++++++++++--
+ 1 file changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/sprdwcn/platform/wcn_boot.c b/drivers/net/wireless/sprdwcn/platform/wcn_boot.c
+index 8b4fbecad181..53489afb1e43 100755
+--- a/drivers/net/wireless/sprdwcn/platform/wcn_boot.c
++++ b/drivers/net/wireless/sprdwcn/platform/wcn_boot.c
+@@ -2153,9 +2153,17 @@ static void pre_gnss_download_firmware_orig(struct work_struct *work)
+ }
+ #endif /* GNSS download path disabled */
+ 
++/*
++ * Set when pre_btwifi_download_sdio() could not bring the chip up, so the
++ * waiters below can tell a real completion from the one we now signal on the
++ * failure path. Only ever touched under marlin_dev->power_lock.
++ */
++static bool marlin_btwf_download_failed;
++
+ static void pre_btwifi_download_sdio(struct work_struct *work)
+ {
+ 	struct wcn_match_data *g_match_config = get_wcn_match_config();
++	bool failed = false;
+ 
+ 	if (btwifi_download_firmware() == 0 &&
+ 		marlin_start_run() == 0) {
+@@ -2171,9 +2179,31 @@ static void pre_btwifi_download_sdio(struct work_struct *work)
+ 		check_cp_ready();
+ 		complete(&marlin_dev->download_done);
+ 		wcn_slpinfo_statistics(WCN_SOURCE_BTWF, true);
++	} else {
++		/*
++		 * Without a completion the waiters burn the full
++		 * POWERUP_WAIT_MS (60s). The built-in WCN core probes from the
++		 * initramfs, where wcnmodem.bin is absent on purpose, so that
++		 * cost the boot two 60-second stalls before the rootfs was even
++		 * mounted. It is signalled below, after the runtime get.
++		 */
++		failed = true;
++		marlin_btwf_download_failed = true;
+ 	}
+ 	/* Runtime PM is useless, mainly to enable sdio_func1 and rx irq */
+ 	sprdwcn_bus_runtime_get();
++	if (failed) {
++		/*
++		 * Only now, after the get: the waiter's error path puts this
++		 * same reference, and on SDIO that put disables the rx IRQ the
++		 * get enables - completing first lets the two land in the other
++		 * order and leaves the IRQ enabled after teardown. Nothing
++		 * below applies either: wcn_firmware_init() would send four AT
++		 * commands to a chip that is already going down.
++		 */
++		complete(&marlin_dev->download_done);
++		return;
++	}
+ 	if (g_match_config && !g_match_config->unisoc_wcn_pcie) {
+ 		pr_info("%s is not pcie\n", __func__);
+ 		wcn_firmware_init();
+@@ -2505,11 +2535,12 @@ static int marlin_set_power(enum wcn_sub_sys subsys, int val)
+ 			marlin_dev->first_power_on_ready = 1;
+ 
+ 			pr_info("then marlin start to download\n");
++			marlin_btwf_download_failed = false;
+ 			schedule_work(&marlin_dev->download_wq);
+ 			timeleft = wait_for_completion_timeout(
+ 				&marlin_dev->download_done,
+ 				msecs_to_jiffies(POWERUP_WAIT_MS));
+-			if (!timeleft) {
++			if (!timeleft || marlin_btwf_download_failed) {
+ 				pr_err("marlin download timeout\n");
+ 				goto out;
+ 			}
+@@ -2608,11 +2639,12 @@ static int marlin_set_power(enum wcn_sub_sys subsys, int val)
+ 			/* 5.1 first download marlin, and then download gnss */
+ 			if ((subsys == WCN_AUTO || subsys == MARLIN_GNSS)) {
+ 				pr_info("marlin start to download\n");
++				marlin_btwf_download_failed = false;
+ 				schedule_work(&marlin_dev->download_wq);
+ 				timeleft = wait_for_completion_timeout(
+ 					&marlin_dev->download_done,
+ 					msecs_to_jiffies(POWERUP_WAIT_MS));
+-				if (!timeleft) {
++				if (!timeleft || marlin_btwf_download_failed) {
+ 					pr_err("marlin download timeout\n");
+ 					goto out;
+ 				}
+@@ -2636,11 +2668,12 @@ static int marlin_set_power(enum wcn_sub_sys subsys, int val)
+ 			 */
+ 			else {
+ 				pr_info("only marlin start to download\n");
++				marlin_btwf_download_failed = false;
+ 				schedule_work(&marlin_dev->download_wq);
+ 				if (wait_for_completion_timeout(
+ 					&marlin_dev->download_done,
+ 					msecs_to_jiffies(POWERUP_WAIT_MS))
+-					<= 0) {
++					<= 0 || marlin_btwf_download_failed) {
+ 
+ 					pr_err("marlin download timeout\n");
+ 					goto out;

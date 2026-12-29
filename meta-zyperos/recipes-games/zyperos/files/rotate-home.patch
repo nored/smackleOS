@@ -1,0 +1,130 @@
+Preserve Home and SELECT recovery during exclusive PICO-8 input.
+Upstream-Status: Inappropriate [Rotate input ownership]
+
+--- a/tools/portkeys.c
++++ b/tools/portkeys.c
+@@ -191,7 +191,7 @@
+ #include "fnswitch.h"   /* the FN switch's job: Mute cuts a port's sound */
+ #include "portmenu.h"
+ #include "ctl.h"
+-#include "zychord.h"
++#include "rotate-home.h"
+ #include "sidelights.h"
+ #include "status.h"
+ #include "themefile.h"
+@@ -3496,7 +3496,7 @@
+ static long vpad_looked, vpad_since;      /* PICO-8's files last looked at; the pad made */
+ static int64_t vpad_grab_ms;              /* when the joypad was taken, on the devices' clock */
+ static pid_t vpad_reader;                 /* the process of PICO-8's that has it open */
+-static zychord ZC;
++static rotate_home pad_owner;
+ static int vpad_wait = -1;                /* vpad_poll's last answer, for the loop's poll */
+ static bool vpad_stick;                   /* the pad has the left stick's axes */
+ static struct input_absinfo vpad_abs[2];  /* the joypad's left stick, x and y, as it was taken */
+@@ -3634,12 +3634,12 @@
+ 	return vpad_reader > 0;
+ }
+ 
+-/* Nothing of PICO-8's pad down on the joypad (MENU is none of it), as the
++/* No game key, MENU or MENU stand-in down on the joypad, as the
+  * events read say: no EVIOCGKEY, which would take this process's queued
+  * events of the joypad away with its answer */
+ static bool pad_all_up(void)
+ {
+-	return !(HOT.held & ~DIATOM_BIT(DIATOM_BTN_MENU));
++	return !HOT.held && rotate_home_idle(&pad_owner, &K);
+ }
+ 
+ /* MENU+START held while the joypad is held: zyhome's way out for a port */
+@@ -3661,15 +3661,27 @@
+  * again, PICO-8 has it whole, and it is taken at a later look. */
+ static void vpad_event(uint16_t code, int32_t value, int64_t ms)
+ {
++	rotate_home_event(&pad_owner, &DEV.input, code, value, now_ms());
+ 	if (!vpad_held || value == 2) return;
+-	if (value == 1 && ms <= vpad_grab_ms && code != menu_code && pkhot_bit(code)) {
++	if (value == 1 && ms <= vpad_grab_ms) {
+ 		fprintf(stderr, "portkeys: a press as the joypad was taken; let go of it again\n");
+ 		vpad_let_go();
+ 		return;
+ 	}
+ 	vpad_forward();
+-	if (code == menu_code || code == PKHOT_BTN_START)
+-		zychord_key(&ZC, code == menu_code, value != 0, now_ms());
++}
++
++/* launch.sh has stopped the launcher for this port. Preserve the same
++ * fallback flag and choice as zyhome's menu_select, and use it now. */
++static void pad_select_menu(void)
++{
++	int fd = open(CTL_MENU_FLAG, O_WRONLY | O_CLOEXEC | O_NOFOLLOW |
++			O_CREAT | O_EXCL, 0600);
++	if (fd >= 0) close(fd);
++	else if (errno != EEXIST) perror("portkeys: MENU rescue flag");
++	if (!ctl_menu_write(ctl_dir(), "select"))
++		fprintf(stderr, "portkeys: MENU rescue choice not saved\n");
++	pkkeys_menu_as(&K, IN_SELECT);
+ }
+ 
+ /* After a resync of the joypad (resync_devices): the pad PICO-8 reads as
+@@ -3703,9 +3715,17 @@
+ 	if (vpad_held) {
+ 		pkhot_tick(&HOT, (uint64_t)chord_ms);
+ 		vpad_forward();
+-		if (zychord_due(&ZC, now)) pad_home();
+ 		if ((w = pkhot_wait(&HOT, (uint64_t)chord_ms)) >= 0) wait = w;
+-		if ((w = zychord_wait(&ZC, now)) >= 0 && (wait < 0 || w < wait)) wait = w;
++		if (!vpad_home) {
++			w = rotate_home_wait(&pad_owner, &K, chord_ms);
++			if (w == 0) pad_home();
++			else if (w > 0 && (wait < 0 || w < wait)) wait = w;
++		}
++		if (!pad_owner.blocked && !K.nwaiting && K.menu_as != IN_SELECT) {
++			if (zyrescue_due(&pad_owner.rescue, now)) pad_select_menu();
++			w = zyrescue_wait(&pad_owner.rescue, now);
++			if (w >= 0 && (wait < 0 || w < wait)) wait = w;
++		}
+ 	}
+ 	/* Held: PICO-8 still reads the pad, every 2 s. Not yet: five looks a
+ 	 * second for its first 10 s, as PICO-8 starts, then every 2 s */
+@@ -3724,7 +3744,6 @@
+ 			vpad_pad = pad;
+ 			vpad_sent = 0;
+ 			pkhot_resync(&HOT, 0);
+-			zychord_init(&ZC);
+ 			fprintf(stderr, "portkeys: the joypad held; PICO-8 (pid %d) reads its pad through portkeys\n",
+ 			        (int)vpad_reader);
+ 		} else if (vpad_held && !reads) {
+@@ -4211,6 +4230,8 @@
+ static void resync_devices(bool *plugged)
+ {
+ 	pkkeys_reset(&K);
++	hot_pending = 0;
++	rotate_home_reset(&pad_owner, true);
+ 	for (int i = 0; i < n; i++) {
+ 		unsigned long down[NLONGS(KEY_MAX + 1)] = { 0 };
+ 
+@@ -4222,6 +4243,13 @@
+ 				continue;
+ 			}
+ 			if (has_menu[i]) {
++				/* A snapshot cannot tell when a hold began. Wait for neutral. */
++				for (int j = 0; j < DEV.input.n_keys; ++j) {
++					int code = DEV.input.keys[j].code;
++					if (code >= 0 && code <= KEY_MAX && HAS(down, code))
++						rotate_home_event(&pad_owner, &DEV.input, code, 1, now_ms());
++				}
++				pad_owner.blocked = pad_owner.rescue.held != 0;
+ 				pkkeys_menu_state(&K, K.menu_held || (menu_code >= 0 && HAS(down, menu_code)));
+ 				/* and SELECT's rule from what is down now (pkhot_resync) */
+ 				pkhot_resync(&HOT, pad_held(down));
+@@ -4421,6 +4449,9 @@
+ 	if (d) closedir(d);
+ 	if (!n) return 1;
+ 	if (!event_clock_fallback(clk_err)) return 1;
++	/* Do not take a key held across a standalone launch from zyhome. */
++	bool initial_plugged = false;
++	resync_devices(&initial_plugged);
+ 	/* The plug as the port starts: a plug in or out from here on is a
+ 	 * change of output (plug_changed) */
+ 	jack_was = jack_in();

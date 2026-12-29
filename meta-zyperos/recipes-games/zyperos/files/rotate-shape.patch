@@ -1,0 +1,35 @@
+Subject: [PATCH] start at Original Shape and with both DS screens on the square panel
+
+Upstream-Status: Inappropriate [RG Rotate panel]
+
+--- a/src/main.c
++++ b/src/main.c
+@@ -533,9 +533,12 @@
+ {
+ 	int k;
+ 
+-	if (port_menu_display(s->tag) && !strncmp(s->core, RUN_PREFIX, strlen(RUN_PREFIX)))
+-		for (k = 0; k < DMODE_COUNT; k++)
+-			if (!strcmp(DMODES[k].name, "aspect")) return k;
++	/* The Rotate's panel is square and almost no console's picture is, so
++	 * Full Screen distorts it: every system starts at Original Shape. A
++	 * pick made on a shelf still wins. */
++	(void)s;
++	for (k = 0; k < DMODE_COUNT; k++)
++		if (!strcmp(DMODES[k].name, "aspect")) return k;
+ 	return 0;
+ }
+ 
+--- a/src/game_menu.h
++++ b/src/game_menu.h
+@@ -275,7 +275,9 @@
+ const char *gm_layout_label(int layout);
+ int gm_layout_index(const char *name);                   /* 0 for one it does not know */
+ /* A system with no layout on record: the top screen alone. */
+-#define GM_LAYOUT_DEFAULT 2                              /* single */
++/* 256x384 fits the square panel, and the touchscreen is the stylus only while
++ * the lower screen shows. */
++#define GM_LAYOUT_DEFAULT 0                              /* stacked */
+ 
+ /* What the in-game menu needs to know, gathered by the caller. */
+ typedef struct {

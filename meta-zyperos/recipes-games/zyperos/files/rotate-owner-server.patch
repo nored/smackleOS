@@ -1,0 +1,47 @@
+Subject: [PATCH] Serialize Diatom startup, restart and standalone port handoff
+
+Upstream-Status: Inappropriate [RG Rotate Linux session]
+
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -24,6 +24,7 @@
+ #include <signal.h>
+ #include <unistd.h>
+ #include <sys/stat.h>
++#include <sys/file.h>
+ #include <zlib.h>
+ 
+ #include "cheats.h"
+@@ -3192,6 +3193,7 @@
+ static void load_refused(void)
+ {
+ 	if (diatom_loading_end()) diatom_port_present_stop(DIATOM_PARK_KEEP);
++	rotate_audio_idle();
+ }
+ 
+ /* RUN paused=1 (diatom.h): the start of a game the launcher has paused at
+@@ -4828,6 +4830,7 @@
+ 	p2_set(false, 0, 0);
+ 	diatom_input_set_same(false);
+ 	if (!rs_start(&rotate_game)) {
++		load_refused();
+ 		diatom_proto_send("ERROR\tcode=sleep_setup\tmsg=Cannot register game for suspend");
+ 		g_phase = PHASE_IDLE;
+ 		return 1;
+@@ -5026,6 +5029,16 @@
+ 	 * gamezone-check, 2026-11-30). Installed first, SDL leaves it alone,
+ 	 * and a SIGTERM that comes before the loop ends the loop at its first
+ 	 * test. */
++	/* Keep this descriptor until process exit, including port shutdown,
++	 * socket unlink and atexit handlers. A second starter cannot touch
++	 * SDL, clocks, input or the first process's socket while it lives.
++	 * The per-game suspend lock is deliberately separate. */
++	int owner = open("/run/rotate-resident.lock",
++	                 O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
++	if (owner < 0 || flock(owner, LOCK_EX | LOCK_NB) || fchmod(owner, 0600)) {
++		perror("diatom: exclusive display ownership");
++		return 5;
++	}
+ 	if (sock) terminate_init();
+ 
+ 	if (!diatom_port_init(&g_caps)) {

@@ -1,0 +1,47 @@
+#!/bin/sh
+# Read the PSCI core power-down state independently of system suspend.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+root=/sys/devices/system/cpu
+expect() {
+    IFS= read -r value < "$1" && [ "$value" = "$2" ] || exit 1
+}
+check() {
+    expect "$root/online" 0-7
+    expect "$root/cpuidle/current_driver" psci_idle
+    expect "$root/cpuidle/current_governor" menu
+    for cpu in 0 1 2 3 4 5 6 7; do
+        dir=$root/cpu$cpu/cpuidle
+        expect "$dir/state0/name" WFI
+        expect "$dir/state1/disable" 0
+        case "$cpu" in
+            6|7) name=cpu-pd; latency=8000; residency=10000 ;;
+            *) name=lit-core-pd; latency=1500; residency=2500 ;;
+        esac
+        expect "$dir/state1/name" "$name"
+        expect "$dir/state1/latency" "$latency"
+        expect "$dir/state1/residency" "$residency"
+    done
+}
+sample() {
+    for cpu in 0 1 2 3 4 5 6 7; do
+        dir=$root/cpu$cpu/cpuidle/state1
+        for field in usage time rejected; do
+            IFS= read -r value < "$dir/$field" || exit 1
+            case "$value" in ''|*[!0-9]*) exit 1 ;; esac
+            printf '%s %s %s\n' "$cpu" "$field" "$value"
+        done
+    done
+}
+case "$#" in
+    0) check; echo 'PASS PSCI idle policy on 8 CPUs' ;;
+    1)
+        [ "$1" = --sample ] || exit 2
+        check
+        sample
+        sleep 10
+        sample
+        check
+        ;;
+    *) exit 2 ;;
+esac

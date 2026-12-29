@@ -1,0 +1,53 @@
+#!/bin/sh
+# One udhcpc for wlan0. ZyperOS' action mode also handles temporary joins.
+set -eu
+[ "$1" = wlan0 ] || exit 1
+umask 077
+pid=/run/udhcpc-wlan0.pid
+cli=/run/rotate-cli.pid
+exec 9>/run/rotate-dhcp.lock
+flock -x 9
+
+signal_client() {
+    start-stop-daemon -K -q -p "$pid" -n udhcpc -s "$1"
+}
+
+case "$2" in
+stop)
+    # Invalidate the event owner under the lock before allowing another join.
+    # An old CLI may be waiting for its last action to finish.
+    start-stop-daemon -K -q -p "$cli" -n wpa_cli || :
+    rm -f "$cli"
+    if signal_client TERM; then
+        n=0
+        while [ -s "$pid" ] && signal_client 0; do
+            n=$((n+1))
+            [ "$n" -lt 100 ] || { echo "DHCP stop timeout" >&2; exit 1; }
+            usleep 20000
+        done
+    fi
+    rm -f "$pid"
+    ip -4 addr flush dev wlan0 || :
+    exit 0 ;;
+CONNECTED|DISCONNECTED)
+    # wpa_cli runs the action itself. Discard events queued before a stop.
+    [ -s "$cli" ] && [ "$(cat "$cli")" = "$PPID" ] || exit 0 ;;
+sync)
+    # Recover a client when reattaching to an already associated interface.
+    [ -s "$cli" ] || exit 1
+    wpa_cli -s /run/rotate-wpa-clients -p /var/run/wpa_supplicant -i wlan0 status 2>/dev/null |
+        grep -qx wpa_state=COMPLETED || exit 0
+    signal_client 0 && exit 0 ;;
+*) exit 0 ;;
+esac
+if [ "$2" = DISCONNECTED ]; then
+    # RELEASED discards the old lease. The next join wakes the same client.
+    signal_client USR2 || :
+    exit 0
+fi
+signal_client USR1 && exit 0
+rm -f "$pid"
+# Do not keep wpa_cli waiting for a lease. Neither lock may reach the client.
+trap '' USR1 USR2
+start-stop-daemon -S -q -b -m -p "$pid" -x /sbin/udhcpc -- \
+    -i wlan0 -f -R -p "$pid" 9>&-

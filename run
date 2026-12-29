@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+# Only graph inspection is allowed before implementation review.
+if [[ ${1:-check} != check ]]; then
+    python3 -B quality/audit.py --require-ready
+fi
+image=local/oe-host:24.04
+volume=oe-build-arm64-v1
+mkdir -p out
+if [[ ! -f .cache/poky/oe-init-build-env || ! -d .cache/sources ]]; then
+    echo "Run ./prepare first" >&2
+    exit 1
+fi
+oe=$PWD/../sources/meta-openembedded
+if [[ ! -d $oe/meta-oe ]]; then oe=$PWD/.cache/meta-openembedded; fi
+[[ -d $oe/meta-oe && -d $oe/meta-python && -d $oe/meta-networking && -d $oe/meta-multimedia ]] || { echo "Run ./prepare first" >&2; exit 1; }
+opts=(--rm --name oe-arm64-build)
+if [[ ${1:-} == check || ${1:-} == fetch || ${1:-} == stage ]]; then opts=(--rm --name oe-arm64-validate); fi
+if [[ ${1:-check} != fetch ]]; then opts+=(--network none); fi
+if [[ ${1:-} == start ]]; then
+    opts+=(--detach)
+    set -- build
+fi
+# Bind a frozen copy so later edits cannot change the active BitBake graph.
+snap=$(mktemp -d "$PWD/.cache/run.XXXXXXXX")
+cp -R meta-rotate meta-zyperos meta-distro conf inside "$snap/"
+cp quality/mirror.py quality/release.py "$snap/"
+if [[ ${1:-check} != check ]]; then
+    (cd .cache/sources && shasum -a 256 -c ../../inputs.sha256)
+    [[ $(git -C .cache/poky rev-parse HEAD) == 0096c7084e2bcfb9f136e827a7fe94920744ac6a ]]
+    [[ -z $(git -C .cache/poky status --porcelain) ]]
+    [[ $(git -C "$oe" rev-parse HEAD) == 4cfdccb464215941c86909ed2539908d6e264adb ]]
+    [[ -z $(git -C "$oe" status --porcelain -- meta-oe meta-networking meta-python meta-multimedia) ]]
+    for path in meta-rotate meta-zyperos meta-distro conf inside; do
+        diff -qr "$path" "$snap/$path"
+    done
+    cmp quality/mirror.py "$snap/mirror.py"
+    cmp quality/release.py "$snap/release.py"
+    python3 -B quality/audit.py --require-ready
+    review=$(python3 -B quality/audit.py --fingerprint)
+    test "$review" = "$(cat quality/reviewed.sha256)"
+    opts+=(-e "ROTATE_REVIEW=$review")
+fi
+image=$(docker image inspect --format '{{.Id}}' "$image")
+[[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+# Docker's containerd store reports the manifest ID, the older store the config
+# ID in the lock. Both must hold the same file layers.
+layers=9e4ab726f837befc2d9c3cb6ff304274dcd901390ef12bbea1ef12b59c376dc2
+read -r _ host < quality/host.lock
+if [[ $image != "$host" && $(docker image inspect --format '{{json .RootFS.Layers}}' "$image" | shasum -a 256 | cut -d' ' -f1) != "$layers" ]]; then
+    echo "Build host differs from quality/host.lock. Restore it with: docker load -i .cache/host/oe-host.tar" >&2
+    exit 1
+fi
+opts+=(-e "ROTATE_HOST=$host")
+exec docker run "${opts[@]}" --init --pull=never --hostname builder \
+    -v "$volume:/work" \
+    -v "$PWD/.cache/poky:/work/poky:ro" \
+    -v "$PWD/.cache/sources:/work/sources:ro" \
+    -v "$snap/meta-rotate:/work/meta-rotate:ro" \
+    -v "$snap/meta-zyperos:/work/meta-zyperos:ro" \
+    -v "$snap/meta-distro:/work/meta-distro:ro" \
+    -v "$oe/meta-oe:/work/meta-oe:ro" \
+    -v "$oe/meta-python:/work/meta-python:ro" \
+    -v "$oe/meta-multimedia:/work/meta-multimedia:ro" \
+    -v "$oe/meta-networking:/work/meta-networking:ro" \
+    -v "$snap/conf:/config:ro" \
+    -v "$PWD/out:/out" \
+    -v "$snap/inside:/inside:ro" \
+    -v "$snap/release.py:/release.py:ro" \
+    -v "$snap/mirror.py:/mirror.py:ro" \
+    "$image" bash -c 'cp /inside /tmp/oe-entry; exec bash /tmp/oe-entry "$@"' -- "$@"

@@ -1,0 +1,463 @@
+Subject: [PATCH] Match automatic resume to persisted cartridge data and slot previews
+
+Upstream-Status: Inappropriate [RG Rotate native save policy]
+
+--- a/diatom/src/diatom.h
++++ b/diatom/src/diatom.h
+@@ -706,7 +706,11 @@
+  * after diatom_save_shutdown, for one that was never written. NULL else. */
+ const char *diatom_save_failed(void);
+ bool diatom_state_save(diatom_core *c, const char *path);
+-bool diatom_state_save_exit(diatom_core *c, const char *path);
++typedef enum {
++	DIATOM_STATE_FAILED = 0, DIATOM_STATE_WRITTEN, DIATOM_STATE_UNSUPPORTED
++} diatom_save_result;
++diatom_save_result diatom_state_save_exit(diatom_core *c, const char *path);
++bool diatom_slot_picture(const char *state, char *out, size_t cap);
+ bool diatom_state_load(diatom_core *c, const char *path);
+ 
+ /* A state saved or loaded while the game runs (SAVE and LOAD outside the
+--- a/diatom/src/save.c
++++ b/diatom/src/save.c
+@@ -41,6 +41,10 @@
+ #include "leftover.h"
+ #include "safemove.h"
+ #include "statefile.h"
++#include "rotate-autosave.h"
++_Static_assert(SF_SAVEMARK == ROTATE_DSRM_SIZE, "Review Rotate state footer");
++_Static_assert(!((SF_SAVEMARK_SHELF | SF_SAVEMARK_THERE | SF_SAVEMARK_KNOWN) &
++                 ROTATE_STAMP_FLAG), "Review Rotate state flags");
+ 
+ /* Long enough that a churning game is not writing constantly, short enough
+  * that a hard power cut cannot cost much. Graceful shutdown is covered
+@@ -64,6 +68,7 @@
+  * in the core's own bytes. */
+ static char        g_rtc_path[1024];
+ static diatom_core *g_rtc_core;
++static bool g_rtc_unread;
+ static gbclock_kind g_rtc_kind;
+ static uint8_t    *g_sram;        /* the core's buffer; the core owns it */
+ static uint8_t    *g_shadow;      /* what we last handed to the writer */
+@@ -358,7 +363,11 @@
+ 		unlink(tmp);
+ 		return false;
+ 	}
+-	close(fd);
++	if (close(fd) != 0) {
++		if (say) logf_(DIATOM_LOG_ERROR, "save: close %s: %s", tmp, strerror(errno));
++		unlink(tmp);
++		return false;
++	}
+ 	return true;
+ }
+ 
+@@ -384,14 +393,46 @@
+ 	return take(from, to, false, say);
+ }
+ 
++/* Only the seven named ZyperOS slots own a sibling picture. Other
++ * paths include temporary undo states and standalone command line files. */
++bool diatom_slot_picture(const char *state, char *out, size_t cap)
++{
++	size_t n = strlen(state);
++	if (n < 9 || n >= cap || strcmp(state + n - 6, ".state")) return false;
++	if (!(state[n - 8] == '.' && state[n - 7] >= '1' && state[n - 7] <= '6') &&
++	    !(n > 11 && !strcmp(state + n - 11, ".auto.state"))) return false;
++	memcpy(out, state, n - 6);
++	memcpy(out + n - 6, ".bmp", 5);
++	return true;
++}
++
++/* After staging all new state bytes, retire the old preview before
++ * publishing the state. Losing power may leave a slot without art, but
++ * the old frame must not be presented as the new save. */
++static bool retire_picture(const char *state)
++{
++	char path[1024];
++	const char *leaf;
++	if (!diatom_slot_picture(state, path, sizeof path)) return true;
++	int dir = safemove_folder(path, &leaf);
++	if (dir < 0) return false;
++	struct stat old;
++	bool ok;
++	if (fstatat(dir, leaf, &old, AT_SYMLINK_NOFOLLOW)) ok = errno == ENOENT;
++	else ok = S_ISREG(old.st_mode) && !unlinkat(dir, leaf, 0) && !fsync(dir);
++	safemove_close(dir);
++	return ok;
++}
++
+ /* write, fsync, rename, and the rename written out. The rename is what makes
+  * it atomic: the name has the old file or the new one, whole.
+  * Renamed onto the name the file has on the card (card_path). */
+-static bool write_atomic(const char *path, const void *data, size_t n)
++static bool write_commit(const char *path, const void *data, size_t n, bool state)
+ {
+ 	char tmp[1088], real[1024];
+ 	int r;
+ 
++	if (strlen(path) >= sizeof real) return false;
+ 	if (!tmp_write(path, tmp, sizeof tmp, data, n, NULL, 0, 0, true)) return false;
+ 	card_path(path, real, sizeof real);
+ 	if (apart(real) < 0) {
+@@ -399,9 +440,19 @@
+ 		unlink(tmp);
+ 		return false;
+ 	}
++	if (state && !retire_picture(real)) {
++		unlink(tmp);
++		logf_(DIATOM_LOG_ERROR, "state: cannot retire old slot preview");
++		return false;
++	}
+ 	r = take(tmp, real, true, true);
+ 	if (r == SAFEMOVE_NOT && access(real, F_OK) == 0) unlink(tmp);
+ 	return r == SAFEMOVE_DONE;
++}
++
++static bool write_atomic(const char *path, const void *data, size_t n)
++{
++	return write_commit(path, data, n, false);
+ }
+ 
+ bool diatom_write_atomic(const char *path, const void *data, size_t n)
+@@ -667,6 +718,7 @@
+ /* A clock the card can't read is not written over either */
+ static void rtc_left(void)
+ {
++	g_rtc_unread = true;
+ 	logf_(DIATOM_LOG_ERROR, "save: %s can't be read; left as it is", g_rtc_path);
+ 	g_rtc_core = NULL;
+ }
+@@ -723,8 +775,8 @@
+ 	else
+ 		logf_(DIATOM_LOG_WARN, "save: %s is %ld bytes, the core keeps %zu; not read",
+ 		      g_rtc_path, len, n);
+-	/* The card could not give all of it; one of another layout is no such file */
+-	if (len < 0 || ferror(f)) rtc_left();
++	/* Keep incompatible layouts and short reads for recovery. */
++	if (!taken || ferror(f)) rtc_left();
+ 	fclose(f);
+ }
+ 
+@@ -736,7 +788,7 @@
+ 	size_t n;
+ 	uint8_t *d;
+ 
+-	if (!g_rtc_core) return true;
++	if (!g_rtc_core) return !g_rtc_unread;
+ 	n = g_rtc_core->get_memory_size(RETRO_MEMORY_RTC);
+ 	d = g_rtc_core->get_memory_data(RETRO_MEMORY_RTC);
+ 	if (!n) return true;
+@@ -880,6 +932,7 @@
+ 	g_ncard = 0;
+ 	pthread_mutex_unlock(&g_card_mx);
+ 	g_sram_named = false;
++	g_rtc_unread = false;
+ 	g_told = false;
+ 	g_failed = 0;
+ 	g_late_file = false;
+@@ -910,7 +963,7 @@
+ 		g_only = found == TMP_AS_IS || found == TMP_ODD;
+ 		asides_ask();
+ 		own_data();
+-		return true;
++		return !g_rtc_unread;
+ 	}
+ 
+ 	snprintf(tmp, sizeof tmp, "%s.tmp", g_sram_path);
+@@ -985,7 +1038,7 @@
+ 	}
+ 	g_last_write = now_us();
+ 	writer_start(memory);
+-	return memory && whole;
++	return memory && whole && !g_rtc_unread;
+ }
+ 
+ /* See g_late_core. The chip is written at once, since what made it appear was
+@@ -1119,7 +1172,7 @@
+ 	/* The link hold callback is inside retro_run. Only use the existing
+ 	 * RAM pointer there. Read the core clock at the next frame boundary. */
+ 	g_defer_rtc = inside_frame && g_rtc_core;
+-	bool rtc_ok = inside_frame || rtc_flush();
++	bool rtc_ok = !g_rtc_unread && (inside_frame || rtc_flush());
+ 	if (!ram_ok) {
+ 		__atomic_store_n(&g_refused, 1, __ATOMIC_RELEASE);
+ 		tell();
+@@ -1193,7 +1246,7 @@
+  * the frame thread, between two frames, so it is one frame's state. The
+  * packing is the card's half (sf_pack), done wherever the write is. NULL when
+  * the core keeps none. */
+-static uint8_t *state_build(diatom_core *c, size_t *len, size_t *core_n)
++static uint8_t *state_build(diatom_core *c, size_t *len, size_t *core_n, bool automatic)
+ {
+ 	struct retro_system_info si;
+ 	uint8_t *buf;
+@@ -1201,20 +1254,24 @@
+ 	uint32_t prog;
+ 
+ 	*len = *core_n = 0;
+-	if (!c->serialize_size || !c->serialize) return NULL;
++	if (!c->serialize_size) return NULL;
+ 
+ 	/* Called immediately before every serialize, never cached. Measured: mGBA
+ 	 * moved 528448 to 462912 within 600 frames of Golden Sun while reporting
+ 	 * quirks 0x0, having never declared CORE_VARIABLE_SIZE. A cached size that
+ 	 * later grows makes saving fail silently. */
+ 	*core_n = n = c->serialize_size();
++	if (!c->serialize) return NULL;
+ 	if (!n) { logf_(DIATOM_LOG_ERROR, "state: core reports no state"); return NULL; }
+ 	/* Achievement progress after the core's own, in a trailer the header's
+ 	 * payload length leaves outside: a Diatom from before it reads the state
+ 	 * and never sees it (diatom_cheevos_progress_restore) */
+ 	prog = diatom_cheevos_progress_size();
+ 
+-	buf = malloc(SF_HEADER + n + (prog ? SF_PROGRESS_HDR + prog : 0) + SF_SAVEMARK);
++	bool stamp = automatic && g_sram_named;
++	if (prog > SF_PROGRESS_MAX || n > UINT32_MAX) return NULL;
++	size_t total = SF_HEADER + n + (prog ? SF_PROGRESS_HDR + prog : 0) + SF_SAVEMARK;
++	buf = malloc(total + (stamp ? ROTATE_STAMP_SIZE : 0));
+ 	if (!buf) return NULL;
+ 
+ 	if (!c->serialize(buf + SF_HEADER, n)) {
+@@ -1236,7 +1293,15 @@
+ 	}
+ 	*len = SF_HEADER + n + (prog ? SF_PROGRESS_HDR + prog : 0);
+ 	/* Last, after the trailer: the save this state goes with */
++	if (stamp) {
++		if (!rotate_stamp_make(buf + *len, g_sram_path)) {
++			free(buf);
++			return NULL;
++		}
++		*len += ROTATE_STAMP_SIZE;
++	}
+ 	save_mark(buf + *len);
++	if (stamp) buf[*len + 4] |= ROTATE_STAMP_FLAG;
+ 	*len += SF_SAVEMARK;
+ 	return buf;
+ }
+@@ -1268,7 +1333,7 @@
+ 	return buf;
+ }
+ 
+-static bool state_write(diatom_core *c, const char *path, bool optional)
++static diatom_save_result state_write(diatom_core *c, const char *path, bool optional)
+ {
+ 	state_cost t = { 0 };
+ 	uint8_t *buf;
+@@ -1276,28 +1341,29 @@
+ 	uint64_t t0;
+ 	bool     ok;
+ 
+-	if (!path) return false;
++	if (!path) return DIATOM_STATE_FAILED;
+ 	diatom_state_bg_poll(c, true, false, NULL, 0, NULL);
+ 	t0 = now_us();
+ 	/* No state support is valid only for the automatic exit snapshot.
+ 	 * Once the core advertises a size, any failure must be reported. */
+-	if (!(buf = state_build(c, &len, &core_n))) return optional && !core_n;
++	if (!(buf = state_build(c, &len, &core_n, optional)))
++		return optional && !core_n ? DIATOM_STATE_UNSUPPORTED : DIATOM_STATE_FAILED;
+ 	t.core = now_us() - t0;
+ 	buf = state_pack(buf, &len, &t);
+ 	t0 = now_us();
+-	ok = write_atomic(path, buf, len);
++	ok = write_commit(path, buf, len, true);
+ 	t.card = now_us() - t0;
+ 	free(buf);
+ 	if (ok) log_saved(path, len, core_n, &t);
+-	return ok;
++	return ok ? DIATOM_STATE_WRITTEN : DIATOM_STATE_FAILED;
+ }
+ 
+ bool diatom_state_save(diatom_core *c, const char *path)
+ {
+-	return state_write(c, path, false);
+-}
+-
+-bool diatom_state_save_exit(diatom_core *c, const char *path)
++	return state_write(c, path, false) == DIATOM_STATE_WRITTEN;
++}
++
++diatom_save_result diatom_state_save_exit(diatom_core *c, const char *path)
+ {
+ 	return state_write(c, path, true);
+ }
+@@ -1580,7 +1646,7 @@
+ 
+ 		g_bg.data = state_pack(g_bg.data, &g_bg.n, &g_bg.cost);
+ 		t0 = now_us();
+-		g_bg.ok = write_atomic(g_bg.path, g_bg.data, g_bg.n);
++		g_bg.ok = write_commit(g_bg.path, g_bg.data, g_bg.n, true);
+ 		g_bg.cost.card = now_us() - t0;
+ 		/* The picture after the state, so a slot that has one has a game
+ 		 * behind it */
+@@ -1612,7 +1678,8 @@
+ 
+ 	diatom_state_bg_poll(c, true, false, NULL, 0, NULL);
+ 	t0 = now_us();
+-	if (!path || !(buf = state_build(c, &len, &g_bg.core_n))) { free(pic); return false; }
++	if (!path || strlen(path) >= sizeof g_bg.path || (pic_path && strlen(pic_path) >= sizeof g_bg.pic_path) ||
++	    !(buf = state_build(c, &len, &g_bg.core_n, false))) { free(pic); return false; }
+ 	memset(&g_bg.cost, 0, sizeof g_bg.cost);
+ 	g_bg.cost.core = now_us() - t0;
+ 	g_bg.kind = DIATOM_BG_SAVE;
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -31,6 +31,8 @@
+ #include "cheevos.h"
+ #include "chord.h"
+ #include "diatom.h"
++#include "diatom_save.h"
++#include "rotate-autosave.h"
+ #include "emumeter.h"
+ #include "levels.h"
+ #include "now.h"
+@@ -377,6 +379,16 @@
+ 		return;
+ 	}
+ 	pthread_detach(th);
++}
++
++static bool write_slot_frame(const char *path)
++{
++	size_t n;
++	uint8_t *bmp = preview_encode(&n);
++	bool ok = bmp && diatom_write_atomic(path, bmp, n);
++	free(bmp);
++	if (!ok) diatom_port_log(DIATOM_LOG_WARN, "state saved without a preview");
++	return ok;
+ }
+ 
+ static bool write_preview(const char *path)
+@@ -2782,25 +2794,27 @@
+ 	switch (m->kind) {
+ 	/* Also honored while running, not only from the menu. Slot CHOICE belongs
+ 	 * in the launcher's menu, but nothing about that requires the game to be
+-	 * paused to write a state. `preview=` writes the frame beside it, which
+-	 * the menu does itself from the pause's picture. */
+-	case DIATOM_MSG_SAVE:
++	 * paused to write a state. Use the same slot name in both paths. */
++	case DIATOM_MSG_SAVE: {
++		char slot[1024];
++		const char *picture = diatom_slot_picture(m->path, slot, sizeof slot) ? slot : m->preview;
+ 		bg_report(true, true);
+ 		if (!g_paused) {
+ 			size_t n = 0;
+-			uint8_t *pic = m->preview[0] ? preview_encode(&n) : NULL;
+-
+-			if (!diatom_state_save_bg(g_core, m->path, m->preview, pic, n))
++			uint8_t *pic = picture[0] ? preview_encode(&n) : NULL;
++
++			if (!diatom_state_save_bg(g_core, m->path, picture, pic, n))
+ 				diatom_proto_send("ERROR\tcode=save_failed\tmsg=%s", m->path);
+ 			return true;
+ 		}
+ 		if (diatom_state_save(g_core, m->path)) {
+-			if (m->preview[0]) write_preview(m->preview);
++			if (picture[0]) write_slot_frame(picture);
+ 			diatom_proto_send("SAVED\tpath=%s", m->path);
+ 		} else {
+ 			diatom_proto_send("ERROR\tcode=save_failed\tmsg=%s", m->path);
+ 		}
+ 		return true;
++	}
+ 	case DIATOM_MSG_LOAD:
+ 		bg_report(true, true);
+ 		if (!g_paused) {
+@@ -3449,7 +3463,14 @@
+ 	 * belongs to. Diatom never guesses this. */
+ 	diatom_cheevos_set_console((unsigned)sn->console);
+ 
+-	diatom_save_find(sn->saves ? sn->saves : g_policy.save_dir, sn->rom);
++	const char *battery_dir = sn->saves ? sn->saves : g_policy.save_dir;
++	char battery_name[1024];
++	if (sn->rom && !diatom_save_file(battery_name, sizeof battery_name, battery_dir, sn->rom, ".srm")) {
++		load_refused();
++		diatom_proto_send("ERROR\tcode=save_failed\tmsg=save path too long");
++		return 4;
++	}
++	diatom_save_find(battery_dir, sn->rom);
+ 	if (!diatom_core_start(g_core, sn->rom)) {
+ 		load_refused();
+ 		/* A damaged zip, in the word the launcher puts on the screen */
+@@ -3502,14 +3523,23 @@
+ 	 * the launcher asked for one, is layered on top - and a state that fails
+ 	 * to load is not an error, it just means the game starts normally. That
+ 	 * fallback is what makes resume-by-default safe across a core update. */
+-	diatom_save_init(g_core, sn->saves ? sn->saves : g_policy.save_dir, sn->rom);
++	bool battery_ok = diatom_save_init(g_core, battery_dir, sn->rom);
++	/* Recovery may have promoted a pending write after the launcher
++	 * checked the pair. Recheck before either software or GPU restore. */
++	bool automatic = sn->state_load && sn->state_exit && !strcmp(sn->state_load, sn->state_exit);
++	bool refused = false;
++	bool can_restore = !automatic || (battery_ok && sn->rom &&
++	                   !rotate_stamp_changed(sn->state_load, battery_name));
+ 	/* Not yet for a core that draws with the GPU: flycast2021 runs its
+ 	 * machine on a thread that starts with the first frame, and refuses a
+ 	 * state before then, so a game never resumed. Its state goes in after the
+ 	 * warmup, below. */
+ 	if (sn->state_load && !diatom_hw_active()) diatom_loading_stage(LOADPIC_RESTORE);
+-	if (sn->state_load && !diatom_hw_active() && !diatom_state_load(g_core, sn->state_load))
++	if (sn->state_load && !diatom_hw_active() &&
++	    (!can_restore || !diatom_state_load(g_core, sn->state_load))) {
++		refused = true;
+ 		state_refused(sn->state_load);
++	}
+ 
+ 	/* Standalone's install. Socket mode did this in terminate_init before it
+ 	 * ever listened, and re-doing it here is idempotent; standalone has no
+@@ -3733,10 +3763,12 @@
+ 		printf("diatom: warmup 3 frames in %.1f ms\n",
+ 		       (diatom_port_now_us() - w0) / 1000.0);
+ 	}
+-	if (sn->state_load && diatom_hw_active() && diatom_state_load(g_core, sn->state_load))
++	if (sn->state_load && can_restore && diatom_hw_active() && diatom_state_load(g_core, sn->state_load))
+ 		diatom_cheats_apply(g_core);
+-	else if (sn->state_load && diatom_hw_active())
++	else if (sn->state_load && diatom_hw_active()) {
++		refused = true;
+ 		state_refused(sn->state_load);
++	}
+ 	/* A core that keeps no state (FreeJ2ME-Plus, ScummVM) has no quick save
+ 	 * or load, so under SELECT its R1 and L1 are its own. Asked after the
+ 	 * warmup, when a core whose machine runs on a thread (flycast2021) has a
+@@ -4666,7 +4698,18 @@
+ 	 * it is a defect, then the state, which is a convenience. */
+ 	bool saved = diatom_save_shutdown();
+ 	save_report(true);
+-	if (sn->state_exit && !diatom_state_save_exit(g_core, sn->state_exit)) saved = false;
++	diatom_save_result snapshot = DIATOM_STATE_UNSUPPORTED;
++	if (!battery_ok) saved = false;
++	if (automatic && refused) {
++		/* REFUSED asks the launcher to archive the previous state. If
++		 * it remains here, do not overwrite it on a fast exit. */
++		struct stat left;
++		if (!lstat(sn->state_load, &left) || errno != ENOENT) saved = false;
++	}
++	if (saved && sn->state_exit) {
++		snapshot = diatom_state_save_exit(g_core, sn->state_exit);
++		if (snapshot == DIATOM_STATE_FAILED) saved = false;
++	}
+ 	if (!saved) {
+ 		/* Sticky for this boot session. No content paths or game names. */
+ 		int fd = open("/run/rotate-session.save-error",
+@@ -4676,12 +4719,14 @@
+ 	}
+ 	if (card_later) card_frame(sn->card, true);
+ 
+-	/* The frame the player was looking at, for the launcher's card - written
+-	 * with the exit state so a card that shows a preview always has a state
+-	 * to resume, and announced before EXIT so it is on disk before the
+-	 * launcher redraws. */
+-	if (sn->preview && write_preview(sn->preview))
+-		diatom_proto_send("PREVIEW\tpath=%s", sn->preview);
++	/* A pause preview is scratch. Only a committed snapshot gets art. */
++	if (snapshot == DIATOM_STATE_WRITTEN) {
++		char path[1024];
++		const char *picture = diatom_slot_picture(sn->state_exit, path, sizeof path)
++		                      ? path : sn->preview;
++		if (picture && write_slot_frame(picture))
++			diatom_proto_send("PREVIEW\tpath=%s", picture);
++	}
+ 
+ 	if (fast_frames)
+ 		step_report(speed_half(), step_frames, step_us,

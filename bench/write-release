@@ -1,0 +1,38 @@
+#!/bin/bash
+# Write a verified release to an SD card and read it back.
+# Usage: sudo bench/write-release diskN RELEASE   (add --check to stop before writing)
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+die() { echo "STOPPED: $*. Nothing was written." >&2; exit 1; }
+disk=${1:-}; id=${2:-}
+[[ $disk =~ ^disk[0-9]+$ && $id =~ ^[0-9a-f]{16}$ ]] || die "usage: write-release diskN RELEASE [--check]"
+dir=$(cd "$(dirname "$0")/.." && pwd)/out/release-$id
+img=$dir/rotate-sd.img
+[[ -s $img && -s $dir/first.sha256 && -s $dir/release.json ]] || die "release $id is not on this Mac"
+[[ $(shasum -a 256 "$dir/release.json" | cut -c1-16) == "$id" ]] || die "release record changed"
+want=$(awk '$2 == "rotate-sd.img" { print $1 }' "$dir/first.sha256")
+grep -Fq "\"$want\"" "$dir/release.json" || die "checksum list and release record differ"
+[[ $(shasum -a 256 "$img" | cut -d' ' -f1) == "$want" ]] || die "image checksum differs"
+bytes=$(stat -f %z "$img")
+(( bytes % 1048576 == 0 )) || die "unexpected image size"
+info=$(mktemp); trap 'rm -f "$info"' EXIT
+diskutil info -plist "$disk" > "$info" || die "no such disk"
+get() { plutil -extract "$1" raw -o - "$info" 2>/dev/null || true; }
+[[ $(get WholeDisk) == true && $(get Internal) == false && $(get RemovableMedia) == true ]] || die "$disk is not a removable card"
+[[ $(get BusProtocol) == USB || $(get BusProtocol) == "Secure Digital" ]] || die "$disk is not in a card reader"
+size=$(get Size)
+(( size >= 7000000000 && size <= 2200000000000 )) || die "$disk has an unsuitable size"
+echo "Release $id verified, $((bytes / 1048576)) MiB."
+echo "Card $disk, $((size / 1000000000)) GB. It holds now:"
+diskutil list "$disk"
+[[ ${3:-} != --check ]] || exit 0
+[[ $EUID == 0 ]] || die "run it with sudo"
+read -r -p "Everything on this card will be erased. Type $disk to go on: " answer
+[[ $answer == "$disk" ]] || die "not confirmed"
+diskutil unmountDisk "$disk" || die "could not unmount"
+dd if="$img" of="/dev/r$disk" bs=1m
+sync
+got=$(dd if="/dev/r$disk" bs=1m count=$((bytes / 1048576)) 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+[[ $got == "$want" ]] || { echo "READBACK DIFFERS, do not use this card" >&2; exit 1; }
+diskutil eject "$disk" || true
+echo "SD CARD VERIFIED"

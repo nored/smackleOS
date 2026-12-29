@@ -1,0 +1,29 @@
+#!/bin/bash
+# Write the CM4 test image to one specific card and read it back.
+# Usage: sudo write-test-sd diskN     (add --check to stop before writing)
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+disk=${1:?usage: write-test-sd diskN [--check]}
+img=$(cd "$(dirname "$0")/.." && pwd)/out/cm4-probe/payload.GOw4CxfL/probe-reference.staging
+sha=6e062ca2ae1300411b1a7115bfa1452981c4696ef878803ef42b90944069d8ce
+card=31914983424
+bytes=153092096
+die() { echo "STOPPED: $*. Nothing was written." >&2; exit 1; }
+[[ $disk =~ ^disk[0-9]+$ ]] || die "give the whole disk, such as disk8"
+[[ $(shasum -a 256 "$img" | cut -d' ' -f1) == "$sha" ]] || die "image checksum differs"
+info=$(mktemp); trap 'rm -f "$info"' EXIT
+diskutil info -plist "$disk" > "$info" || die "no such disk"
+get() { plutil -extract "$1" raw -o - "$info"; }
+[[ $(get WholeDisk) == true && $(get Internal) == false && $(get BusProtocol) == USB ]] || die "$disk is not an external USB disk"
+[[ $(get RemovableMedia) == true ]] || die "$disk is not removable"
+[[ $(get Size) == "$card" ]] || die "$disk is not the 31.9 GB card that was checked"
+echo "Card OK: $disk, $card bytes. Image OK."
+[[ ${2:-} != --check ]] || exit 0
+[[ $EUID == 0 ]] || die "run it with sudo"
+diskutil unmountDisk "$disk" || die "could not unmount"
+dd if="$img" of="/dev/r$disk" bs=1m
+sync
+got=$(dd if="/dev/r$disk" bs=1m count=$((bytes / 1048576)) 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+[[ $got == "$sha" ]] || { echo "READBACK DIFFERS, do not use this card" >&2; exit 1; }
+diskutil eject "$disk" || true
+echo "SD CARD VERIFIED"

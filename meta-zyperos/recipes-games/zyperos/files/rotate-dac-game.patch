@@ -1,0 +1,23 @@
+Route USB audio by playback endpoint and devtmpfs lifetime.
+Upstream-Status: Inappropriate [Rotate specific ALSA routing]
+
+--- a/diatom/port/pixel2.c
++++ b/diatom/port/pixel2.c
+@@ -1353,11 +1353,17 @@
+ 
+ /* ---------- audio, as on the Brick ------------------------------------------ */
+ 
++#include "../../src/device/rotate-dac.h"
++
+ static bool audio_open(const char *name)
+ {
+ 	SDL_AudioSpec want, have;
+ 
+ 	if (g_audio) { SDL_CloseAudioDevice(g_audio); g_audio = 0; }
++	if (!rotate_dac_current(name)) {
++		SDL_SetError("USB playback device changed");
++		return false;
++	}
+ 	xr_sink(name);
+ 	if (name && *name) setenv("AUDIODEV", name, 1);
+ 	else               unsetenv("AUDIODEV");

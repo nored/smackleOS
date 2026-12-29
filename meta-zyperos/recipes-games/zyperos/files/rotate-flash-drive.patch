@@ -1,0 +1,60 @@
+Subject: [PATCH] Offer Flash Drive with a computer on the always bound USB port
+
+Upstream-Status: Inappropriate [RG Rotate storage and USB port]
+
+--- a/src/usb_mode_screen.c
++++ b/src/usb_mode_screen.c
+@@ -33,9 +33,17 @@
+  * (zyperos_menu_for) */
+ bool g_usb_mode_due;
+ 
++/* The gadget stays bound here, so a computer is one that configured it */
++static bool usb_mode_computer(void)
++{
++	link_sense s;
++
++	return plat_cable_sense(&s) && s.configured;
++}
++
+ bool usb_mode_offered(void)
+ {
+-	return usbport_drive_ask(usb_drive_offered(), plat_usb_peer() == USB_PEER_COMPUTER, xs_row_value() != NULL);
++	return usbport_drive_ask(usb_drive_offered(), usb_mode_computer(), xs_row_value() != NULL);
+ }
+ 
+ int usb_mode_rows(menu_row rows[UM_ROWS + 1])
+@@ -104,7 +112,7 @@
+ 		if (a->in.pressed[IN_POWER] || idle_due(a)) { panel_close(a, lv, true); power_off(a); return; }
+ 		if (menu_leaving(a)) choice = UM_ROWS;
+ 		/* Unplugged: nothing to ask any more */
+-		if (plat_usb_peer() != USB_PEER_COMPUTER) choice = UM_ROWS;
++		if (!usb_mode_computer()) choice = UM_ROWS;
+ 		if (choice < 0) choice = usb_mode_keys(a, &sel);
+ 		if (!panel_frame(a, lv, &k)) continue;
+ 		tick_tint(a);
+--- a/src/usbdrive_screen.c
++++ b/src/usbdrive_screen.c
+@@ -42,6 +42,9 @@
+ #include <sys/file.h>
+ #include <sys/stat.h>
+ #include <sys/statvfs.h>
++#ifdef __linux__
++#include <sys/vfs.h>
++#endif
+ #include <time.h>
+ #include <unistd.h>
+ 
+@@ -60,7 +63,12 @@
+ bool shot_usb_drive;
+ bool usb_drive_offered(void)
+ {
+-	return shot_usb_drive || plat_system_has("usbdrive");
++	struct statfs card;
++
++	/* Only with games on the partition a computer can read (exFAT's magic
++	 * number). Without one the card folder is part of the system's. */
++	return shot_usb_drive || (plat_system_has("usbdrive") &&
++	       !statfs("/mnt/SDCARD", &card) && (unsigned)card.f_type == 0x2011BAB0u);
+ }
+ 
+ /* File Transfer over the cable asks Web Portal or Flash Drive

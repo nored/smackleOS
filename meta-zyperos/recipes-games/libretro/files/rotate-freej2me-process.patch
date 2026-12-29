@@ -1,0 +1,426 @@
+Bind FreeJ2ME to the supplied runtime and contain its child lifetime.
+
+Upstream-Status: Inappropriate [Rotate Linux frontend and bundled JVM]
+
+--- a/src/libretro/freej2me_libretro.c
++++ b/src/libretro/freej2me_libretro.c
+@@ -14,6 +14,14 @@
+ 	You should have received a copy of the GNU General Public License
+ 	along with FreeJ2ME.  If not, see http://www.gnu.org/licenses/
+ */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <fcntl.h>
++#include <poll.h>
++#include <time.h>
++#include <sys/prctl.h>
++#include <sys/socket.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <errno.h>
+@@ -32,7 +40,7 @@
+ #include <file/file_path.h>
+ #include <retro_miscellaneous.h>
+ 
+-#define NUM_ARGUMENTS 7
++#define NUM_ARGUMENTS 8
+ 
+ const char *slash = path_default_slash();
+ 
+@@ -106,9 +114,23 @@
+ bool javaOpen(char *cmd, char **params);
+ 
+ #if defined(__linux__) || defined(__APPLE__)
+-int javaProcess;
+-int pRead[2];
+-int pWrite[2];
++static pid_t javaProcess = -1;
++static int pRead[2] = {-1, -1};
++static int pWrite[2] = {-1, -1};
++
++static void close_end(int *fd)
++{
++    if (*fd >= 0) close(*fd);
++    *fd = -1;
++}
++
++static void close_channels(void)
++{
++    for (int i = 0; i < 2; i++) {
++        close_end(&pRead[i]);
++        close_end(&pWrite[i]);
++    }
++}
+ 
+ #elif _WIN32
+ BOOL succeeded = FALSE;
+@@ -162,7 +184,7 @@
+ 
+ char *options_update; /* String containing the options updated in check_variables() */
+ char *systemPath; /* Path of FreeJ2ME's app */
+-char** params; /* Char matrix containing launch arguments */
++
+ unsigned int optstrlen; /* length of the string above */
+ unsigned long int screenRes[2]; /* {width, height} */
+ int rotateScreen = 0; /* Allows rotations between 0, 90, 180 and 270 degrees */
+@@ -287,8 +309,26 @@
+  * pipe write/read is requested.
+  */
+ #if defined(__linux__) || defined(__APPLE__)
+-void write_to_pipe(int pipe, void *data, int datasize) { if(isRunning()) { write(pipe, data, datasize); } }
+-int read_from_pipe(int pipe, void *data, int datasize) { return isRunning() ? read(pipe, data, datasize) : -1; }
++void write_to_pipe(int fd, void *data, int datasize)
++{
++    const unsigned char *p = data;
++    if (!isRunning()) return;
++    while (datasize > 0) {
++        ssize_t n = send(fd, p, datasize, MSG_NOSIGNAL);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) return;
++        p += n;
++        datasize -= n;
++    }
++}
++
++int read_from_pipe(int fd, void *data, int datasize)
++{
++    if (!isRunning()) return -1;
++    int n;
++    do n = read(fd, data, datasize); while (n < 0 && errno == EINTR);
++    return n;
++}
+ 
+ #elif _WIN32
+ void write_to_pipe(void* pipe, void *data, int datasize)
+@@ -840,14 +880,16 @@
+ 
+ void retro_init(void)
+ {
+-	/* init buffers, structs */
++    booted = false;
++    stoppedRunning = false;
++    /* init buffers, structs */
+ 	memset(frame, 0, frameSize);
+ 	memset(frameBuffer, 0, frameBufferSize);
+ 
+ 	// Resolution must be passed to the jar on boot, as this must be set
+ 	// before any apps start running.
+ 	check_variables();
+-	char resArg[2][4];
++	char resArg[2][32];
+ 
+ 	sprintf(resArg[0], "%lu", screenRes[0]);
+ 	sprintf(resArg[1], "%lu", screenRes[1]);
+@@ -860,7 +902,8 @@
+ 		Environ(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemPath);
+ 	}
+ 
+-	/* Check if freej2me's app actually exists and notify the user if it doesn't */
++    if (!systemPath || systemPath[0] != '/') return;
++    /* Check if freej2me's app actually exists and notify the user if it doesn't */
+ 	char *freej2mePath = malloc(sizeof(char) * PIPE_MAX_LEN);
+ 	snprintf(freej2mePath, sizeof(char) * PIPE_MAX_LEN, "%s/%s", systemPath, freej2meapp);
+ 
+@@ -874,40 +917,18 @@
+ 
+ 	free(freej2mePath);
+ 
+-	/* Allocate memory for launch arguments */
+-	params = (char**)malloc(sizeof(char*) * NUM_ARGUMENTS);
+-	/* The runtime "ant build-runtime" makes, from the system directory
+-	 * (bundled_jre.c); without one, the java on PATH */
+-	{
+-		char bundledJava[PATH_MAX_LENGTH];
+-		if (bundled_jre_find(systemPath, bundledJava, sizeof(bundledJava), Environ, log_fn))
+-			params[0] = strdup(bundledJava);
+-		else
+-		{
+-#if defined(__linux__) || defined(__APPLE__)
+-			params[0] = strdup("java");
+-#elif _WIN32
+-			params[0] = strdup("javaw");
+-#endif
+-		}
+-	}
+-	params[1] = strdup("-jar");
+-	params[2] = strdup(supported_encodings[characterEncoding]);
+-	params[3] = strdup(freej2meapp);
+-	params[4] = strdup(resArg[0]);
+-	params[5] = strdup(resArg[1]);
+-	params[6] = NULL; // Null-terminate the array
+-
+-	log_fn(RETRO_LOG_INFO, "Preparing to open FreeJ2ME-Plus' Java app.\n");
+-
+-	booted = javaOpen(params[0], params);
+-
+-	// Parameters are no longer needed now
+-	if (params)
+-	{
+-		for (int i = 0; params[i] != NULL; i++) { free(params[i]); }
+-		free(params);
+-	}
++    /* The only JVM shipped for this route is the pinned headless runtime. */
++    char bundledJava[PATH_MAX_LENGTH];
++    if (!bundled_jre_find(systemPath, bundledJava, sizeof(bundledJava), Environ, log_fn)
++            || access(bundledJava, X_OK) != 0) {
++        Environ(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, (void*)&messages[COULD_NOT_START_MSG]);
++        return;
++    }
++    char *args[NUM_ARGUMENTS] = {
++        bundledJava, "-Djava.awt.headless=true", (char *)supported_encodings[characterEncoding],
++        "-jar", (char *)freej2meapp, resArg[0], resArg[1], NULL
++    };
++    booted = javaOpen(bundledJava, args);
+ 
+ 	if(!booted)
+ 	{
+@@ -931,18 +952,21 @@
+ {
+ 	int len = 0;
+ 
+-	/* Game info is passed to a global variable to enable restarts */
++    if (!booted || !info || !info->path || !isRunning()) return false;
++    /* Game info is passed to a global variable to enable restarts */
+ 	gameinfo = *info;
+ 	/* Send savepath to java */
+-	char *savedir;
+-	Environ(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &savedir);
+-	if (savedir[0] == '\0')
++    char *savedir = NULL;
++    Environ(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &savedir);
++    if (!savedir || savedir[0] == '\0')
+ 	{
+ 		Environ(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &savedir);
+ 	}
+ 
+ 	char savepath[PATH_MAX_LENGTH];
+-	snprintf(savepath, sizeof(savepath), "%s%sfreej2me%s", savedir, slash, slash);
++    if (!savedir || !*savedir) return false;
++    int used = snprintf(savepath, sizeof(savepath), "%s%sfreej2me%s", savedir, slash, slash);
++    if (used < 0 || (size_t)used >= sizeof(savepath)) return false;
+ 	len = strlen(savepath);
+ 
+ 	unsigned char saveevent[5] = { 0xB, (len>>24)&0xFF, (len>>16)&0xFF, (len>>8)&0xFF, len&0xFF };
+@@ -955,7 +979,13 @@
+ 	char romPath[PATH_MAX_LENGTH];
+ 
+ #if defined(__linux__) || defined(__APPLE__)
+-	realpath(info->path, romPath);
++    char *resolved = realpath(info->path, NULL);
++    if (!resolved || strlen(resolved) >= sizeof(romPath)) {
++        free(resolved);
++        return false;
++    }
++    strcpy(romPath, resolved);
++    free(resolved);
+ #elif _WIN32
+ 	_fullpath(romPath, info->path, PATH_MAX_LENGTH);
+ #endif
+@@ -1472,8 +1502,11 @@
+ 	if(isRunning())
+ 	{
+ #if defined(__linux__) || defined(__APPLE__)
+-		kill(javaProcess, SIGKILL);
+-		wait(NULL);
++        /* Never signal a process group or reap another launcher's child. */
++        if (javaProcess > 0) {
++            kill(javaProcess, SIGKILL);
++            while (waitpid(javaProcess, NULL, 0) < 0 && errno == EINTR) {}
++        }
+ #elif _WIN32
+ 		HANDLE hProcessSnap;
+ 		PROCESSENTRY32 pe32;
+@@ -1527,11 +1560,10 @@
+ #endif
+ 	}
+ #if defined(__linux__) || defined(__APPLE__)
+-	/* The parent's ends of the pipes javaOpen made: the next retro_init
+-	 * makes two new ones, and a frontend that keeps the core loaded
+-	 * between games would gain two open files with every game. */
+-	if (pRead[0] > 2) { close(pRead[0]); pRead[0] = -1; }
+-	if (pWrite[1] > 2) { close(pWrite[1]); pWrite[1] = -1; }
++    close_channels();
++    javaProcess = -1;
++    stoppedRunning = true;
++    booted = false;
+ #endif
+ }
+ 
+@@ -1572,49 +1604,31 @@
+ 	log_fn(RETRO_LOG_INFO, "Opening: %s %s %s %s ...\n", *(params+0), *(params+1), *(params+2), *(params+3));
+ 
+ #if defined(__linux__) || defined(__APPLE__)
+-	int pid = 0;
+-	int fd_stdin  = 0;
+-	int fd_stdout = 1;
+-
+-	/*
+-	 * parent <-- 0 --  pRead  <-- 1 --  child
+-	 * parent  -- 1 --> pWrite  -- 0 --> child
+-	 */
+-
+-	pipe(pRead); /* 0: pRead, 1: pWrite */
+-	pipe(pWrite);
+-
+-	pid = fork();
+-
+-	if(pid==0) /* child */
+-	{
+-
+-		dup2(pWrite[0], fd_stdin);  /* read from parent pWrite */
+-		dup2(pRead[1], fd_stdout);  /* write to parent pRead */
+-
+-		close(pWrite[1]);
+-		close(pRead[0]);
+-
+-		chdir(systemPath);
+-
+-		execvp(cmd, params);
+-
+-		/* execvp failure! */
+-		retro_deinit();
+-	}
+-
+-	if(pid>0) /* parent */
+-	{
+-		close(pRead[1]);
+-		close(pWrite[0]);
+-	}
+-
+-	if(pid<0) /* error */
+-	{
+-		Environ(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, (void*)&messages[IMPROPER_CHILDPROC_MSG]);
+-	}
+-
+-	javaProcess = pid;
++    /* A socket to stdin lets the parent suppress SIGPIPE per write. */
++    pid_t parent = getpid();
++    if (pipe2(pRead, O_CLOEXEC) < 0 ||
++            socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pWrite) < 0 ||
++            pRead[0] <= 2 || pRead[1] <= 2 || pWrite[0] <= 2 || pWrite[1] <= 2) {
++        close_channels();
++        return false;
++    }
++    pid_t pid = fork();
++    if (pid == 0) {
++        if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != parent ||
++                dup2(pWrite[0], STDIN_FILENO) < 0 || dup2(pRead[1], STDOUT_FILENO) < 0 ||
++                chdir(systemPath) < 0) _exit(126);
++        close_channels();
++        execv(cmd, params);
++        _exit(127);
++    }
++    if (pid < 0) {
++        close_channels();
++        Environ(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, (void*)&messages[IMPROPER_CHILDPROC_MSG]);
++        return false;
++    }
++    javaProcess = pid;
++    close_end(&pRead[1]);
++    close_end(&pWrite[0]);
+ 
+ #elif _WIN32
+ 	SECURITY_ATTRIBUTES pipeSec;
+@@ -1717,22 +1731,28 @@
+ 	CloseHandle(javaProcess.hThread); // Close the thread handle, not needed
+ #endif
+ 
+-	/* wait for java process to respond */
+-	int t = 0;
+-	int status = 0;
+-
+-	while(status<1 && isRunning())
+-	{
+-		status = read_from_pipe(pRead[0], &t, 1);
+-		if(status<0 && errno != EAGAIN) { Environ(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, (void*)&messages[INVALID_STATUS_MSG]); }
+-	}
+-
+-	if(!isRunning()) { return false; }
+-	else
+-	{
+-		log_fn(RETRO_LOG_INFO, "Core and Java app started! Initializing game data... \n");
+-		return true;
+-	}
++    /* Libretro.java flushes this marker after the I/O thread starts. */
++    static const char ready[] = "+READY\n";
++    size_t matched = 0;
++    struct timespec start, now;
++    struct pollfd input = { .fd = pRead[0], .events = POLLIN };
++    if (clock_gettime(CLOCK_MONOTONIC, &start)) goto failed;
++    while (matched < sizeof(ready)-1) {
++        if (clock_gettime(CLOCK_MONOTONIC, &now)) goto failed;
++        long remaining = 30000 - ((now.tv_sec-start.tv_sec)*1000 +
++                                  (now.tv_nsec-start.tv_nsec)/1000000);
++        if (remaining <= 0) goto failed;
++        int n = poll(&input, 1, remaining);
++        if (n < 0 && errno == EINTR) continue;
++        char c;
++        if (n <= 0 || read_from_pipe(pRead[0], &c, 1) != 1) goto failed;
++        if (c == ready[matched]) matched++;
++        else matched = (c == ready[0]);
++    }
++    if (isRunning()) return true;
++failed:
++    retro_deinit();
++    return false;
+ }
+ 
+ 
+@@ -1740,10 +1760,13 @@
+ {
+ 	if(stoppedRunning) { return false; } // If the app is no longer running, only a core restart can solve it
+ #if defined(__linux__) || defined(__APPLE__)
+-	int status;
+-	if(waitpid(javaProcess, &status, WNOHANG) == 0) { return true; }
++    if (javaProcess <= 0) return false;
++    pid_t result;
++    do result = waitpid(javaProcess, NULL, WNOHANG); while (result < 0 && errno == EINTR);
++    if (!result) return true;
+ 
+ 	log_fn(RETRO_LOG_INFO, "Java app is not running! Last known PID=%d \n", javaProcess);
++    javaProcess = -1;
+ #elif _WIN32
+ 	/*
+ 	 * On win32, receiving a WAIT_TIMEOUT signal before timing out means the process is
+--- a/src/libretro/bundled_jre.c
++++ b/src/libretro/bundled_jre.c
+@@ -36,6 +36,7 @@
+ #endif
+ 
+ #include "bundled_jre.h"
++#include "rotate-runtime-pin.h"
+ 
+ #if defined(_WIN32)
+ #define SLASH "\\"
+@@ -219,17 +220,10 @@
+ 	snprintf(java, java_len, "%s%sbin%s" JAVA_EXE, runtimeDir, SLASH, SLASH);
+ 	snprintf(stampPath, sizeof(stampPath), "%s%s.source", runtimeDir, SLASH);
+ 
+-	/* No archive: a runtime unpacked by hand, if there is one */
+-	if (stat(archive, &st) != 0 || (st.st_mode & S_IFDIR))
+-	{
+-		if (!file_exists(java))
+-			return false;
+-		log(RETRO_LOG_INFO, "Using the Java runtime in %s\n", runtimeDir);
+-		return true;
+-	}
+-
+-	/* Unpacked from this same archive already */
+-	snprintf(stamp, sizeof(stamp), "%lld %lld", (long long)st.st_size, (long long)st.st_mtime);
++    /* The release content pin also changes when sizes and mtimes coincide. */
++    if (stat(archive, &st) != 0 || !S_ISREG(st.st_mode)) return false;
++    snprintf(stamp, sizeof(stamp), "%s %lld %lld", ROTATE_RUNTIME_PIN,
++             (long long)st.st_size, (long long)st.st_mtime);
+ 	current[0] = '\0';
+ 	if ((f = fopen(stampPath, "r")) != NULL)
+ 	{
+@@ -237,7 +231,7 @@
+ 			current[0] = '\0';
+ 		fclose(f);
+ 	}
+-	if (!strcmp(current, stamp) && file_exists(java))
++	if (!strcmp(current, stamp) && access(java, X_OK) == 0)
+ 	{
+ 		log(RETRO_LOG_INFO, "Using the Java runtime in %s\n", runtimeDir);
+ 		return true;

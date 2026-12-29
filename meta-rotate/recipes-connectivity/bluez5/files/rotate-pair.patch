@@ -1,0 +1,128 @@
+Register the requested pairing agent for one noninteractive command.
+
+BlueZ 5.72 only auto-registers interactive clients. Use the existing
+agent methods for an explicit NoInputNoOutput pair invocation, keep the
+device proxy alive and wait for the registration result. Leave all
+other commands and the interactive client alone.
+
+Upstream-Status: Inappropriate [Rotate launcher pairing policy]
+
+--- a/client/agent.h
++++ b/client/agent.h
+@@ -14,3 +14,6 @@
+ void agent_default(DBusConnection *conn, GDBusProxy *manager);
+ 
+ dbus_bool_t agent_completion(void);
++
++dbus_bool_t agent_register_pair(DBusConnection *conn, GDBusProxy *manager,
++				GDBusProxy *device, void (*ready)(GDBusProxy *));
+--- a/client/agent.c
++++ b/client/agent.c
+@@ -390,6 +390,62 @@
+ 	}
+ }
+ 
++struct pair_registration {
++	DBusConnection *conn;
++	GDBusProxy *device;
++	void (*ready)(GDBusProxy *);
++};
++
++static void pair_registration_free(void *data)
++{
++	struct pair_registration *request = data;
++
++	g_dbus_proxy_unref(request->device);
++	g_free(request);
++}
++
++static void pair_registration_reply(DBusMessage *message, void *data)
++{
++	struct pair_registration *request = data;
++
++	register_agent_reply(message, request->conn);
++	if (!agent_registered)
++		return bt_shell_noninteractive_quit(EXIT_FAILURE);
++
++	request->ready(request->device);
++}
++
++dbus_bool_t agent_register_pair(DBusConnection *conn, GDBusProxy *manager,
++				GDBusProxy *device, void (*ready)(GDBusProxy *))
++{
++	struct pair_registration *request;
++	gboolean queued;
++
++	if (!manager || agent_registered)
++		return FALSE;
++
++	if (!g_dbus_register_interface(conn, AGENT_PATH, AGENT_INTERFACE,
++					agent_methods, NULL, NULL, NULL, NULL))
++		return FALSE;
++
++	request = g_new(struct pair_registration, 1);
++	request->conn = conn;
++	request->device = g_dbus_proxy_ref(device);
++	request->ready = ready;
++
++	/* g_dbus_proxy_method_call runs setup before returning. */
++	agent_capability = "NoInputNoOutput";
++	queued = g_dbus_proxy_method_call(manager, "RegisterAgent",
++			register_agent_setup, pair_registration_reply,
++			request, pair_registration_free);
++	agent_capability = NULL;
++	if (!queued) {
++		pair_registration_free(request);
++		g_dbus_unregister_interface(conn, AGENT_PATH, AGENT_INTERFACE);
++	}
++	return queued;
++}
++
+ void agent_register(DBusConnection *conn, GDBusProxy *manager,
+ 						const char *capability)
+ 
+--- a/client/main.c
++++ b/client/main.c
+@@ -1758,14 +1758,8 @@
+ 	return addr;
+ }
+ 
+-static void cmd_pair(int argc, char *argv[])
+-{
+-	GDBusProxy *proxy;
+-
+-	proxy = find_device(argc, argv);
+-	if (!proxy)
+-		return bt_shell_noninteractive_quit(EXIT_FAILURE);
+-
++static void start_pair(GDBusProxy *proxy)
++{
+ 	if (g_dbus_proxy_method_call(proxy, "Pair", NULL, pair_reply,
+ 							NULL, NULL) == FALSE) {
+ 		bt_shell_printf("Failed to pair\n");
+@@ -1773,6 +1767,25 @@
+ 	}
+ 
+ 	bt_shell_printf("Attempting to pair with %s\n", proxy_address(proxy));
++}
++
++static void cmd_pair(int argc, char *argv[])
++{
++	GDBusProxy *proxy;
++
++	proxy = find_device(argc, argv);
++	if (!proxy)
++		return bt_shell_noninteractive_quit(EXIT_FAILURE);
++
++	if (bt_shell_get_env("NON_INTERACTIVE") && auto_register_agent &&
++			!strcmp(auto_register_agent, "NoInputNoOutput")) {
++		if (!agent_register_pair(dbus_conn, agent_manager, proxy,
++								start_pair))
++			bt_shell_noninteractive_quit(EXIT_FAILURE);
++		return;
++	}
++
++	start_pair(proxy);
+ }
+ 
+ static void cancel_pairing_reply(DBusMessage *message, void *user_data)

@@ -1,0 +1,181 @@
+Subject: [PATCH] Serialize Diatom startup, restart and standalone port handoff
+
+Upstream-Status: Inappropriate [RG Rotate Linux session]
+
+--- a/src/resident.c
++++ b/src/resident.c
+@@ -24,6 +24,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/socket.h>
++#include <sys/pidfd.h>
++#include <sys/stat.h>
++#include <sys/time.h>
+ #include <sys/types.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+@@ -162,6 +165,7 @@
+ static char *dline(int timeout_ms)
+ {
+ 	static char out[2048];
++	unsigned begin = timeout_ms > 0 ? plat_now_ms() : 0;
+ 
+ 	for (;;) {
+ 		struct pollfd p = { dsock, POLLIN, 0 };
+@@ -180,7 +184,13 @@
+ 			return out;
+ 		}
+ 		if (dsock < 0) return NULL;
+-		if (poll(&p, 1, timeout_ms) <= 0) return NULL;
++		int remaining = timeout_ms;
++		if (timeout_ms > 0) {
++			unsigned elapsed = plat_now_ms() - begin;
++			if (elapsed >= (unsigned)timeout_ms) return NULL;
++			remaining -= (int)elapsed;
++		}
++		if (poll(&p, 1, remaining) <= 0) return NULL;
+ 		n = read(dsock, dbuf + dused, sizeof dbuf - dused);
+ 		if (n <= 0) { dclose(); return NULL; }
+ 		dused += (size_t)n;
+@@ -249,6 +259,29 @@
+ 	if (fscanf(f, "%ld", &v) != 1) v = 0;
+ 	fclose(f);
+ 	return diatom_pid_is("/proc", v, getppid(), age_ms) ? (pid_t)v : -1;
++}
++
++/* Pin the process before verifying its executable. A stale PID file
++ * must never redirect TERM or KILL to the process which reused the PID. */
++static bool rotate_emulator(pid_t pid)
++{
++	struct stat running, installed;
++	char image[512], proc[64];
++
++	if (pid <= 1) return false;
++	snprintf(proc, sizeof proc, "/proc/%ld/exe", (long)pid);
++	snprintf(image, sizeof image, "%s/diatom", P_ROOT);
++	return !stat(proc, &running) && !stat(image, &installed) &&
++	       running.st_dev == installed.st_dev && running.st_ino == installed.st_ino;
++}
++
++static void rotate_signal_emulator(pid_t pid, int sig)
++{
++	int fd = pidfd_open(pid, 0);
++	if (fd < 0) return;
++	if (rotate_emulator(pid) && pid == diatom_pid(NULL))
++		(void)pidfd_send_signal(fd, sig, NULL, 0);
++	close(fd);
+ }
+ 
+ static char d_audio_dev[128];
+@@ -288,6 +321,7 @@
+ 	d_generation++;
+ 
+ 	struct ucred peer;
++	const struct timeval timeout = { .tv_usec = 500000 };
+ 	socklen_t len = sizeof peer;
+ 	if (strlen(path) >= sizeof a.sun_path) return false;
+ 	dsock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+@@ -298,12 +332,21 @@
+ 	if (connect(dsock, (struct sockaddr *)&a, sizeof a) ||
+ 	    getsockopt(dsock, SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
+ 	    len != sizeof peer || peer.uid != geteuid() ||
++	    (!strcmp(path, "/run/diatom.sock") && !rotate_emulator(peer.pid)) ||
++	    setsockopt(dsock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) ||
+ 	    fcntl(dsock, F_SETFL, 0) < 0) {
+ 		close(dsock);
+ 		dsock = -1;
+ 		return false;
+ 	}
+ 	dused = 0;
++	/* Repair a missing or stale PID after the supervisor or UI died in
++	 * the window between the fork and the PID file rename. */
++	if (!strcmp(path, "/run/diatom.sock") && diatom_pid(NULL) != peer.pid &&
++	    !plat_resident_note_pid(peer.pid)) {
++		dclose();
++		return false;
++	}
+ 	l = dline(400);
+ 	if (l && !strcmp(l, "READY\tproto=14\tstate=idle")) return true;
+ 	if (l && !strcmp(l, "READY\tproto=14\tstate=running") && dsend("STOP")) {
+@@ -390,23 +433,20 @@
+ 	char *argv[12];
+ 	pid_t pid;
+ 	long started;
+-	const char *sock;
+ 
+ 	pid = diatom_pid(NULL);
+ 	dclose();
+ 	d_started = 0;
+ 	if (pid > 0) {
+-		kill(pid, SIGTERM);
+-		if (!plat_resident_wait_gone(3000)) {
+-			kill(pid, SIGKILL);
+-			plat_resident_wait_gone(1000);
++		rotate_signal_emulator(pid, SIGTERM);
++		if (!plat_resident_wait_gone(5000)) {
++			fprintf(stderr, "resident emulator still draining\n");
++			return;
+ 		}
+ 	}
+ 
+ 	snprintf(elf, sizeof elf, "%s/diatom", P_ROOT);
+ 	if (access(elf, X_OK) != 0) return;
+-	sock = plat_resident_socket();
+-	if (sock && sock[0]) unlink(sock);
+ 	snprintf(save, sizeof save, "%s/Saves", P_CARD);
+ 	snprintf(bios, sizeof bios, "%s/Bios", P_CARD);
+ 	snprintf(cores, sizeof cores, "%s/cores", P_ROOT);
+@@ -1646,11 +1686,11 @@
+ 			unsigned waited = plat_now_ms() - stop_at;
+ 			pid_t pid = diatom_pid(NULL);
+ 			if (waited > 5000) {
+-				if (pid > 0) kill(pid, SIGKILL);
++				if (pid > 0) rotate_signal_emulator(pid, SIGKILL);
+ 				dclose();
+ 				return RES_DEAD;
+ 			}
+-			if (waited > 2500 && pid > 0) kill(pid, SIGTERM);
++			if (waited > 2500 && pid > 0) rotate_signal_emulator(pid, SIGTERM);
+ 		}
+ 	}
+ }
+@@ -1663,6 +1703,16 @@
+ 	 * the game is about to present again. Releasing twice is harmless. */
+ 	device_display_release();
+ 	r = diatom_wait();
++	/* Crash notification precedes teardown. EOF can also leave a live
++	 * game with no client. Before reclaiming DRM wait for death or a
++	 * fresh READY and, for a live game, its matching STOP/EXIT. */
++	if (dsock < 0 && (r != RES_EXIT || d_crashed)) {
++		if (r == RES_PAUSED) r = RES_DEAD;
++		if (!plat_resident_wait_gone(2000) && !dconnect()) {
++			fprintf(stderr, "rotate: unconfirmed display release after disconnect\n");
++			_exit(1); /* launch.sh retries the handshake before video init */
++		}
++	}
+ 	/* Back from Diatom, by whatever route - PAUSED and EXIT come after it has
+ 	 * let go, and a dead emulator holds nothing. */
+ 	device_display_take();
+--- a/src/launch_screen.c
++++ b/src/launch_screen.c
+@@ -1904,7 +1904,7 @@
+ 			 * Diatom wrote the state it belongs to, so the two cannot drift.
+ 			 * Between exits the card keeps the previous session's frame, which
+ 			 * is exactly what resuming would give you. */
+-			if (resident) {
++			if (resident && !died) {
+ 				char ap[LIB_PATH * 2];
+ 
+ 				preview_path(a, o, sv_game(v, v->cursor),
+@@ -2006,10 +2006,7 @@
+ 	 * is started here, at the shelf, so the next game finds it up, or waits
+ 	 * for the rest of its start (plat_resident_await). Not on the way off. */
+ 	if (died && !plat_run_power_pressed() && !plat_terminating()) {
+-		/* After the crashed one is gone: still on its way out, its socket
+-		 * would answer, and respawn_resident would start none */
+-		if (!plat_resident_wait_gone(2000))
+-			fprintf(stderr, "resident emulator crashed and is still running after 2 s\n");
++		/* plat_resident_wait already confirmed the display handoff. */
+ 		respawn_resident(a);
+ 	}
+ 

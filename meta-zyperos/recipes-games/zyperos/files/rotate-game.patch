@@ -1,0 +1,321 @@
+Subject: [PATCH] Use Rotate inputs, panel formats and thermal topology
+
+Upstream-Status: Inappropriate [Rotate hardware and local test storage]
+
+--- a/tools/px2-input.c
++++ b/tools/px2-input.c
+@@ -22,6 +22,7 @@
+  * NORTH, WEST); the joypad is found by its BTN_SOUTH, as ZyperOS finds it.
+  *
+  * Build: the plastron toolchain, no libraries. Run as root on the device. */
++#include "rotate-evdev.h"
+ #include <fcntl.h>
+ #include <linux/input.h>
+ #include <stdio.h>
+@@ -43,7 +44,7 @@
+ 	{ "l1", BTN_TL },          { "r1", BTN_TR },
+ 	{ "l2", BTN_TL2 },         { "r2", BTN_TR2 },
+ 	{ "select", BTN_SELECT },  { "start", BTN_START },
+-	{ "menu", BTN_TRIGGER_HAPPY1 },
++	{ "menu", BTN_MODE }, { "r3", BTN_THUMBR },
+ 	{ "volup", KEY_VOLUMEUP }, { "voldown", KEY_VOLUMEDOWN },
+ 	{ "power", KEY_POWER },
+ };
+@@ -54,6 +55,7 @@
+ 	nanosleep(&t, NULL);
+ }
+ 
++static int failed;
+ static void send(int fd, int code, int value)
+ {
+ 	struct input_event ev[2];
+@@ -64,8 +66,10 @@
+ 	ev[0].value = value;
+ 	ev[1].type = EV_SYN;
+ 	ev[1].code = SYN_REPORT;
+-	if (write(fd, ev, sizeof ev) != (ssize_t)sizeof ev)
++	if (write(fd, ev, sizeof ev) != (ssize_t)sizeof ev) {
+ 		perror("px2-input: write");
++		failed = 1;
++	}
+ }
+ 
+ /* The device that has `code`: the joypad by its BTN_SOUTH, the volume keys
+@@ -74,21 +78,13 @@
+ {
+ 	for (int i = 0; i < 32; i++) {
+ 		char path[32];
+-		unsigned long keys[NLONGS(KEY_MAX)] = { 0 };
+ 		int fd;
+ 
+ 		snprintf(path, sizeof path, "/dev/input/event%d", i);
+ 		if ((fd = open(path, O_RDWR | O_CLOEXEC)) < 0)
+ 			continue;
+-		/* Never portkeys's own devices ("ZyperOS pad for PICO-8"): the
+-		 * joypad is the one to press, which portkeys reads, holding it
+-		 * or not (a write to a held device reaches the one holding it) */
+-		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0 && HAS(keys, code)) {
+-			char name[64] = "";
+-
+-			ioctl(fd, EVIOCGNAME(sizeof name), name);
+-			if (strncmp(name, "ZyperOS ", 8)) return fd;
+-		}
++		if (rotate_node(fd) == (code == BTN_SOUTH ? ROTATE_PAD : ROTATE_SYSTEM))
++			return fd;
+ 		close(fd);
+ 	}
+ 	return -1;
+@@ -153,5 +149,5 @@
+ 		close(keys);
+ 	if (power >= 0)
+ 		close(power);
+-	return 0;
++	return failed;
+ }
+--- a/tools/px2-perf.c
++++ b/tools/px2-perf.c
+@@ -30,6 +30,7 @@
+  * Build: the plastron toolchain, no libraries, -lm. */
+ #include <dirent.h>
+ #include <errno.h>
++#include "rotate-panel.h"
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <stdint.h>
+@@ -39,16 +40,17 @@
+ #include <sys/ioctl.h>
+ #include <time.h>
+ #include <unistd.h>
+-#include <drm/drm.h>
+-#include <drm/drm_mode.h>
++#include <libdrm/drm.h>
++#include <libdrm/drm_mode.h>
+ 
+ #include "px2-perf.h"
+ 
+ #define NOW_FILE  "/tmp/diatom-now"
+-#define LOG_FILE  "/mnt/SDCARD/.userdata/pixel2/logs/zyperos.log"
++#define LOG_FILE  "/mnt/SDCARD/.userdata/rgrotate/logs/zyperos.log"
+ #define MAX_CPUS  8
+ #define MAX_DEV   8
+-#define MAX_ZONES 8
++#define MAX_ZONES 32
++static int g_zone_index[MAX_ZONES];
+ #define MAX_PROCS 1024
+ #define TOP       3
+ 
+@@ -103,7 +105,7 @@
+ 
+ static int panel_open(void)
+ {
+-	for (int i = 0; i < 4; i++) {
++	for (int i = rotate_card_index(); i >= 0; i = -1) {
+ 		char path[32];
+ 		struct drm_mode_card_res res;
+ 		uint32_t crtcs[8];
+@@ -120,7 +122,7 @@
+ 			res.crtc_id_ptr = (uint64_t)(uintptr_t)crtcs;
+ 			res.count_fbs = res.count_connectors = res.count_encoders = 0;
+ 			if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) == 0)
+-				for (uint32_t c = 0; c < res.count_crtcs; c++) {
++				for (uint32_t c = 0; c < res.count_crtcs && c < 8; c++) {
+ 					struct drm_mode_crtc crtc = { .crtc_id = crtcs[c] };
+ 
+ 					if (ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &crtc) == 0 && crtc.fb_id) {
+@@ -186,10 +188,12 @@
+ 		}
+ 		closedir(d);
+ 	}
+-	for (g_nzone = 0; g_nzone < MAX_ZONES; g_nzone++) {
+-		snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/type", g_nzone);
+-		if (access(p, F_OK)) break;
++	g_nzone = 0;
++	for (int index = 0; index < MAX_ZONES; index++) {
++		snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/type", index);
++		if (access(p, F_OK)) continue;
+ 		read_word(p, g_zone_type[g_nzone], sizeof g_zone_type[0]);
++		g_zone_index[g_nzone++] = index;
+ 	}
+ }
+ 
+@@ -216,7 +220,7 @@
+ 	for (int i = 0; i < g_nzone; i++) {
+ 		long mc;
+ 
+-		snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/temp", i);
++		snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/temp", g_zone_index[i]);
+ 		if ((mc = read_long(p)) != -1) range_add(&g_zone_c[i], mc / 1000.0);
+ 	}
+ }
+--- a/tools/px2-shot.c
++++ b/tools/px2-shot.c
+@@ -29,6 +29,7 @@
+  * Build: the plastron toolchain, no libraries (the kernel's DRM headers).
+  * Run as root on the device. */
+ #include <errno.h>
++#include "rotate-panel.h"
+ #include <fcntl.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -37,8 +38,9 @@
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+-#include <drm/drm.h>
+-#include <drm/drm_mode.h>
++#include <libdrm/drm.h>
++#include <libdrm/drm_fourcc.h>
++#include <libdrm/drm_mode.h>
+ 
+ static uint32_t crtc_on;		/* the CRTC find_fb found scanning out */
+ 
+@@ -56,7 +58,7 @@
+ 	res.count_fbs = res.count_connectors = res.count_encoders = 0;
+ 	if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0)
+ 		return -1;
+-	for (uint32_t i = 0; i < res.count_crtcs; i++) {
++	for (uint32_t i = 0; i < res.count_crtcs && i < 8; i++) {
+ 		struct drm_mode_crtc crtc;
+ 
+ 		memset(&crtc, 0, sizeof crtc);
+@@ -178,9 +180,9 @@
+ 	const uint8_t *px;
+ 	uint8_t *rgb;
+ 	FILE *f;
+-	int fd = -1, turned;
+-
+-	for (int i = 0; i < 4 && fd < 0; i++) {
++	int fd = -1;
++
++	for (int i = rotate_card_index(); i >= 0; i = -1) {
+ 		char path[32];
+ 
+ 		snprintf(path, sizeof path, "/dev/dri/card%d", i);
+@@ -207,36 +209,46 @@
+ 	w = fb.width;
+ 	h = fb.height;
+ 	pitch = fb.pitches[0];
++	int bpp = (fb.pixel_format == DRM_FORMAT_RGB565 || fb.pixel_format == DRM_FORMAT_BGR565) ? 2 : 4;
++	if (w != 720 || h != 720 || pitch < w * bpp || pitch > 65536 ||
++	    fb.modifier[0] != DRM_FORMAT_MOD_LINEAR || fb.offsets[0] > 16777216)
++		return 1;
+ 	size = (size_t)pitch * h + fb.offsets[0];
+-	if (!(px = map_fb(fd, &fb, size))) {
+-		fprintf(stderr, "px2-shot: cannot map framebuffer %u: %s\n", fb.fb_id, strerror(errno));
+-		return 1;
+-	}
++	if (!(px = map_fb(fd, &fb, size))) return 1;
+ 	px += fb.offsets[0];
+-
+-	/* XRGB/ARGB8888, little endian: B, G, R, X in memory. Turned 90 degrees
+-	 * counterclockwise, so the panel's 480x640 comes out as the 640x480 seen;
+-	 * a landscape display's picture is already the way it is seen */
+-	turned = h > w;
+ 	rgb = malloc((size_t)w * h * 3);
++	if (!rgb) return 1;
+ 	for (uint32_t y = 0; y < h; y++)
+ 		for (uint32_t x = 0; x < w; x++) {
+-			const uint8_t *s = px + (size_t)y * pitch + x * 4;
+-			uint8_t *d = rgb + (turned ? (size_t)x * h + (h - 1 - y)
+-			                           : (size_t)y * w + x) * 3;
+-
+-			d[0] = s[2];
+-			d[1] = s[1];
+-			d[2] = s[0];
++			const uint8_t *s = px + (size_t)y * pitch + x * bpp;
++			uint8_t *d = rgb + ((size_t)y * w + x) * 3;
++			switch (fb.pixel_format) {
++			case DRM_FORMAT_XRGB8888: case DRM_FORMAT_ARGB8888:
++				d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; break;
++			case DRM_FORMAT_XBGR8888: case DRM_FORMAT_ABGR8888:
++				d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; break;
++			case DRM_FORMAT_RGBA8888: case DRM_FORMAT_RGBX8888:
++				d[0] = s[3]; d[1] = s[2]; d[2] = s[1]; break;
++			case DRM_FORMAT_BGRA8888:
++				d[0] = s[1]; d[1] = s[2]; d[2] = s[3]; break;
++			case DRM_FORMAT_RGB565: case DRM_FORMAT_BGR565: {
++				uint16_t p = s[0] | (s[1] << 8);
++				int red = fb.pixel_format == DRM_FORMAT_RGB565 ? 0 : 2;
++				d[red] = (p >> 11) * 255 / 31;
++				d[1] = ((p >> 5) & 63) * 255 / 63;
++				d[2-red] = (p & 31) * 255 / 31;
++				break;
++			}
++			default: return 1;
++			}
+ 		}
+ 	if (!(f = fopen(out, "wb"))) {
+ 		perror("px2-shot");
+ 		return 1;
+ 	}
+-	fprintf(f, "P6\n%u %u\n255\n", turned ? h : w, turned ? w : h);
+-	fwrite(rgb, 3, (size_t)w * h, f);
+-	fclose(f);
+-	printf("%s: %ux%u from framebuffer %u (%.4s)\n", out, turned ? h : w, turned ? w : h,
++	fprintf(f, "P6\n%u %u\n255\n", w, h);
++	if (fwrite(rgb, 3, (size_t)w * h, f) != (size_t)w * h || fclose(f)) return 1;
++	printf("%s: %ux%u from framebuffer %u (%.4s)\n", out, w, h,
+ 	       fb.fb_id, (const char *)&fb.pixel_format);
+ 	return 0;
+ }
+--- a/tools/px2-snap.sh
++++ b/tools/px2-snap.sh
+@@ -53,7 +53,7 @@
+ ELF=${PX2_SNAP_ELF:-$CARD/ZyperOS/zyperos.elf}
+ NOW=${PX2_SNAP_NOW:-/tmp/diatom-now}
+ CFG=$CARD/ZyperOS/systems.cfg
+-SNAPS=$CARD/.userdata/px2-snap
++SNAPS=/mnt/rotate-snapshots
+ STATES=.userdata/shared/.zyperos
+ NL='
+ '
+@@ -134,6 +134,19 @@
+ }
+ 
+ # Whether the game is open, said on stderr
++safe_candidates() {
++	while IFS= read -r candidate; do
++		case "/$candidate/" in */../*|*/./*|*//*) return 1 ;; esac
++		leaf=$CARD/$candidate
++		[ ! -e "$leaf" ] || [ -f "$leaf" ] || return 1
++		[ ! -e "$leaf.px2-snap" ] && [ ! -L "$leaf.px2-snap" ] || return 1
++		while [ "$leaf" != "$CARD" ]; do
++			[ ! -L "$leaf" ] || return 1
++			leaf=${leaf%/*}
++		done
++	done < "$1"
++}
++
+ game_open() {
+ 	if [ -f "$NOW" ]; then
+ 		pid=$(sed -n 's/^pid=//p' "$NOW")
+@@ -203,7 +216,8 @@
+ 	tmp=$SNAPS/.$name.new
+ 	rm -rf "$tmp"
+ 	mkdir -p "$tmp/files" || die "cannot make $tmp"
+-	candidates > "$tmp/list"
++	candidates > "$tmp/list" || die "cannot write candidate list"
++	safe_candidates "$tmp/list" || die "unsafe save path"
+ 	n=0
+ 	while IFS= read -r rel; do
+ 		[ -f "$CARD/$rel" ] || continue
+@@ -224,7 +238,7 @@
+ 		echo "file=$FILE"
+ 		echo "tag=$TAG"
+ 		echo "saved=$(date '+%Y-%m-%d %H:%M:%S')"
+-	} > "$tmp/meta"
++	} > "$tmp/meta" || die "cannot write snapshot metadata"
+ 	rm -rf "$dir"
+ 	mv "$tmp" "$dir" || die "cannot move the snapshot into $dir"
+ 	sync
+@@ -249,6 +263,10 @@
+ 	FILE=$(sed -n 's/^file=//p' "$dir/meta")
+ 	TAG=$(sed -n 's/^tag=//p' "$dir/meta")
+ 	ROM=$CARD/Roms/$FOLDER/$FILE
++	[ "$ROM" = "$ROTATE_EXPECT_ROM" ] || die "wrong snapshot"
++	system_of
++	candidates | cmp -s - "$dir/list" || die "changed save paths"
++	safe_candidates "$dir/list" || die "unsafe save path"
+ 	game_open && exit 1
+ 
+ 	back=0 gone=0

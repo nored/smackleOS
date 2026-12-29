@@ -1,0 +1,71 @@
+Keep default playback open for native PICO-8 and Ports.
+Upstream-Status: Inappropriate [Rotate ALSA module]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -778,7 +778,7 @@
+ 	# nowhere in its chain. Two files:
+ 	# its PCMs, and the one in its ALSA_CONFIG_PATH that loads them after
+ 	# /etc/asound.conf, whose default would replace them (eq-port.sh)
+-	# Select the playback PCM once per standalone launch. PICO-8 uses
++	# Keep a launch-time fallback for standalone games. PICO-8 uses
+ 	# the same probes as upstream, including its 22.05 kHz mono format.
+ 	local into=${EQ_SLAVE:-} dac= use_eq= audio_dir=
+ 	if [ -z "$headset" ] && [ -n "$into" ]; then
+@@ -809,6 +809,33 @@
+ 			port_chain "$into" "$eqcfg" || eqcfg=
+ 		fi
+ 	fi
++	# The PRT and native PICO-8 clients may never reopen a disconnected
++	# ALSA default. Keep the existing hook intact until this one passes.
++	local follow_dir= follow_pcm= follow_eq= follow_hook=
++	case "${3:-}:${5:-}" in
++		PRT:*|PICO8:mp4)
++			follow_dir=$(mktemp -d /run/rotate-port-audio.XXXXXXXX) || follow_dir=
++			if [ -n "$follow_dir" ]; then
++				follow_pcm="$follow_dir/port.conf"
++				follow_hook="$follow_dir/after.conf"
++				if [ -n "$use_eq" ]; then
++					sh "$ZYPEROS_DIR/eq-port.sh" rotateport > "$follow_pcm" && follow_eq=1
++				else
++					printf '%s\n' 'pcm.!default { type plug slave.pcm "rotateport" }' > "$follow_pcm" && follow_eq=1
++				fi
++				if [ -n "$follow_eq" ] &&
++				   printf '%s\n' 'pcm.rotateport { type rotateport }' >> "$follow_pcm" &&
++				   sh "$ZYPEROS_DIR/eq-port.sh" --after "$follow_pcm" > "$follow_hook" &&
++				   ALSA_CONFIG_PATH=${ALSA_CONFIG_PATH:-/usr/share/alsa/alsa.conf}:$follow_hook \
++				     ROTATE_PORT_HEADSET=$headset ROTATE_OPENBOR_PCM=plug:rotateport \
++				     "$ZYPEROS_DIR/zyperos.elf" --alsa-try >> "$LOG" 2>&1; then
++					eqcfg=$follow_hook
++				else
++					echo "port: continuous playback unavailable, keeping launch output" >> "$LOG"
++				fi
++			fi
++			;;
++	esac
+ 	# And the system's Display row ("integer" for Sharp Pixels, its
+ 	# display.<TAG> name), fourth: a "run:" script that draws to it reads
+ 	# ZYPEROS_DISPLAY (your PICO-8's, sd/zyperos/PICO-8.sh). Started again
+@@ -824,7 +851,10 @@
+ 		  if [ -n "$eqcfg" ]; then
+ 			export ALSA_CONFIG_PATH=${ALSA_CONFIG_PATH:-/usr/share/alsa/alsa.conf}:$eqcfg
+ 		  fi &&
+-		  unset ROTATE_OPENBOR_PCM &&
++		  unset ROTATE_OPENBOR_PCM ROTATE_PORT_HEADSET &&
++		  if [ -n "$follow_dir" ] && [ "$eqcfg" = "$follow_hook" ]; then
++			export ROTATE_PORT_HEADSET=$headset
++		  fi &&
+ 		  if [ -n "$headset" ]; then
+ 			export ROTATE_PORT_AUDIO=bt
+ 		  elif [ -n "$use_eq" ] && [ -n "$eqcfg" ]; then
+@@ -907,6 +937,10 @@
+ 	# menu ended the follower, so the log had no kernel lines from the
+ 	# session's first such port on.
+ 	trap - USR1 USR2
++	if [ -n "$follow_dir" ]; then
++		rm -f "$follow_dir/port.conf" "$follow_dir/after.conf"
++		rmdir "$follow_dir" 2>/dev/null || :
++	fi
+ 	if [ -n "$audio_dir" ]; then
+ 		rm -f "$audio_dir/port.conf" "$audio_dir/after.conf"
+ 		rmdir "$audio_dir" 2>/dev/null || :

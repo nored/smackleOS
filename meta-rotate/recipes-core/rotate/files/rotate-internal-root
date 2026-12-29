@@ -1,0 +1,36 @@
+# The board DT reserves mmc3 for non-removable eMMC. Check the actual
+# medium and the GPT name, independent of Android's device numbers.
+disk=/sys/class/block/mmcblk3
+find_internal() {
+    [ -d /sys/class/block/mmcblk3boot0 ] && [ -d /sys/class/block/mmcblk3boot1 ] || return 1
+    read -r kind < "$disk/device/type" && [ "$kind" = MMC ] || return 1
+    read -r fixed < "$disk/removable" && [ "$fixed" = 0 ] || return 1
+    root=
+    for part in /sys/class/block/mmcblk3p[0-9]*; do
+        [ -r "$part/partition" ] || continue
+        read -r number < "$part/partition" || return 1
+        case "$number" in ''|*[!0-9]*|0*) return 1 ;; esac
+        [ "$part" = "$disk"p"$number" ] || return 1
+        while IFS= read -r field; do
+            [ "$field" = PARTNAME=userdata ] || continue
+            [ -z "$root" ] || fail "Ambiguous eMMC userdata"
+            root=/dev/mmcblk3p$number
+        done < "$part/uevent" || return 1
+    done
+    [ -n "$root" ] && [ -b "$root" ]
+}
+n=0
+until find_internal; do
+    n=$((n + 1))
+    [ "$n" -lt 200 ] || fail "No verified eMMC userdata partition"
+    usleep 100000
+done
+kind=$(blkid -p -s TYPE -o value "$root") && [ "$kind" = ext4 ] || fail "Wrong eMMC filesystem"
+uuid=$(blkid -p -s UUID -o value "$root") && [ "$uuid" = "@ROOT_UUID@" ] || fail "Wrong eMMC UUID"
+mount -t ext4 -o ro,noload,noatime "$root" /newroot || fail "Cannot inspect eMMC root"
+[ ! -L /newroot/etc ] && [ ! -L /newroot/etc/rotate-internal ] &&
+    [ -f /newroot/etc/rotate-internal ] && read -r marker < /newroot/etc/rotate-internal &&
+    [ "$marker" = "$uuid" ] || fail "Missing internal installation marker"
+umount /newroot || fail "Cannot release inspection mount"
+selected_uuid=$uuid
+mount -t ext4 -o rw,noatime,errors=remount-ro "$root" /newroot || fail "Cannot mount internal Linux"

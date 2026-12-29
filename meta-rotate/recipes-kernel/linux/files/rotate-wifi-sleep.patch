@@ -1,0 +1,341 @@
+Subject: [PATCH] wifi: unisoc: complete the suspend handshake and power down when idle
+
+The SDIO transmit thread is frozen before the devices suspend, so the
+suspend command stayed queued and every system suspend ended with -110.
+Send commands directly inside the suspend window and refuse them while the
+bus is down. Release the chip when the last interface closes and repeat the
+firmware handshake on the next open. Reopen the interface after a rejected
+connect. Find the PMIC registers through the SC2730 efuse cell.
+Adapted from thwonp/linux-mainline-sprd 8dd3fac9562f89065b6022a6dcfd32f13e8645d4.
+Upstream-Status: Inappropriate [RG Rotate vendor kernel sleep support]
+
+--- a/drivers/net/wireless/unisoc/sdio.c
++++ b/drivers/net/wireless/unisoc/sdio.c
+@@ -12,6 +12,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/suspend.h>
+ #include <linux/skbuff.h>
+ #include <linux/slab.h>
+ 
+@@ -82,6 +83,46 @@
+  */
+ static struct sc23xx_sdio *sc23xx_sdio_priv;
+ 
++/*
++ * System suspend freezes tasks before devices suspend and thaws them after
++ * devices resume, and sdiohal's TX thread is freezable: a command queued on
++ * the buffered path in that window is not written until the thaw. The
++ * power_notify suspend handshake timed out (-110), so every suspend was
++ * refused, and cfg80211's disconnect on wiphy suspend went out stale after
++ * resume and upset the firmware.
++ *
++ * pm_window (PM_SUSPEND_PREPARE .. PM_POST_SUSPEND): send commands on the
++ * direct path, which writes synchronously from the caller.
++ * bus_down (from a successful suspend handshake to the resume one): the bus
++ * is or is about to be suspended - a direct write would block in
++ * sdiohal_resume_check() until resume - so fail commands at once. It is set
++ * while sdiohal_suspend() still waits on power_notify, and commands hold
++ * cmd_lock as the handshake does, so none is in flight past that point.
++ */
++static bool sc23xx_sdio_pm_window;
++static bool sc23xx_sdio_bus_down;
++
++static int sc23xx_sdio_pm_notify(struct notifier_block *nb,
++				 unsigned long action, void *data)
++{
++	switch (action) {
++	case PM_SUSPEND_PREPARE:
++	case PM_HIBERNATION_PREPARE:
++		WRITE_ONCE(sc23xx_sdio_pm_window, true);
++		break;
++	case PM_POST_SUSPEND:
++	case PM_POST_HIBERNATION:
++		WRITE_ONCE(sc23xx_sdio_pm_window, false);
++		break;
++	}
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block sc23xx_sdio_pm_nb = {
++	.notifier_call = sc23xx_sdio_pm_notify,
++};
++
+ static int sc23xx_sdio_tx(int chn, const void *data, u16 len, bool direct)
+ {
+ 	struct mbuf_t *head = NULL, *tail = NULL;
+@@ -135,8 +176,11 @@
+ 
+ static int sc23xx_sdio_tx_cmd(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ {
++	if (READ_ONCE(sc23xx_sdio_bus_down))
++		return -EBUSY;
++
+ 	return sc23xx_sdio_tx(SC23XX_SDIO_TX_CMD_PORT, skb->data, skb->len,
+-			      false);
++			      READ_ONCE(sc23xx_sdio_pm_window));
+ }
+ 
+ /*
+@@ -323,12 +367,45 @@
+ 	struct sc23xx_sdio *priv = container_of(sdev, struct sc23xx_sdio, sdev);
+ 
+ 	wake_up(&priv->data_tx_wait);
++}
++
++/*
++ * With every interface down the chip's Wi-Fi side has nothing to do, yet
++ * MARLIN_WIFI held it powered from probe to remove: ~0.8 mA of the RG
++ * Rotate's sleep current with Bluetooth off (plorpos-3yv.74.20). Release it
++ * on the last close and redo probe's power-up on the next open: the
++ * firmware is downloaded again (~1.2 s) and has forgotten the handshake.
++ * What the firmware reported at probe (sc23xx_get_fw_info) does not change
++ * and is already in the registered wiphy, so it is not asked again.
++ */
++static int sc23xx_sdio_power_on(struct sc23xx_dev *sdev)
++{
++	int ret;
++
++	ret = start_marlin(MARLIN_WIFI);
++	if (ret)
++		return ret;
++
++	ret = sc23xx_sync_version(sdev);
++	if (!ret)
++		ret = sc23xx_load_hw_param(sdev, "sprd/wifi_board_config.ini");
++	if (ret)
++		stop_marlin(MARLIN_WIFI);
++
++	return ret;
++}
++
++static void sc23xx_sdio_power_off(struct sc23xx_dev *sdev)
++{
++	stop_marlin(MARLIN_WIFI);
+ }
+ 
+ static const struct sc23xx_bus_ops sc23xx_sdio_bus_ops = {
+ 	.tx_cmd = sc23xx_sdio_tx_cmd,
+ 	.tx_data = sc23xx_sdio_tx_data,
+ 	.tx_kick = sc23xx_sdio_tx_kick,
++	.power_on = sc23xx_sdio_power_on,
++	.power_off = sc23xx_sdio_power_off,
+ };
+ 
+ /* TX completion: sdiohal is done with the buffers, free them. */
+@@ -415,7 +492,11 @@
+ 	if (!priv)
+ 		return 0;
+ 
++	if (!suspend)
++		WRITE_ONCE(sc23xx_sdio_bus_down, false);
+ 	ret = sc23xx_set_suspend(&priv->sdev, suspend);
++	if (suspend && !ret)
++		WRITE_ONCE(sc23xx_sdio_bus_down, true);
+ 	if (ret)
+ 		dev_warn(&priv->pdev->dev,
+ 			 "chn %d %s handshake failed: %d\n", chn,
+@@ -512,6 +593,7 @@
+ 	priv->sdev.use_dma = false;
+ 	platform_set_drvdata(pdev, priv);
+ 	sc23xx_sdio_priv = priv;
++	register_pm_notifier(&sc23xx_sdio_pm_nb);
+ 
+ 	skb_queue_head_init(&priv->data_txq);
+ 	init_waitqueue_head(&priv->data_tx_wait);
+@@ -573,6 +655,7 @@
+ err_free:
+ 	if (priv->data_tx_thread)
+ 		kthread_stop(priv->data_tx_thread);
++	unregister_pm_notifier(&sc23xx_sdio_pm_nb);
+ 	sc23xx_sdio_priv = NULL;
+ 	sc23xx_free_device(&priv->sdev);
+ 	return ret;
+@@ -586,6 +669,7 @@
+ 	stop_marlin(MARLIN_WIFI);
+ 	sc23xx_sdio_chn_deinit();
+ 	kthread_stop(priv->data_tx_thread);
++	unregister_pm_notifier(&sc23xx_sdio_pm_nb);
+ 	sc23xx_sdio_priv = NULL;
+ 	sc23xx_free_device(&priv->sdev);
+ }
+--- a/drivers/net/wireless/unisoc/vif.c
++++ b/drivers/net/wireless/unisoc/vif.c
+@@ -93,11 +93,38 @@
+ 	}
+ }
+ 
++/* The first open after sc23xx_close() powered the chip off. */
++static int sc23xx_power_on(struct sc23xx_dev *sdev)
++{
++	int i, ret;
++
++	if (!sdev->powered_off)
++		return 0;
++
++	ret = sdev->bus_ops->power_on(sdev);
++	if (ret) {
++		wiphy_err(sdev->wiphy, "failed to power the chip on: %d\n", ret);
++		return ret;
++	}
++
++	/* A fresh firmware: no credit granted yet, sequence from zero. */
++	atomic_set(&sdev->tx_seq, 0);
++	for (i = 0; i < SC23XX_TX_COLORS; i++)
++		atomic_set(&sdev->tx_credit[i], 0);
++	sdev->powered_off = false;
++
++	return 0;
++}
++
+ static int sc23xx_open(struct net_device *ndev)
+ {
+ 	struct sc23xx_vif *vif = netdev_priv(ndev);
+ 	int ret;
+ 
++	ret = sc23xx_power_on(vif->sdev);
++	if (ret)
++		return ret;
++
+ 	ret = sc23xx_cmd_open(vif, ndev->dev_addr);
+ 	if (ret)
+ 		return ret;
+@@ -143,10 +170,42 @@
+ 		return ret;
+ 
+ 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
+-	if (atomic_dec_return(&vif->sdev->open_count) == 0)
++	if (atomic_dec_return(&vif->sdev->open_count) == 0) {
+ 		sc23xx_free_txrx_buffers(vif->sdev);
++		if (vif->sdev->bus_ops->power_off) {
++			vif->sdev->bus_ops->power_off(vif->sdev);
++			vif->sdev->powered_off = true;
++		}
++	}
+ 
+ 	return 0;
++}
++
++/*
++ * After some failed connects the firmware keeps rejecting every new one
++ * (status 16, auth timeout) until the interface is closed and opened again,
++ * e.g. when it missed a close. Do what "ip link set wlan0 down; up" does, so
++ * the supplicant's next attempt starts from a clean firmware state.
++ * trylock: del_virtual_intf cancels this work with RTNL held.
++ */
++static void sc23xx_reset_work(struct work_struct *work)
++{
++	struct sc23xx_vif *vif = container_of(to_delayed_work(work),
++					      struct sc23xx_vif, reset_work);
++	struct net_device *ndev = vif->wdev.netdev;
++
++	if (!rtnl_trylock()) {
++		schedule_delayed_work(&vif->reset_work, msecs_to_jiffies(10));
++		return;
++	}
++
++	if (netif_running(ndev)) {
++		netdev_info(ndev, "connect rejected by firmware, reopening\n");
++		dev_close(ndev);
++		dev_open(ndev, NULL);
++	}
++
++	rtnl_unlock();
+ }
+ 
+ static void sc23xx_multicast_work(struct work_struct *work)
+@@ -249,6 +308,7 @@
+ 	vif->sdev = sdev;
+ 
+ 	INIT_WORK(&vif->mc_work, sc23xx_multicast_work);
++	INIT_DELAYED_WORK(&vif->reset_work, sc23xx_reset_work);
+ 
+ 	ret = sc23xx_iftype_to_mode(iftype, &vif->mode, &vif->idx);
+ 	if (ret)
+@@ -354,7 +414,9 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags)) {
++	/* Not when the chip is off: that firmware has no interface to close. */
++	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags) &&
++	    !vif->sdev->powered_off) {
+ 		ret = sc23xx_cmd_close(vif);
+ 		if (ret) {
+ 			mutex_unlock(&vif->sdev->vif_lock);
+--- a/drivers/net/wireless/unisoc/vif.h
++++ b/drivers/net/wireless/unisoc/vif.h
+@@ -46,6 +46,7 @@
+ 	struct mutex scan_lock;
+ 
+ 	struct work_struct mc_work;
++	struct delayed_work reset_work;
+ 
+ 	enum sc23xx_connect_state state;
+ 	u8 bssid[ETH_ALEN];
+--- a/drivers/net/wireless/unisoc/sc23xx.h
++++ b/drivers/net/wireless/unisoc/sc23xx.h
+@@ -69,6 +69,13 @@
+ 	 * resume. NULL for transports without credit-based flow control.
+ 	 */
+ 	void (*tx_kick)(struct sc23xx_dev *dev);
++	/*
++	 * Optional: power the chip's Wi-Fi side off while no interface is up,
++	 * and back on - with the firmware handshake probe did - before the
++	 * first one opens again. NULL keeps it powered for the device's life.
++	 */
++	int (*power_on)(struct sc23xx_dev *dev);
++	void (*power_off)(struct sc23xx_dev *dev);
+ };
+ 
+ struct sc23xx_reorder_data {
+@@ -143,6 +150,7 @@
+ 	struct srcu_struct vif_srcu;
+ 	struct sc23xx_vif __rcu *vif[SC23XX_VIF_NUM];
+ 	atomic_t open_count;
++	bool powered_off;	/* bus_ops->power_off ran, power_on not yet */
+ 
+ 	spinlock_t sta_lock;
+ 	struct sc23xx_sta sta[SC23XX_STA_IDX_NUM];
+--- a/drivers/net/wireless/unisoc/cmd.c
++++ b/drivers/net/wireless/unisoc/cmd.c
+@@ -1215,6 +1215,7 @@
+ 			cfg80211_connect_result(vif->wdev.netdev, vif->bssid,
+ 						NULL, 0, NULL, 0, status_code,
+ 						GFP_KERNEL);
++			schedule_delayed_work(&vif->reset_work, 0);
+ 		} else if (vif->state == SC23XX_STATE_CONNECTED) {
+ 			cfg80211_disconnected(vif->wdev.netdev, status_code,
+ 					      NULL, 0, false, GFP_KERNEL);
+--- a/drivers/net/wireless/unisoc/main.c
++++ b/drivers/net/wireless/unisoc/main.c
+@@ -252,6 +252,7 @@
+ 	synchronize_srcu(&sdev->vif_srcu);
+ 
+ 	cancel_work_sync(&vif->mc_work);
++	cancel_delayed_work_sync(&vif->reset_work);
+ 
+ 	cfg80211_unregister_wdev(wdev);
+ 
+@@ -700,6 +701,7 @@
+ 		mutex_unlock(&sdev->vif_lock);
+ 		if (vif) {
+ 			synchronize_srcu(&sdev->vif_srcu);
++			cancel_delayed_work_sync(&vif->reset_work);
+ 			cfg80211_unregister_wdev(&vif->wdev);
+ 		}
+ 	}
+--- a/drivers/net/wireless/sprdwcn/platform/wcn_boot.c
++++ b/drivers/net/wireless/sprdwcn/platform/wcn_boot.c
+@@ -1056,6 +1056,9 @@
+ 	regmap_np = of_find_compatible_node(NULL, NULL, "sprd,sc27xx-syscon");
+ 	if (!regmap_np) {
+ 		regmap_np = of_find_compatible_node(NULL, NULL, "sprd,ump962x-syscon");
++		/* The SC2730 has no syscon child. Any PMIC cell gives the regmap. */
++		if (!regmap_np)
++			regmap_np = of_find_compatible_node(NULL, NULL, "sprd,sc2730-efuse");
+ 		if (!regmap_np) {
+ 			pr_err("unable to get syscon node\n");
+ 			return -ENODEV;

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Bench access only. Sleep current without the cable, two radio states, one
+# line each in /root/bench/draw.txt. Waits for the cable to be pulled.
+# The charge counter has steps of a few uAh, so each sleep lasts 150 s.
+o=/root/bench/draw.txt; b=/sys/class/power_supply/sc27xx-fgu; r=/sys/class/rtc/rtc0
+p="/sys/kernel/debug/regmap/dummy-syscon@0x00000000327e0000/registers"
+k=/root/bench/draw.radios
+deep() { for a in 0770 0784; do sed -n "s/^$a: 0*//p" "$p"; done | tr '\n' ' '; }
+one() {
+    sync; sleep 5; n=$(deep); q=$(cat $b/charge_now); a=$(cat $r/since_epoch)
+    echo 0 > $r/wakealarm; echo +150 > $r/wakealarm; echo mem > /sys/power/state; rc=$?
+    d=$(( $(cat $r/since_epoch) - a )); c=$(cat $b/charge_now)
+    echo "$1 rc=$rc s=$d charge=$q->$c uA=$(( (q - c) * 3600 / (d > 0 ? d : 1) )) deep=$n->$(deep) mV=$(($(cat $b/voltage_now)/1000)) wcn=$(dmesg | grep -oE 'marlin power state:[0-9]+, subsys: .*' | tail -1)" >> $o; sync
+}
+echo "## $(date) waiting" >> $o
+n=0; while [ $n -lt 4 ]; do case "$(cat /sys/class/udc/*/state)" in configured|default|addressed) n=0;; *) n=$((n+1));; esac; sleep 1; done
+echo "cable out" >> $o
+for f in /sys/class/rfkill/*; do echo "$f $(cat $f/soft)"; done > $k
+for f in /sys/class/rfkill/*; do echo 1 > $f/soft; done; sleep 3
+one radios-off
+while read -r f s; do echo "$s" > "$f/soft"; done < $k; sleep 8
+one radios-as-set
+echo DONE >> $o; sync

@@ -1,0 +1,425 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Install a signed Rotate Linux update from the games partition.
+
+rotate-update start            newest update in the Update folder, at startup
+rotate-update install FILE     the same for one file
+rotate-update confirm          wait for the launcher, then keep the new system
+rotate-update back             previous system at the next start
+rotate-update status
+
+An update is a plain tar: manifest, manifest.sig, Image.gz, board.dtb,
+initramfs.cpio.gz and root.tar.zst. The initramfs exchanges the systems.
+"""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+FILES = ('Image.gz', 'board.dtb', 'initramfs.cpio.gz', 'root.tar.zst')
+BOOT = FILES[:3]
+NAME = re.compile(r'[0-9]+(\.[0-9]+){1,3}(-[a-z0-9]+(\.[0-9]+)?)?')
+TOPS = ('bin', 'boot', 'etc', 'lib', 'sbin', 'usr', 'var')
+MIB = 1 << 20
+
+
+class Refused(Exception):
+    """An update that must not be installed. The text is shown to the user."""
+
+
+def version_key(name):
+    """1.2-rc.1 is before 1.2 and after 1.1."""
+    base, _, suffix = name.partition('-')
+    numbers = [int(x) for x in base.split('.')]
+    numbers += [0] * (4 - len(numbers))
+    tail = [(0, int(x), '') if x.isdigit() else (1, 0, x) for x in suffix.split('.')] if suffix else []
+    return numbers, not suffix, tail
+
+
+class Update:
+    def __init__(self, root='/', boot_device='/dev/mmcblk0p2', say=None):
+        self.root = Path(root)
+        self.work = self.root/'.rotate-update'
+        self.keys = self.root/'usr/share/rotate/update-keys'
+        self.name = self.root/'usr/lib/rotate/release'
+        self.folder = self.root/'mnt/SDCARD/Update'
+        self.boot_device = boot_device
+        self.say = say or (lambda text: print('rotate-update: ' + text, flush=True))
+
+    def release(self, base=None):
+        try:
+            text = ((base or self.root)/'usr/lib/rotate/release').read_text().strip()
+        except OSError:
+            return None
+        return text if NAME.fullmatch(text) else None
+
+    # The signed list
+    def manifest(self, tar):
+        members = {}
+        for item in tar:
+            if not item.isreg() or item.name in members or item.name not in FILES + ('manifest', 'manifest.sig'):
+                raise Refused('This is not a Rotate Linux update')
+            members[item.name] = item
+        if len(members) != len(FILES) + 2 or members['manifest'].size > 4096 or members['manifest.sig'].size != 64:
+            raise Refused('This is not a Rotate Linux update')
+        text = tar.extractfile(members['manifest']).read()
+        self.signed(text, tar.extractfile(members['manifest.sig']).read())
+        lines = text.decode('ascii').splitlines()
+        facts, files = {}, {}
+        for line in lines[1:]:
+            word, _, rest = line.partition(' ')
+            if word == 'file':
+                name, size, digest = rest.split(' ')
+                files[name] = (int(size), digest)
+            else:
+                facts[word] = rest
+        if lines[0] != 'rotate-update 1' or facts.get('device') != 'rg-rotate':
+            raise Refused('This update is for another device')
+        if set(files) != set(FILES) or any(members[n].size != files[n][0] for n in FILES):
+            raise Refused('The update is incomplete')
+        if not NAME.fullmatch(facts.get('release', '')) or not facts.get('unpacked', '').isdigit():
+            raise Refused('The update has no valid version')
+        return facts, files, members
+
+    def signed(self, text, signature):
+        keys = sorted(self.keys.glob('*.pem')) if self.keys.is_dir() else []
+        if not keys:
+            raise Refused('This system has no key to check updates with')
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (('text', text), ('sig', signature)):
+                (Path(tmp)/name).write_bytes(data)
+            for key in keys:
+                if subprocess.run(['openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', key, '-rawin',
+                                   '-in', tmp + '/text', '-sigfile', tmp + '/sig'],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                    return
+        raise Refused('The signature is not valid')
+
+    def copy(self, tar, member, target, wanted):
+        digest = hashlib.sha256()
+        with tar.extractfile(member) as src, open(target, 'xb') as dst:
+            for block in iter(lambda: src.read(4 * MIB), b''):
+                digest.update(block)
+                dst.write(block)
+            dst.flush()
+            os.fsync(dst.fileno())
+        if digest.hexdigest() != wanted:
+            raise Refused('The update is damaged. Copy it again')
+
+    def install(self, path):
+        if self.busy():
+            raise Refused('The last update has not finished')
+        with tarfile.open(path, 'r:') as tar:
+            facts, files, members = self.manifest(tar)
+            new, here = facts['release'], self.release()
+            if not here:
+                raise Refused('This system has no version')
+            if version_key(new) <= version_key(here):
+                raise Refused('Version %s is installed already' % here)
+            free = shutil.disk_usage(self.root).free
+            need = int(facts['unpacked']) + files['root.tar.zst'][0] + 256 * MIB
+            other = self.work/'other'
+            if other.exists():
+                need -= int(facts['unpacked']) // 2
+            if free < need:
+                raise Refused('%d MB more space is needed on the system partition' % ((need - free) // MIB + 1))
+            self.power()
+            self.say('Checking version ' + new)
+            self.work.mkdir(mode=0o700, exist_ok=True)
+            self.clear('other', 'new', 'packed', 'failed')
+            packed = self.work/'packed'
+            packed.mkdir()
+            for name in FILES:
+                self.copy(tar, members[name], packed/name, files[name][1])
+        self.say('Unpacking version ' + new)
+        self.unpack(packed/'root.tar.zst', self.work/'new')
+        if self.release(self.work/'new') != new:
+            raise Refused('The update contains another version')
+        os.sync()
+        os.rename(self.work/'new', other)
+        (self.work/'trial').write_text('0 %s\n' % new)
+        os.sync()
+        try:
+            self.publish(packed, new, here)
+        except BaseException:
+            if not self.pending():
+                self.clear('trial', 'other')
+            raise
+        self.clear('packed')
+        os.sync()
+        self.say('Version %s starts next' % new)
+
+    def power(self, least=30):
+        base = self.root/'sys/class/power_supply'
+        try:
+            level = int((base/'sc27xx-fgu/capacity').read_text())
+            online = int((base/'aw32257-0/online').read_text())
+        except (OSError, ValueError):
+            return
+        if level < least and not online:
+            raise Refused('The battery is at %d%%. Connect the charger' % level)
+
+    def unpack(self, archive, target):
+        target.mkdir(mode=0o755)
+        subprocess.run(['tar', '-x', '-p', '--xattrs', '--xattrs-include=*', '--numeric-owner', '--zstd', '-f', archive, '-C', target], check=True)
+        found = {p.name for p in target.iterdir()}
+        if not set(TOPS) <= found:
+            raise Refused('The update is incomplete')
+        # Everything else belongs to the user or is a mount point.
+        for extra in found - set(TOPS):
+            path = target/extra
+            shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+
+    def clear(self, *names):
+        for name in names:
+            path = self.work/name
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+
+    def busy(self):
+        if any((self.work/x).exists() for x in ('out', 'exchanged')):
+            return True
+        trial = self.work/'trial'
+        if not trial.exists():
+            return False
+        # Left by an installation that ended before the boot entry changed.
+        if trial.read_text().split()[1:] != [self.release()] and not self.pending():
+            self.clear('trial')
+            return False
+        return True
+
+    # The boot partition
+    def mounted(self):
+        return Mount(self.boot_device)
+
+    def publish(self, packed, new, here):
+        with self.mounted() as boot:
+            now, before = boot/'extlinux/extlinux.conf', boot/'boot/extlinux/extlinux.conf'
+            present = now.read_text()
+            self.prune(boot, present)
+            folder = boot/new
+            room = shutil.disk_usage(boot).free
+            if room < sum((packed/n).stat().st_size for n in BOOT) + 4 * MIB:
+                raise Refused('Not enough space on the boot partition')
+            folder.mkdir()
+            for name in BOOT:
+                shutil.copyfile(packed/name, folder/name)
+                write_through(folder/name)
+                if sha(folder/name) != sha(packed/name):
+                    raise Refused('The boot partition did not keep the update')
+            before.parent.mkdir(parents=True, exist_ok=True)
+            replace(before, present)
+            replace(now, entry(present, new))
+
+    @staticmethod
+    def prune(boot, present):
+        """Remove kernels that the present entry does not start."""
+        for path in boot.iterdir():
+            if path.is_dir() and NAME.fullmatch(path.name) and '/%s/' % path.name not in present:
+                shutil.rmtree(path)
+        # The first release lies at the top of the boot partition.
+        if not re.search(r'(?m)^\s*KERNEL /Image\.gz$', present):
+            for name in ('Image.gz', 'ums512-rg-rotate.dtb', 'initramfs.cpio.gz'):
+                (boot/name).unlink(missing_ok=True)
+
+    def back(self):
+        other = self.release(self.work/'other') if (self.work/'other').is_dir() else None
+        if not other or self.busy():
+            raise Refused('There is no previous system')
+        with self.mounted() as boot:
+            now, before = boot/'extlinux/extlinux.conf', boot/'boot/extlinux/extlinux.conf'
+            present, previous = now.read_text(), before.read_text()
+            if present == previous:
+                raise Refused('There is no previous system')
+            # The Update folder must not bring the left version again.
+            (self.work/'failed').write_text(self.release() + '\n')
+            replace(now, previous)
+            replace(before, present)
+        self.say('Version %s starts next' % other)
+
+    # Startup
+    def start(self):
+        if (self.work/'app-changed').exists():
+            try:
+                self.application()
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                self.note('The launcher files were not renewed (%s), trying again at the next start' % error)
+                return False
+        if self.busy() or not self.folder.is_dir():
+            return False
+        failed = self.work/'failed'
+        gone = failed.read_text().split() if failed.exists() else [None]
+        if gone[0] and gone[1:] != ['told'] and gone[0] != self.release():
+            self.note('Back on version %s, %s is not used' % (self.release(), gone[0]))
+            failed.write_text(gone[0] + ' told\n')
+        gone = gone[0]
+        found = []
+        for path in self.folder.iterdir():
+            hit = re.fullmatch(r'rotate-linux-(.+)\.update', path.name)
+            if hit and NAME.fullmatch(hit[1]) and path.is_file():
+                found.append((version_key(hit[1]), hit[1], path))
+        for _, name, path in sorted(found, reverse=True):
+            if name == gone or version_key(name) <= version_key(self.release() or '9999.0'):
+                continue
+            try:
+                self.install(path)
+                self.note('Version %s was unpacked and starts next' % name)
+                return True
+            except (Refused, tarfile.TarError, ValueError, OSError, subprocess.CalledProcessError) as error:
+                self.clear('new', 'packed')
+                self.note('%s was not installed. %s' % (path.name, error))
+        return False
+
+    def pending(self):
+        with self.mounted() as boot:
+            return '/%s/' % (self.release(self.work/'other') or '-') in (boot/'extlinux/extlinux.conf').read_text()
+
+    def note(self, text):
+        self.say(text)
+        try:
+            with open(self.folder/'result.txt', 'a') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M ') + text + '\n')
+        except OSError:
+            pass
+
+    def repair(self):
+        subprocess.run(['/usr/bin/python3', '-IB', self.root/'usr/lib/zyperos/rotate-recover.py', '--repair'], check=True)
+
+    def application(self):
+        """The launcher folder follows the system's own copy of it."""
+        index = 'usr/share/zyperos/card/rotate-files.json'
+        if not (self.root/index).exists():
+            # A bench image has no such copy.
+            (self.work/'app-changed').unlink()
+            return
+        card = self.root/'var/lib/rotate-card/ZyperOS'
+        if not os.path.ismount(self.root/'var/lib/rotate-card'):
+            card = self.root/'mnt/SDCARD/ZyperOS'
+        old = self.work/'other'/index
+        if old.exists():
+            for name in set(json.loads(old.read_text())) - set(json.loads((self.root/index).read_text())):
+                if '..' not in Path(name).parts and not Path(name).is_absolute():
+                    (card/name).unlink(missing_ok=True)
+        self.repair()
+        (self.work/'app-changed').unlink()
+        os.sync()
+
+    def confirm(self, run='/run/rotate-session.ui', seconds=20, limit=300):
+        trial = self.work/'trial'
+        if not trial.exists() or trial.read_text().split()[1:] != [self.release()]:
+            return False
+        good = last = 0
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            try:
+                pid = int(Path(run).read_text())
+                os.kill(pid, 0)
+            except (OSError, ValueError):
+                pid = 0
+            good = good + 1 if pid and pid == last else 0
+            last = pid
+            if good >= seconds:
+                trial.unlink()
+                os.sync()
+                self.note('Version %s works and stays' % self.release())
+                return True
+            time.sleep(1)
+        return False
+
+
+class Mount:
+    def __init__(self, device):
+        self.device, self.path = device, None
+
+    def __enter__(self):
+        if Path(self.device).is_dir():
+            return Path(self.device)
+        if not stat.S_ISBLK(os.stat(self.device).st_mode):
+            raise Refused('The boot partition is missing')
+        self.path = tempfile.mkdtemp(prefix='rotate-boot.', dir='/run')
+        subprocess.run(['mount', '-t', 'vfat', '-o', 'rw,nosuid,nodev,noexec,umask=077', self.device, self.path], check=True)
+        return Path(self.path)
+
+    def __exit__(self, *unused):
+        if self.path:
+            os.sync()
+            subprocess.run(['umount', self.path], check=True)
+            os.rmdir(self.path)
+
+
+def write_through(path):
+    with open(path, 'rb') as f:
+        os.fsync(f.fileno())
+        if hasattr(os, 'posix_fadvise'):
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+def sha(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(MIB), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def replace(path, text):
+    """U-Boot falls back to the other entry while this one is absent."""
+    new = path.with_name('next.txt')
+    new.write_text(text)
+    write_through(new)
+    os.sync()
+    os.replace(new, path)
+    os.sync()
+
+
+def entry(text, release):
+    """The present entry with the kernel, initramfs and DTB of RELEASE.
+    A second one further down stays as it is."""
+    first = re.search(r'(?m)^LABEL (\S+)$', text)
+    if not first or not re.search(r'(?m)^DEFAULT %s$' % re.escape(first[1]), text):
+        raise Refused('Unknown boot entry')
+    for word, name in (('KERNEL', 'Image.gz'), ('INITRD', 'initramfs.cpio.gz'), ('FDT', 'board.dtb')):
+        text, count = re.subn(r'(?m)^(\s*%s) \S+$' % word, r'\1 /%s/%s' % (release, name), text, count=1)
+        if count != 1:
+            raise Refused('Unknown boot entry')
+    return text
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or os.geteuid() != 0 or len(args) != (2 if args[0] == 'install' else 1):
+        raise SystemExit(__doc__)
+    update = Update()
+    with open('/run/rotate-update.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if args[0] == 'start':
+                sys.exit(0 if update.start() else 3)
+            elif args[0] == 'install':
+                update.install(args[1])
+            elif args[0] == 'confirm':
+                update.confirm()
+            elif args[0] == 'back':
+                update.back()
+            elif args[0] == 'status':
+                other = update.release(update.work/'other')
+                print('running %s, previous or next %s%s' % (update.release(), other, ', on trial' if (update.work/'trial').exists() else ''))
+            else:
+                raise SystemExit(__doc__)
+        except Refused as error:
+            raise SystemExit('rotate-update: %s' % error)
+
+
+if __name__ == '__main__':
+    main()

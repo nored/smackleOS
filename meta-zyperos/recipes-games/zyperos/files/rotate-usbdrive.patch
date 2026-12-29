@@ -1,0 +1,296 @@
+Subject: [PATCH] Lend the Rotate games partition from both mount views
+
+Upstream-Status: Inappropriate [RG Rotate storage and session]
+
+--- a/atlas.c
++++ b/atlas.c
+@@ -178,7 +178,7 @@
+ 
+ 			b->rungs = 0;
+ 			while (b->rungs < AT_RUNGS && sscanf(q, "%d%n", &v, &got) == 1) {
+-				if (v < 1 || v > 255) return false;
++				if (v < 1 || v > 65535) return false;   /* the Rotate's goes to 4095 */
+ 				b->ladder[b->rungs++] = v;
+ 				q += got;
+ 			}
+--- a/usbdrive.c
++++ b/usbdrive.c
+@@ -53,6 +53,7 @@
+ #include <poll.h>
+ #include <linux/input.h>
+ #include <signal.h>
++#include <sys/file.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -174,7 +175,7 @@
+ 
+ 	if (still > 0) { kill(still, SIGTERM); waitpid(still, NULL, 0); still = 0; }
+ 	snprintf(path, sizeof path, "%s/%s", frames, name);
+-#ifdef USBDRIVE_BRICK
++#if defined(USBDRIVE_BRICK) || defined(DEV_PANEL_SCALED)
+ 	/* The Brick's splash holds no picture: its panel does (panel_fb.c). A
+ 	 * picture is 480 rows of ZyperOS's canvas at 0.625: 640 wide on a 4:3
+ 	 * one, wider on the Smart Pro's 16:9, so its width is its file's size */
+@@ -471,10 +472,37 @@
+ /* The live page down: whatever splash put up since is on glass */
+ static void live_stop(void)
+ {
++#ifndef DEV_PANEL_SCALED      /* the next picture uses the same buffer */
+ 	if (live.on) panel_close();
++#endif
+ 	live.on = false;
+ }
+ 
++#ifdef DEV_CARD_SCRIPT
++/* The Rotate's launcher has a mount view of its own, and ZyperOS itself is
++ * on the Linux partition. The script lets go of the partition in both views.
++ * Held here with O_EXCL, which the kernel refuses while anything has it
++ * mounted, and which keeps anything from mounting it meanwhile. */
++static int part_held = -1;
++static dev_t part_dev;
++
++static bool script(const char *verb)
++{
++	char cmd[128];
++
++	snprintf(cmd, sizeof cmd, DEV_CARD_SCRIPT " %s > /dev/null 2>&1", verb);
++	return system(cmd) == 0;
++}
++
++/* Is the open file, folder or program behind this link on the partition? */
++static bool on_part(const char *link)
++{
++	struct stat st;
++
++	return part_dev && !stat(link, &st) && st.st_dev == part_dev;
++}
++#endif
++
+ static bool mounted(void)
+ {
+ 	char line[512];
+@@ -493,6 +521,9 @@
+ 	char to[PATH_MAX];
+ 	ssize_t n = readlink(link, to, sizeof to - 1);
+ 
++#ifdef DEV_CARD_SCRIPT
++	if (on_part(link)) return true;
++#endif
+ 	if (n <= 0) return false;
+ 	to[n] = '\0';
+ 	return !strncmp(to, CARD "/", strlen(CARD) + 1) || !strcmp(to, CARD);
+@@ -545,8 +576,28 @@
+ 	int n = 0, i, tries;
+ 	FILE *f;
+ 
+-	if (holders(SIGTERM)) sleep(1);
++#ifdef DEV_CARD_SCRIPT
++	{
++		struct stat st;
++
++		if (stat(PART, &st) || !S_ISBLK(st.st_mode)) return false;
++		part_dev = st.st_rdev;
++	}
++#endif
++	/* Gone within the second, or made to go */
++	if (holders(SIGTERM))
++		for (tries = 0; tries < 20 && holders(0); tries++) usleep(100000);
+ 	if (holders(SIGKILL)) usleep(300000);
++#ifdef DEV_CARD_SCRIPT
++	(void)line; (void)mounts; (void)n; (void)i; (void)f;
++	sync();
++	if (!script("lend")) return false;
++	if ((part_held = open(PART, O_RDONLY | O_EXCL | O_CLOEXEC)) < 0) {
++		say("usbdrive: " PART " is still in use\n", NULL);
++		return false;
++	}
++	return true;
++#endif
+ 	/* A port's loop devices and bind mounts under the card, newest first */
+ 	if ((f = fopen("/proc/mounts", "r"))) {
+ 		while (n < 16 && fgets(line, sizeof line, f)) {
+@@ -570,6 +621,12 @@
+ 
+ static void card_on(void)
+ {
++#ifdef DEV_CARD_SCRIPT
++	if (part_held >= 0) close(part_held);
++	part_held = -1;
++	if (!script("back")) say("usbdrive: the card did not mount again\n", NULL);
++	return;
++#endif
+ 	/* datapart's own start: checked first when the computer left it dirty */
+ 	if (system("/etc/init.d/datapart start > /dev/null 2>&1")) say("usbdrive: the card did not mount again\n", NULL);
+ }
+@@ -697,6 +754,9 @@
+ 
+ /* The drive's serial was written by export_on, so export_off takes it back */
+ static bool serial_ours;
++/* What the drive's own device id and configuration string replaced */
++static char was_bcd[16], was_label[128];
++#define LABEL GADGET "/configs/c.1/strings/0x409/configuration"
+ 
+ /* The partition as the gadget's one function, in NCM's place, and its one
+  * configuration: the others set aside (cfgaside.h; a Mac set the Pixel 2's
+@@ -730,8 +790,10 @@
+ 	 * showed the second card's drive no disk */
+ 	serial_ours = luns_serial_on(GADGET) == 1;
+ 	if (!serial_ours) say("usbdrive: the drive has no serial of its own\n", NULL);
++	get(GADGET "/bcdDevice", was_bcd, sizeof was_bcd);
++	get(LABEL, was_label, sizeof was_label);
+ 	put(GADGET "/bcdDevice", "0x0301");
+-	put(GADGET "/configs/c.1/strings/0x409/configuration", "Mass Storage");
++	put(LABEL, "Mass Storage");
+ 	if (!gadget_bind(true) && link_owner) return false;
+ 	return true;
+ }
+@@ -742,12 +804,22 @@
+ 	if (!luns_off(GADGET)) say("usbdrive: the drive's function did not come down whole\n", NULL);
+ 	if (serial_ours && !luns_serial_off(GADGET)) say("usbdrive: the drive's serial not taken back\n", NULL);
+ 	serial_ours = false;
+-	put(GADGET "/bcdDevice", "0x0201");
+-	put(GADGET "/configs/c.1/strings/0x409/configuration", "NCM");
++	if (was_bcd[0]) put(GADGET "/bcdDevice", was_bcd);
++	if (was_label[0]) put(LABEL, was_label);
++#ifdef DEV_SERIAL
++	/* The network first, as rotate-gadget has them */
++	unlink(GADGET "/configs/c.1/" DEV_SERIAL);
++#endif
+ 	if (symlink(GADGET "/functions/ncm.usb0", GADGET "/configs/c.1/ncm.usb0") && errno != EEXIST)
+ 		say("usbdrive: NCM not linked back\n", NULL);
+ 	if (cfg_back(GADGET, &aside))
+ 		say("usbdrive: a configuration set aside did not come back whole\n", NULL);
++#ifdef DEV_SERIAL
++	if (symlink(GADGET "/functions/" DEV_SERIAL, GADGET "/configs/c.1/" DEV_SERIAL) && errno != EEXIST)
++		say("usbdrive: the serial login not linked back\n", NULL);
++	/* The Rotate's gadget stays bound, with the serial login on it */
++	gadget_bind(true);
++#endif
+ 	/* Unbound: ZyperOS binds it when it is asked to (its usblink.h) */
+ }
+ 
+@@ -775,9 +847,23 @@
+ {
+ 	struct input_event ev;
+ 	bool down = false;
++#ifdef DEV_POWER_HOLD_MS
++	static long long at = -1;
++#endif
+ 
+ 	while (fd >= 0 && read(fd, &ev, sizeof ev) == sizeof ev)
++#ifdef DEV_POWER_HOLD_MS
++		/* A short press is the Rotate's sleep, which a drive in use has none of */
++		if (ev.type == EV_KEY && ev.code == KEY_POWER && ev.value != 2) {
++			long long t = (long long)ev.time.tv_sec * 1000 + ev.time.tv_usec / 1000;
++
++			if (ev.value == 1) at = t;
++			else if (at >= 0 && t - at >= DEV_POWER_HOLD_MS) down = true;
++			if (!ev.value) at = -1;
++		}
++#else
+ 		if (ev.type == EV_KEY && ev.code == KEY_POWER && ev.value == 0) down = true;
++#endif
+ 	return down;
+ }
+ 
+@@ -858,11 +944,42 @@
+ 	if (still > 0) { kill(still, SIGTERM); waitpid(still, NULL, 0); still = 0; }
+ 	port_let_go();
+ 	say("usbdrive: back to ZyperOS\n", NULL);
++#ifdef DEV_SESSION
++	{
++		char dir[PATH_MAX], *slash;
++
++		/* The shutdown looks for this command line and folder */
++		snprintf(dir, sizeof dir, "%s", launch);
++		if ((slash = strrchr(dir, '/'))) *slash = '\0';
++		if (!chdir(dir)) execl("/bin/bash", "/bin/bash", "./launch.sh", (char *)NULL);
++	}
++#endif
+ 	execl("/bin/sh", "sh", launch, (char *)NULL);
+ 	say("usbdrive: %s did not start\n", launch);
+ 	_exit(1);
+ }
+ 
++#ifdef DEV_SESSION
++/* A shutdown asked for from elsewhere: the drive ends, the card stays off */
++static volatile sig_atomic_t told;
++static void on_term(int sig) { (void)sig; told = 1; }
++
++static void session_done(void)
++{
++	/* As rotate-exit.sh writes them. The second one asks the shutdown to
++	 * look for a charger, and only follows a power-off from here */
++	static const char *const mark[2] = { DEV_SESSION ".drained", DEV_SESSION ".poweroff" };
++
++	for (int i = 0; i < (told ? 1 : 2); i++) {
++		FILE *f = fopen(mark[i], "w");
++
++		if (!f) continue;
++		fprintf(f, "%ld\n", (long)getpid());
++		fclose(f);
++	}
++}
++#endif
++
+ int main(int argc, char **argv)
+ {
+ 	drv_wait w = { 0 };
+@@ -880,15 +997,35 @@
+ 	for (int fd = 3; fd < 1024; fd++) close(fd);
+ 	signal(SIGPIPE, SIG_IGN);
+ 	signal(SIGHUP, SIG_IGN);
++#ifdef DEV_SESSION
++	signal(SIGTERM, on_term);
++#endif
++#ifdef DEV_SLEEP_LOCK
++	/* No sleep while the card is the computer's (rotate-power asks for this
++	 * lock first). Let go when the launcher takes this process's place */
++	{
++		int lock = open(DEV_SLEEP_LOCK, O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
++
++		if (lock < 0 || flock(lock, LOCK_SH | LOCK_NB)) say("usbdrive: sleep not held off\n", NULL);
++	}
++#endif
+ 	show("finishing.raw");
+ 	port_hold();
+ 	say("usbdrive: the card for the computer: freeing it\n", NULL);
+ 	/* Fail closed: not exported unless unmounted and nothing holds it */
++#ifdef DEV_CARD_SCRIPT
++	if (!card_off() || !drv_may_export(part_held < 0, holders(0))) {
++#else
+ 	if (!card_off() || !drv_may_export(mounted(), holders(0))) {
++#endif
+ 		say("usbdrive: the card is still in use: not exported\n", NULL);
+ 		show("failed.raw");
+ 		sleep(5);
++#ifdef DEV_CARD_SCRIPT
++		card_on();
++#else
+ 		if (!mounted()) card_on();
++#endif
+ 		back_to_zyperos(argv[2]);
+ 	}
+ 	second_hold();
+@@ -990,6 +1127,9 @@
+ 			}
+ 		}
+ 		live_follow();
++#ifdef DEV_SESSION
++		if (told && end == DRV_STAY) end = DRV_POWER;
++#endif
+ 	}
+ 	/* The side lights back to the battery at once */
+ 	if (live.d.lit) gauge_say("move 0 0");
+@@ -1012,6 +1152,10 @@
+ 	if (vol >= 0) close(vol);
+ 	if (end == DRV_POWER) {
+ 		if (still > 0) { kill(still, SIGTERM); waitpid(still, NULL, 0); }
++#ifdef DEV_SESSION
++		session_done();
++		if (told) return 0;
++#endif
+ 		execl("/sbin/poweroff", "poweroff", (char *)NULL);
+ 		return 1;
+ 	}

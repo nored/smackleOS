@@ -1,0 +1,72 @@
+Subject: [PATCH] arm: ums512: match Rotate power firmware and trusted RAM layout
+
+Use the 1H10 DDR descriptor for the 1 MiB pm_sys and retain the separate
+IRAM boot stub. The chip header defines the bootcode accessors with
+external linkage. Only modem_entry.c may include it. The extlinux
+scanner needs just the audio shared-memory declaration.
+
+On Rotate, Linux owns the SP and loads its firmware. Do not start it as a side
+effect of charger or audio initialization. Split the control FDT's old
+contiguous reservation at the TEECFG boundaries without exposing RAM.
+
+Upstream-Status: Inappropriate [RG Rotate V1.44 firmware layout]
+
+--- a/include/configs/ums512_rg_rotate.h
++++ b/include/configs/ums512_rg_rotate.h
+@@ -11,7 +11,7 @@
+ #define SPRD_DEBUG_LEVEL		0
+ 
+ #define CONFIG_KERNEL_BOOT_CP
+-/*#define CONFIG_SP_DDR_BOOT*/
++#define CONFIG_SP_DDR_BOOT
+ #define CONFIG_AUDCP_BOOT_VECTOR 0x44800040
+ #define CONFIG_MEM_LAYOUT_DECOUPLING
+ 
+--- a/board/spreadtrum/ums512_1h10/extlinux_diag.c
++++ b/board/spreadtrum/ums512_1h10/extlinux_diag.c
+@@ -18,7 +18,9 @@
+ 
+ #include <asm/arch-sharkl5pro/chip_sharkl5pro/aon_apb.h>
+ #include <asm/arch-sharkl5pro/chip_sharkl5pro/pmu_apb.h>
+-#include "cp_boot.h"
++
++/* cp_boot.h defines non-static helpers in modem_entry.c. */
++void memset_dsp_share_memory(void);
+ 
+ /* Charge screen tuning. */
+ #define CHARGE_SPLASH_MS	3000	/* how long the "Charging..." text stays lit */
+--- a/board/spreadtrum/ums512_1h10/modem_entry.c
++++ b/board/spreadtrum/ums512_1h10/modem_entry.c
+@@ -51,7 +51,10 @@
+ 	audcp_boot(CONFIG_AUDCP_BOOT_VECTOR);
+ #endif
+ 	debugf("audio cp boot ok\n");
+-#ifndef CONFIG_KERNEL_BOOT_CP
++#if defined(CONFIG_RG_ROTATE)
++	/* Linux remoteproc owns the SP. Never start it here. */
++	return;
++#elif !defined(CONFIG_KERNEL_BOOT_CP)
+ 	sp_boot();
+ 	pubcp_boot();
+ 	debugf("boot CP1 OK\n");
+--- a/arch/arm/dts/ums512_rg_rotate.dts
++++ b/arch/arm/dts/ums512_rg_rotate.dts
+@@ -56,11 +56,15 @@
+ 
+ 		/* must be 4K aligned */
+ 		sml_reserved: sml-mem@94000000{
+-			reg = <0x0 0x94000000 0x0 0x00020000>;
++			reg = <0x0 0x94000000 0x0 0x00040000>;
+ 		};
+ 
+-		tos_reserved: tos-mem@94020000{
+-			reg = <0x0 0x94020000 0x0 0x05fe0000>;
++		teecfg-mem@94040000 {
++			reg = <0x0 0x94040000 0x0 0x00020000>;
++		};
++
++		tos_reserved: tos-mem@94060000 {
++			reg = <0x0 0x94060000 0x0 0x05fa0000>;
+ 		};
+ 
+ 		secboot_verify_reserved: secboot-verify-mem@0x9a000000{

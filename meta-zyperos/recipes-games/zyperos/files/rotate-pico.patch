@@ -1,0 +1,15 @@
+Select the built-in SDL pad as it enumerated on this board.
+Upstream-Status: Inappropriate [RG Rotate board port]
+
+--- a/src/launch_screen.c
++++ b/src/launch_screen.c
+@@ -283,7 +283,8 @@
+ 	 * SDL's first two axes */
+ 	stick = lstick_game(s, file, plat_profile());
+ 	if (stick) p8_line_stick(vline, sizeof vline);
+-	if (p8_pad_line(&t, &plat_profile()->sdl_pad, line, sizeof line)) {
++	extern const dev_sdl_pad *rotate_sdl_pad(void);
++	if (p8_pad_line(&t, rotate_sdl_pad(), line, sizeof line)) {
+ 		if (stick && p8_pad_stick(&plat_profile()->input.stick[DEV_STICK_L]))
+ 			p8_line_stick(line, sizeof line);
+ 		snprintf(text, n, "%s\n%s\n", line, vline);

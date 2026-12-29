@@ -1,0 +1,85 @@
+#!/bin/sh
+# Read the role, charger, binding and optional ALSA playback counters.
+# Never open a serial port or disk, mount media, change roles or print IDs.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[ "$#" -eq 1 ] || exit 2
+mode=$1
+case "$mode" in
+    none|device) role=$mode; power=none; boost=0 ;;
+    input|audio|playing|storage) role=host; power=boost; boost=1 ;;
+    *) exit 2 ;;
+esac
+set -- /sys/class/usb_role/*/role
+[ "$#" = 1 ] && [ -r "$1" ] || exit 1
+switch=$1
+set -- /sys/bus/platform/drivers/musb-sprd/*/host_suspend_refusals
+[ "$#" = 1 ] && [ -r "$1" ] || exit 1
+read -r refusals < "$1"
+case "$refusals" in ''|*[!0-9]*) exit 1 ;; esac
+[ "$refusals" -le 4294967295 ] || exit 1
+charger=/sys/class/power_supply/aw32257-0
+check_role() {
+    grep -Fxq "$role" "$switch"
+    grep -Fxq "$power" "$charger/mode"
+    grep -Fxq "$boost" "$charger/boost_status"
+    if [ "$role" = host ]; then
+        grep -Fxq 0 "$charger/charge_enabled"
+    fi
+}
+check_role
+case "$mode" in
+    device)
+        set -- /sys/class/udc/*
+        [ "$#" = 1 ] && [ -c /dev/ttyGS0 ] || exit 1
+        grep -Fxq rotate "$1/function"
+        [ -e /sys/class/net/usb0/carrier ] || exit 1
+        grep -Fxq configured "$1/state"
+        ;;
+    input|audio|playing|storage)
+        found=no
+        for dev in /sys/bus/usb/devices/*:*; do
+            [ -r "$dev/bInterfaceClass" ] && [ -L "$dev/driver" ] || continue
+            read -r class < "$dev/bInterfaceClass"
+            driver=$(readlink "$dev/driver")
+            case "$mode:$class:${driver##*/}" in
+                input:03:usbhid|input:ff:xpad|audio:01:snd-usb-audio|playing:01:snd-usb-audio|storage:08:usb-storage|storage:08:uas)
+                    found=yes ;;
+            esac
+        done
+        [ "$found" = yes ] || exit 1
+        ;;
+esac
+if [ "$mode" = playing ]; then
+    # Inspect the exact endpoint chosen by the launcher. An idle, stalled,
+    # capture-only, restarted or re-enumerated stream cannot prove continuity.
+    selected=$(/usr/libexec/rotate/dac --name)
+    printf '%s\n' "$selected" | grep -Eq '^usb:[0-9]{1,2},[0-9]{1,2},[0-9]{9}$'
+    nums=${selected#usb:}
+    card=${nums%%,*}
+    pair=${nums#*,}
+    device=${pair%%,*}
+    dir=/proc/asound/card$card/pcm${device}p/sub0
+    sample() {
+        awk '
+            $1 == "channels:" && $2 == 2 {ch++}
+            $1 == "rate:" && $2 == 48000 {rate++}
+            END {if (ch != 1 || rate != 1) exit 1}' "$dir/hw_params" || return 1
+        awk '
+            $1 == "state:" && $2 == "RUNNING" {run++}
+            $1 == "trigger_time:" && $2 ~ /^[0-9]+[.][0-9]+$/ {stamp=$2; nt++}
+            $1 == "hw_ptr" && $2 == ":" && $3 ~ /^[0-9]+$/ {ptr=$3; np++}
+            END {
+                if (run != 1 || nt != 1 || np != 1) exit 1
+                print stamp,ptr
+            }' "$dir/status"
+    }
+    first=$(sample)
+    sleep 1
+    second=$(sample)
+    [ "${first% *}" = "${second% *}" ]
+    [ "${second#* }" -gt "${first#* }" ]
+    [ "$(/usr/libexec/rotate/dac --name)" = "$selected" ]
+fi
+check_role
+echo "PASS USB $mode"

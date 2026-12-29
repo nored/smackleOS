@@ -1,0 +1,35 @@
+# Sourced only by the two root provisioning paths, with umask 077 and set -eu.
+# All input is data. Validate every selected file before publishing any of them.
+for name in authorized_keys wpa_supplicant.conf games.tsv; do
+    [ ! -L "$src/$name" ] || exit 1
+    [ ! -e "$src/$name" ] || [ -f "$src/$name" ] || exit 1
+done
+[ -s "$src/authorized_keys" ] || exit 1
+[ "$(wc -c < "$src/authorized_keys")" -le 16384 ] || exit 1
+# One bare public key. Discard its comment and reject key options.
+awk 'NR==1 && NF>=2 && ($1=="ssh-ed25519" || $1=="ssh-rsa" || $1=="ecdsa-sha2-nistp256") { print $1, $2; ok=1 } END { exit !(NR==1 && ok) }' \
+    "$src/authorized_keys" > "$key.new"
+ssh-keygen -lf "$key.new" >/dev/null 2>&1
+if [ -s "$src/wpa_supplicant.conf" ]; then
+    [ "$(wc -c < "$src/wpa_supplicant.conf")" -le 65536 ] || exit 1
+    # Import network blocks only. Keep control and file paths local.
+    {
+        echo 'ctrl_interface=/var/run/wpa_supplicant'
+        echo 'update_config=1'
+        awk '
+            {sub(/\r$/, "")}
+            /^[[:space:]]*(#|$)/ {next}
+            /^network=\{[[:space:]]*$/ && !inblock {inblock=1; ssid=0; print; next}
+            /^[[:space:]]*\}[[:space:]]*$/ && inblock && ssid==1 {inblock=0; found=1; print; next}
+            /^[[:space:]]*ssid=.+/ && inblock {ssid++; print; next}
+            /^[[:space:]]*(psk|key_mgmt|sae_password|ieee80211w|scan_ssid|priority)=.+/ && inblock {print; next}
+            {bad=1} END {exit bad || !found || inblock}' "$src/wpa_supplicant.conf"
+    } > "$conf.new"
+    chmod 0600 "$conf.new"
+fi
+chmod 0644 "$key.new"
+if [ -s "$src/games.tsv" ]; then
+    [ "$(wc -c < "$src/games.tsv")" -le 65536 ] || exit 1
+    cat "$src/games.tsv" > "$games.new"
+    chmod 0600 "$games.new"
+fi

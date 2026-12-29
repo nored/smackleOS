@@ -1,0 +1,62 @@
+Subject: [PATCH] Honor the SC2730 normal restart on cable power
+
+Linux uses the PMIC restart handler before PSCI. Distinguish a requested
+restart from charger insertion when the power key has already been released.
+
+Upstream-Status: Inappropriate [RG Rotate Linux reboot policy]
+
+--- a/board/spreadtrum/ums512_1h10/extlinux_diag.c
++++ b/board/spreadtrum/ums512_1h10/extlinux_diag.c
+@@ -4,6 +4,9 @@
+ #include <sprd_common_rw.h>
+ #include <sprd_battery.h>
+ #include <boot_mode.h>
++#include <asm/arch/sprd_reg.h>
++#include <adi_hal_internal.h>
++#include <asm/arch/check_reboot.h>
+ #include <logo_bin.h>
+ #include <mmc.h>
+ #include <part.h>
+@@ -308,6 +311,25 @@
+ 	return ret;
+ }
+ 
++/*
++ * The SC2730 Linux restart handler sets the normal restart reason before
++ * requesting a reset. Consume it once, even on battery, so a later cold
++ * cable start still enters the charging screen. Keep the other bits,
++ * including the sysdump flag. Do not clear any other reset reason.
++ */
++static int rotate_normal_restart(void)
++{
++	int status = ANA_REG_GET(ANA_REG_GLB_POR_RST_MONITOR);
++
++	if (status < 0 ||
++	    (status & HWRST_STATUS_POWERON_MASK) != HWRST_STATUS_NORMAL)
++		return 0;
++	if (sci_adi_clr(ANA_REG_GLB_POR_RST_MONITOR, HWRST_STATUS_NORMAL))
++		return 0;
++	status = ANA_REG_GET(ANA_REG_GLB_POR_RST_MONITOR);
++	return status >= 0 && !(status & HWRST_STATUS_POWERON_MASK);
++}
++
+ static int do_extlinux_scan(cmd_tbl_t *cmdtp, int flag, int argc,
+ 			    char * const argv[])
+ {
+@@ -316,6 +338,7 @@
+ 		"/boot/extlinux/extlinux.conf",
+ 	};
+ 	int sd_present, fi;
++	int normal_restart = rotate_normal_restart();
+ 
+ 	printf("[uboot] extlinux diagnostic scan\n");
+ 
+@@ -340,7 +363,7 @@
+ 	 * charge_screen() only returns if the user then holds power to boot; a
+ 	 * short press just reports charge, and losing the charger powers off.
+ 	 */
+-	if (sd_present && charger_connected() &&
++	if (!normal_restart && sd_present && charger_connected() &&
+ 	    power_button_pressed() != PWRKEY_DOWN) {
+ 		printf("[uboot] charger present, key released: charge screen\n");
+ 		charge_screen();

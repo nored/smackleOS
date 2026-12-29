@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT
+/dts-v1/;
+/plugin/;
+
+// All hardware is described by the board DTB. No external phandles.
+/ {
+    fragment@0 {
+        target-path = "/chosen";
+        __overlay__ {
+            anbernic,rotate-internal = "linux-v4";
+        };
+    };
+};

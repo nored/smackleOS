@@ -1,0 +1,120 @@
+Collect anonymous, optional G7 timing samples at the source.
+Upstream-Status: Inappropriate [device acceptance tests]
+
+--- a/diatom/port/pixel2.c
++++ b/diatom/port/pixel2.c
+@@ -926,6 +926,10 @@ static void give_display(void)
+ static volatile uint64_t g_vbl_at;
+ static volatile double   g_vbl_period, g_vbl_nominal;
+ 
++extern void rotate_flip(uint64_t timestamp, unsigned seq);
++extern void rotate_underrun(void);
++extern void rotate_present_failed(void);
++
+ static void flip_done(int fd, unsigned seq, unsigned sec, unsigned usec, void *data)
+ {
+ 	static uint64_t prev;
+@@ -939,6 +943,7 @@ static void flip_done(int fd, unsigned seq, unsigned sec, unsigned usec, void *d
+ 	clock_gettime(CLOCK_MONOTONIC, &mono);
+ 	now = diatom_port_now_us();
+ 	flip = (uint64_t)sec * 1000000u + usec;
++	rotate_flip(flip, seq);
+ 	mono_us = (uint64_t)mono.tv_sec * 1000000u + (uint64_t)mono.tv_nsec / 1000u;
+ 	at = mono_us >= flip && mono_us - flip < 1000000u ? now - (mono_us - flip) : now;
+ 	if (prev && g_vbl_nominal > 0 && at > prev) {
+@@ -1114,10 +1119,12 @@ static void show_frame(void)
+ 	static double refresh_us;
+ 
+ 	if (!bo) {
++		rotate_present_failed();
+ 		diatom_port_log(DIATOM_LOG_ERROR, RK_PORT ": no front buffer after swap");
+ 		return;
+ 	}
+ 	if (!(fb = bo_fb(bo)) || !take_display()) {
++		rotate_present_failed();
+ 		gbm_surface_release_buffer(g_gbm_surface, bo);
+ 		return;
+ 	}
+@@ -1133,6 +1140,7 @@ static void show_frame(void)
+ 		ret = (fb = bo_fb(bo)) ? put_on_glass(fb, &done) : EINVAL;
+ 	}
+ 	if (ret != 0) {
++		rotate_present_failed();
+ 		gbm_surface_release_buffer(g_gbm_surface, bo);
+ 		return;
+ 	}
+@@ -1150,6 +1158,7 @@ static void show_frame(void)
+ 		/* Bounded, so a flip that never completes costs a frame and a log
+ 		 * line rather than the thread. */
+ 		if (poll(&p, 1, 100) <= 0) {
++			rotate_present_failed();
+ 			diatom_port_log(DIATOM_LOG_WARN, RK_PORT ": flip did not complete");
+ 			break;
+ 		}
+@@ -1311,6 +1320,7 @@ static void xr_alsa_error(const char *file, int line, const char *fn, int err,
+ 		return;
+ 	}
+ 	pthread_mutex_lock(&g_xr_mx);
++	rotate_underrun();
+ 	any = xrun_hit(&g_xr, g_xr_sink, xr_now_ms(), said, sizeof said);
+ 	if (!g_xr_watching) g_xr_watching = start = true;
+ 	pthread_mutex_unlock(&g_xr_mx);
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -3729,6 +3729,10 @@ static int run_session_inner(const diatom_session *sn)
+ 	step_drop0 = diatom_audio_dropped();
+ 	/* What runs, for a tool on the device (now.h): from here until
+ 	 * run_session's end, paused or not */
++	rotate_trace_begin(av.timing.fps, g_caps.refresh_hz, sn->pace_smooth,
++	                   sound_paced ? 2 : lock > 0 ? 1 : 0,
++	                   sn->late_steady ? 2 : sn->late_skip ? 1 : 0,
++	                   sn->power, diatom_hw_active(), audio_cap > 0, g_pictures);
+ 	diatom_now_begin(sn->core, sn->rom, av.timing.fps);
+ 	emumeter_begin(&em, av.timing.fps, core_sound_rate, frames,
+ 	               __atomic_load_n(&g_sound_made, __ATOMIC_RELAXED), g_pictures, 0);
+@@ -3957,6 +3961,13 @@ static int run_session_inner(const diatom_session *sn)
+ 			                                  __atomic_load_n(&g_sound_made, __ATOMIC_RELAXED),
+ 			                                  g_pictures, run_us);
+ 
++			/* Open windows extrapolate from the previous call rate and can
++			 * regress at a scene change. Record only settled meter totals. */
++			rotate_trace_turn(t, frames, run_us,
++			                  g_speed_ix == SPEED_MAX_IX ? 0.0 : speed_half() / 2.0,
++			                  diatom_audio_dropped(), closed ? (long)em.emu : -1,
++			                  g_pictures, late_unshown,
++			                  diatom_port_refreshes_missed() - missed0, g_power_level);
+ 			diatom_now_turn(t, emumeter_frames(&em, frames), run_us,
+ 			                g_speed_ix == SPEED_MAX_IX ? 0.0 : speed_half() / 2.0,
+ 			                diatom_audio_dropped());
+--- a/diatom/src/now.c
++++ b/diatom/src/now.c
+@@ -7,6 +7,7 @@
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
++#include "rotate-trace.h"
+ 
+ #define NOW_EVERY_US 250000
+ 
+@@ -103,6 +104,7 @@ void diatom_now_turn(uint64_t now_us, long frames, uint64_t run_us,
+ void diatom_now_end(void)
+ {
+ 	if (!g_on) return;
++	trace_end();
+ 	g_on = 0;
+ 	unlink(g_path);
+ 	turns_end();
+--- a/diatom/src/now.h
++++ b/diatom/src/now.h
+@@ -52,4 +52,11 @@ void diatom_now_turn(uint64_t now_us, long frames, uint64_t run_us,
+ /* The game has stopped, however it stopped: the file removed */
+ void diatom_now_end(void);
+ 
++/* Measurement only. No paths, title, or persistent identifier. */
++void rotate_trace_begin(double fps, double refresh, int smooth, int pacing,
++                        int skip, int power, int hw, int audio, uint64_t pictures);
++void rotate_trace_turn(uint64_t now, long runs, uint64_t active, double speed,
++                       uint64_t dropped, long closed, uint64_t pictures,
++                       long skipped, unsigned missed, int power);
++
+ #endif /* DIATOM_NOW_H */

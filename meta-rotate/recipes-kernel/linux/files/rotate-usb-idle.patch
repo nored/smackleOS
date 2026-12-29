@@ -1,0 +1,206 @@
+Subject: [PATCH] usb: power down the idle PHY and restart role detection cleanly
+
+U-Boot leaves the analog PHY on, and nothing turned it off before the first
+role. Apply the requested CC state whenever toggling restarts, so a computer
+charges the handheld after a USB audio session. Do not wait for a FIFO of a
+detached device with interrupts disabled.
+Adapted from thwonp/linux-mainline-sprd 8dd3fac9562f89065b6022a6dcfd32f13e8645d4.
+Upstream-Status: Inappropriate [RG Rotate vendor kernel sleep support]
+
+--- a/drivers/phy/phy-sprd-usb2.c
++++ b/drivers/phy/phy-sprd-usb2.c
+@@ -112,6 +112,17 @@
+ 				  BIT_AON_APB_OTG_UTMI_SOFT_RST);
+ 	}
+ 
++	/*
++	 * Leave the analog side powered down until a role powers it on. U-Boot
++	 * leaves it on, and with no role at boot nothing calls power_off, so
++	 * it stayed on through every suspend (~0.3 mA, plorpos-3yv.74.21). The
++	 * reference clocks above stay: power_on needs them.
++	 */
++	regmap_set_bits(hsphy->ana_regs, hsphy->data->pll_reg,
++			BIT_ANLG_USB20_ISO_SW_EN);
++	regmap_set_bits(hsphy->ana_regs, hsphy->data->pd_reg,
++			BIT_ANLG_USB20_PS_PD_L | BIT_ANLG_USB20_PS_PD_S);
++
+ 	return 0;
+ }
+ 
+--- a/drivers/usb/musb/musb_host.c
++++ b/drivers/usb/musb/musb_host.c
+@@ -83,8 +83,13 @@
+ 
+ /*
+  * Clear TX fifo. Needed to avoid BABBLE errors.
++ *
++ * @gone: the device is no longer attached. Its FIFO cannot drain then, and
++ * the callers hold musb->lock with interrupts off, so waiting out the retries
++ * cost a second of masked IRQs per URB - unplugging a USB DAC mid-stream
++ * froze display, GPU and audio for ~10 s. Ask for one flush and move on.
+  */
+-static void musb_h_tx_flush_fifo(struct musb_hw_ep *ep)
++static void musb_h_tx_flush_fifo(struct musb_hw_ep *ep, bool gone)
+ {
+ 	struct musb	*musb = ep->musb;
+ 	void __iomem	*epio = ep->regs;
+@@ -96,6 +101,8 @@
+ 		csr |= MUSB_TXCSR_FLUSHFIFO | MUSB_TXCSR_TXPKTRDY;
+ 		musb_writew(epio, MUSB_TXCSR, csr);
+ 		csr = musb_readw(epio, MUSB_TXCSR);
++		if (gone)
++			return;
+ 
+ 		/*
+ 		 * FIXME: sometimes the tx fifo flush failed, it has been
+@@ -527,7 +534,7 @@
+ 	if (ep->is_shared_fifo) {
+ 		csr = musb_readw(ep->regs, MUSB_TXCSR);
+ 		if (csr & MUSB_TXCSR_MODE) {
+-			musb_h_tx_flush_fifo(ep);
++			musb_h_tx_flush_fifo(ep, false);
+ 			csr = musb_readw(ep->regs, MUSB_TXCSR);
+ 			musb_writew(ep->regs, MUSB_TXCSR,
+ 				    csr | MUSB_TXCSR_FRCDATATOG);
+@@ -740,7 +747,7 @@
+ 			 * case
+ 			 */
+ 			if (!hw_ep->tx_double_buffered)
+-				musb_h_tx_flush_fifo(hw_ep);
++				musb_h_tx_flush_fifo(hw_ep, false);
+ 
+ 			/*
+ 			 * We must not clear the DMAMODE bit before or in
+@@ -1273,7 +1280,7 @@
+ 		/* do the proper sequence to abort the transfer in the
+ 		 * usb core; the dma engine should already be stopped.
+ 		 */
+-		musb_h_tx_flush_fifo(hw_ep);
++		musb_h_tx_flush_fifo(hw_ep, false);
+ 		tx_csr &= ~(MUSB_TXCSR_AUTOSET
+ 				| MUSB_TXCSR_DMAENAB
+ 				| MUSB_TXCSR_H_ERROR
+@@ -2343,7 +2350,8 @@
+ 		if (is_dma_capable() && dma)
+ 			musb_platform_clear_ep_rxintr(musb, ep->epnum);
+ 	} else if (ep->epnum) {
+-		musb_h_tx_flush_fifo(ep);
++		musb_h_tx_flush_fifo(ep,
++				     urb->dev->state == USB_STATE_NOTATTACHED);
+ 		csr = musb_readw(epio, MUSB_TXCSR);
+ 		csr &= ~(MUSB_TXCSR_AUTOSET
+ 			| MUSB_TXCSR_DMAENAB
+--- a/drivers/usb/typec/tcpm/sc27xx_pd.c
++++ b/drivers/usb/typec/tcpm/sc27xx_pd.c
+@@ -348,7 +348,47 @@
+ 	return regmap_clear_bits(pd->regmap, pd->var_data->arm_clk_en0,
+ 				 SC27XX_CLK_PD_EN);
+ }
++
++/* Caller holds pd->lock. */
++static int sc27xx_pd_apply_cc(struct sc27xx_pd *pd, enum typec_cc_status cc)
++{
++	u32 cfg, rp_level;
++	int ret;
+ 
++	switch (cc) {
++	case TYPEC_CC_RD:
++		cfg = SC27XX_TYPEC_TRY_SINK_EN;
++		rp_level = 1;
++		break;
++	case TYPEC_CC_RP_DEF:
++		cfg = SC27XX_TYPEC_TRY_SRC_EN;
++		rp_level = 1;
++		break;
++	case TYPEC_CC_RP_1_5:
++		cfg = SC27XX_TYPEC_TRY_SRC_EN;
++		rp_level = 2;
++		break;
++	case TYPEC_CC_RP_3_0:
++		cfg = SC27XX_TYPEC_TRY_SRC_EN;
++		rp_level = 3;
++		break;
++	default:
++		cfg = 0;
++		rp_level = 1;
++		break;
++	}
++
++	ret = regmap_update_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_MODE,
++				 SC27XX_TYPEC_RP_LEVEL_MASK,
++				 SC27XX_TYPEC_RP_LEVEL(rp_level));
++	if (ret < 0)
++		return ret;
++
++	return regmap_update_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_EN,
++				  SC27XX_TYPEC_TRY_SINK_EN | SC27XX_TYPEC_TRY_SRC_EN,
++				  cfg);
++}
++
+ static int sc27xx_pd_start_drp_toggling(struct tcpc_dev *tcpc,
+ 					enum typec_port_type port_type,
+ 					enum typec_cc_status cc)
+@@ -373,6 +413,16 @@
+ 
+ 	ret = regmap_update_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_MODE,
+ 				 SC27XX_TYPEC_MODE_MASK, mode);
++	/*
++	 * The hardware runs Try.SNK/Try.SRC itself from the TYPEC_EN bits that
++	 * set_cc() programs. Toggling restarts with the cc TCPM asks for (Rd
++	 * for this try-sink port); ignoring it kept TRY_SRC_EN from the last
++	 * time the port sourced (a USB DAC), so a dual-role charger - a PC's
++	 * USB-C port - then became the sink and the device powered it instead
++	 * of charging.
++	 */
++	if (!ret)
++		ret = sc27xx_pd_apply_cc(pd, cc);
+ 
+ 	/* make sure already connected cables are detected */
+ 	if (!pd->detect_pending) {
+@@ -388,45 +438,10 @@
+ static int sc27xx_pd_set_cc(struct tcpc_dev *tcpc, enum typec_cc_status cc)
+ {
+ 	struct sc27xx_pd *pd = tcpc_to_sc27xx_pd(tcpc);
+-	u32 cfg, rp_level;
+ 	int ret;
+ 
+ 	mutex_lock(&pd->lock);
+-
+-	switch (cc) {
+-	case TYPEC_CC_RD:
+-		cfg = SC27XX_TYPEC_TRY_SINK_EN;
+-		rp_level = 1;
+-		break;
+-	case TYPEC_CC_RP_DEF:
+-		cfg = SC27XX_TYPEC_TRY_SRC_EN;
+-		rp_level = 1;
+-		break;
+-	case TYPEC_CC_RP_1_5:
+-		cfg = SC27XX_TYPEC_TRY_SRC_EN;
+-		rp_level = 2;
+-		break;
+-	case TYPEC_CC_RP_3_0:
+-		cfg = SC27XX_TYPEC_TRY_SRC_EN;
+-		rp_level = 3;
+-		break;
+-	default:
+-		cfg = 0;
+-		rp_level = 1;
+-		break;
+-	}
+-
+-	ret = regmap_update_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_MODE,
+-				 SC27XX_TYPEC_RP_LEVEL_MASK,
+-				 SC27XX_TYPEC_RP_LEVEL(rp_level));
+-	if (ret < 0)
+-		goto out;
+-
+-	ret = regmap_update_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_EN,
+-				 SC27XX_TYPEC_TRY_SINK_EN | SC27XX_TYPEC_TRY_SRC_EN,
+-				 cfg);
+-
+-out:
++	ret = sc27xx_pd_apply_cc(pd, cc);
+ 	mutex_unlock(&pd->lock);
+ 
+ 	return ret;

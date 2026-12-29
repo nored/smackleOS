@@ -1,0 +1,129 @@
+# Sourced by the SD initramfs after mounting the root filesystem.
+# SPDX-License-Identifier: MIT
+#
+# An update lies unpacked in .rotate-update/other. The kernel and this
+# initramfs come from the boot partition together and carry a release name.
+# The system with the same name must run with them. If another one is in
+# place the two are exchanged, folder by folder, with renames on one
+# filesystem. A start that was interrupted continues where it stopped.
+# Going back is the same exchange after the boot partition's entry changed.
+#
+# User data never moves: /var, /home, /root, /mnt.
+switch_system="bin boot etc lib sbin usr"
+switch_name=usr/lib/rotate/release
+# Written on the handheld. Follows the user to the other system.
+switch_keep="etc/rotate-wifi.conf etc/rotate-wlan-address etc/rotate-wifi-first-start etc/timestamp
+etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub etc/ssh/ssh_host_rsa_key etc/ssh/ssh_host_rsa_key.pub
+etc/ssh/ssh_host_ecdsa_key etc/ssh/ssh_host_ecdsa_key.pub etc/ssh/rotate_authorized_keys etc/rotate-developer etc/machine-id"
+
+release_of() {
+    release=
+    [ -f "$1/$switch_name" ] && read -r release < "$1/$switch_name"
+    [ -n "$release" ]
+}
+
+# exchange ROOT: put other in place, keep the present system as other.
+exchange() {
+    work=$1/.rotate-update
+    [ ! -e "$work/exchanged" ] || { finish "$1"; return; }
+    mkdir -p "$work/out" && sync || return 1
+    for dir in $switch_system; do
+        [ -e "$work/other/$dir" ] || continue
+        # Absent here: its rename is done, only the second one is missing.
+        if [ -e "$1/$dir" ]; then
+            [ ! -e "$work/out/$dir" ] || return 1
+            mv "$1/$dir" "$work/out/$dir" || return 1
+        fi
+        mv "$work/other/$dir" "$1/$dir" || return 1
+    done
+    sync
+    for file in $switch_keep; do
+        if [ ! -f "$work/out/$file" ] || [ -L "$work/out/$file" ]; then
+            # Removed on the handheld since: an old copy must not return.
+            case "$file" in etc/timestamp|etc/machine-id) ;; *) rm -f "$1/$file" ;; esac
+            continue
+        fi
+        mkdir -p "$1/${file%/*}" && cp -p "$work/out/$file" "$1/$file.rotate-new" &&
+            mv "$1/$file.rotate-new" "$1/$file" || return 1
+    done
+    # New services can bring folders under /var. Present files stay.
+    if [ -d "$work/other/var" ]; then
+        (cd "$work/other/var" && find . -type d) | while IFS= read -r dir; do
+            [ -e "$1/var/$dir" ] || [ -L "$1/var/$dir" ] || {
+                mkdir "$1/var/$dir" && chmod "$(stat -c %a "$work/other/var/$dir")" "$1/var/$dir" &&
+                    chown "$(stat -c %u:%g "$work/other/var/$dir")" "$1/var/$dir"
+            } || exit 1
+        done || return 1
+    fi
+    : > "$work/app-changed" && sync && : > "$work/exchanged" && sync || return 1
+    finish "$1"
+}
+
+finish() {
+    work=$1/.rotate-update
+    if [ -d "$work/out" ]; then
+        rm -rf "$work/other" && mv "$work/out" "$work/other" || return 1
+    fi
+    sync
+    rm -f "$work/exchanged" && sync
+}
+
+# select_system ROOT RELEASE
+select_system() {
+    work=$1/.rotate-update
+    [ -d "$work" ] || return 0
+    if [ -d "$work/out" ] || [ -e "$work/exchanged" ]; then
+        echo "rotate-switch: continuing an interrupted change" >&2
+        exchange "$1" || return 1
+    fi
+    release_of "$1" || return 1
+    [ "$release" != "$2" ] || return 0
+    here=$release
+    if [ -d "$work/other" ] && release_of "$work/other" && [ "$release" = "$2" ]; then
+        echo "rotate-switch: $here to $2" >&2
+        exchange "$1"
+        return
+    fi
+    # Same handheld, unmatched kernel. Start anyway, the user can repair it.
+    echo "rotate-switch: no system for $2, starting $here" >&2
+    return 0
+}
+
+# A new system gets three starts to reach the launcher. rotate-update removes
+# the count then. True when the previous system should come back.
+trial_over() {
+    count=0 name=
+    [ -f "$1/.rotate-update/trial" ] || return 1
+    read -r count name < "$1/.rotate-update/trial"
+    [ "$name" = "$2" ] || return 1
+    case "$count" in ''|*[!0-9]*) count=0 ;; esac
+    [ "$count" -lt 3 ] || return 0
+    echo "$((count + 1)) $name" > "$1/.rotate-update/trial.new" &&
+        mv "$1/.rotate-update/trial.new" "$1/.rotate-update/trial" && sync
+    return 1
+}
+
+# leave_system ROOT BOOT-DEVICE FOLDER RELEASE
+leave_system() {
+    echo "rotate-switch: $4 did not reach the launcher, going back" >&2
+    mount -t vfat -o rw,umask=077 "$2" "$3" || return 1
+    if ! entry_back "$3"; then
+        echo "rotate-switch: no previous start entry" >&2
+        umount "$3"
+        return 1
+    fi
+    echo "$4" > "$1/.rotate-update/failed" && rm -f "$1/.rotate-update/trial"
+    sync
+    umount "$3"
+}
+
+# The boot partition has an entry for the present and one for the previous
+# system. U-Boot takes the second when the first is absent or damaged.
+entry_back() {
+    [ -s "$1/boot/extlinux/extlinux.conf" ] && [ -s "$1/extlinux/extlinux.conf" ] || return 1
+    ! cmp -s "$1/boot/extlinux/extlinux.conf" "$1/extlinux/extlinux.conf" || return 1
+    cp "$1/extlinux/extlinux.conf" "$1/extlinux/leaving.txt" &&
+        cp "$1/boot/extlinux/extlinux.conf" "$1/extlinux/next.txt" && sync || return 1
+    mv "$1/extlinux/next.txt" "$1/extlinux/extlinux.conf" && sync || return 1
+    mv "$1/extlinux/leaving.txt" "$1/boot/extlinux/extlinux.conf" && sync
+}

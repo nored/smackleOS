@@ -1,0 +1,58 @@
+Subject: [PATCH] arm64: dts: sprd: use the Rotate A55 idle timings
+
+The live stock DT assigns CPUs 0-5 to lit_core_pd and CPUs 6-7 to
+big_core_pd. The standalone board port at 3687ccd7b91f3adb4f49fe34440d51f9848e4b2d
+also uses that split. Keep the same PSCI argument and CPU cooling policy.
+This affects governor selection during normal operation only.
+
+Upstream-Status: Inappropriate [RG Rotate board idle policy]
+
+--- a/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
+@@ -21,10 +21,46 @@
+ 	status = "disabled";
+ };
+ 
++/* Match the stock A55 power-down timing. A75 keeps cpu-pd from ums512.dtsi. */
++&CPU0 {
++	cpu-idle-states = <&LIT_CORE_PD>;
++};
++
++&CPU1 {
++	cpu-idle-states = <&LIT_CORE_PD>;
++};
++
++&CPU2 {
++	cpu-idle-states = <&LIT_CORE_PD>;
++};
++
++&CPU3 {
++	cpu-idle-states = <&LIT_CORE_PD>;
++};
++
++&CPU4 {
++	cpu-idle-states = <&LIT_CORE_PD>;
++};
++
++&CPU5 {
++	cpu-idle-states = <&LIT_CORE_PD>;
++};
++
+ / {
+ 	model = "Anbernic RG Rotate";
+ 	compatible = "sprd,ums512-1h10", "sprd,ums512";
+ 	sprd,sc-id = "ums512 1h10 1000";
++
++	idle-states {
++		LIT_CORE_PD: lit-core-pd {
++			compatible = "arm,idle-state";
++			entry-latency-us = <1000>;
++			exit-latency-us = <500>;
++			min-residency-us = <2500>;
++			local-timer-stop;
++			arm,psci-suspend-param = <0x00010000>;
++		};
++	};
+ 
+ 	aliases {
+ 		serial0 = &uart0;

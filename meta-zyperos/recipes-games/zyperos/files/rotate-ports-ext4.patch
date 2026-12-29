@@ -1,0 +1,43 @@
+Preserve PortMaster executable files on either card file system and use a standard client header.
+Upstream-Status: Inappropriate [RG Rotate ext4 storage]
+
+--- a/res/portmaster/pm-install.py
++++ b/res/portmaster/pm-install.py
+@@ -125,7 +125,7 @@
+ # its own pylibs.zip (11 MB, about 30 once out) the first time it runs.
+ MARGIN = 64 << 20
+ TIMEOUT = 30                        # seconds without a byte: the network is gone
+-AGENT = "ZyperOS-PortMaster-installer"
++AGENT = "Python-urllib/%d.%d" % sys.version_info[:2]
+ # The file on the card, for no network: the folder under Roms/Ports, and
+ # PortMaster's own release files it may hold, by their own names, the first
+ # there used. src/pminstall.h has the same (PM_OFFLINE_DIR,
+@@ -342,14 +342,28 @@
+             continue
+         os.makedirs(os.path.dirname(path), exist_ok=True)
+         try:
++            # The original exFAT card supplies execute permission through
++            # mount options. On ext4 carry only the execute bits from a
++            # Unix archive, also recognizing launchers from DOS archives.
++            executable = m.create_system == 3 and bool((m.external_attr >> 16) & 0o111)
+             with z.open(m) as src, open(path, "wb") as dst:
++                first = True
+                 while True:
+                     chunk = src.read(256 << 10)
+                     if not chunk:
+                         break
++                    if first:
++                        executable |= chunk.startswith((b"#!", b"\x7fELF"))
++                        first = False
+                     dst.write(chunk)
+                     done += len(chunk)
+                     write_status(done=done)
++                try:
++                    os.fchmod(dst.fileno(), 0o755 if executable else 0o644)
++                except PermissionError:
++                    # exFAT has one mode for every file, set at the mount
++                    if executable and not os.fstat(dst.fileno()).st_mode & 0o100:
++                        raise
+         except (zipfile.BadZipFile, OSError, RuntimeError) as e:
+             raise Failed("unpack", "%s: %s" % (m.filename, e))
+     return done

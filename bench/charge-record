@@ -1,0 +1,16 @@
+#!/bin/sh
+# Bench card only. One line per suspend: length, battery charge before and after, average current, deep-sleep counter.
+o=/root/bench/charge.txt; b=/sys/class/power_supply/sc27xx-fgu; s=/sys/power/suspend_stats/success
+p="/sys/kernel/debug/regmap/dummy-syscon@0x00000000327e0000/registers"
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+deep() { grep '^0770:' "$p" | cut -d' ' -f2; }
+echo "## start $(date) deep=$(deep)" >> $o
+n=$(cat $s); q=$(cat $b/charge_now); t=$(cat /sys/class/rtc/rtc0/since_epoch); u=$(cat /sys/class/udc/*/state)
+while :; do
+    m=$(cat $s); c=$(cat $b/charge_now); e=$(cat /sys/class/rtc/rtc0/since_epoch); v=$(cat /sys/class/udc/*/state)
+    if [ "$m" != "$n" ]; then
+        d=$((e-t)); [ $d -gt 0 ] && a=$(( (q-c)*3600/d )) || a=0
+        echo "$(date +%F_%T) sleeps=$((m-n)) seconds=$d charge=$q->$c uA=$a deep=$(deep) cap=$(cat $b/capacity) usb_before=$u usb_after=$v" >> $o; sync
+    fi
+    n=$m; q=$c; t=$e; u=$v; sleep 1
+done

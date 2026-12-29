@@ -1,0 +1,118 @@
+Subject: [PATCH] Honor UMS512 CPU policy changes from the first request
+
+The boot hold acknowledges transitions without programming the hardware
+for the first minute. This includes requests to reduce frequency. Use
+the selected OPP immediately. The CPUFreq core already iterates active
+policies during suspend and restarts the governor on resume. Remove the
+cross-cluster override and the second suspend call at wake.
+
+Upstream-Status: Inappropriate [Rotate vendor hardware DVFS driver]
+
+--- a/drivers/cpufreq/sprd-hwdvfs-cpufreq.c
++++ b/drivers/cpufreq/sprd-hwdvfs-cpufreq.c
+@@ -22,8 +22,6 @@
+ #include "sprd-hwdvfs-cpufreq.h"
+ 
+ static struct cpufreq_driver sprd_hardware_cpufreq_driver;
+-static unsigned long boot_done_timestamp;
+-static int boost_mode_flag = 1;
+ static struct sprd_cpufreq_info *global_cpufreq_info;
+ 
+ static const struct of_device_id sprd_hardware_cpufreq_of_match[] = {
+@@ -642,19 +640,6 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	/*
+-	 * Should to set frequency after boot_done_timestamp ticks since the
+-	 * cpufreq device has been probed
+-	 */
+-
+-	if (boost_mode_flag) {
+-		if (!time_after(jiffies, boot_done_timestamp))
+-			return 0;
+-		boost_mode_flag = 0;
+-		pr_info("Disables boost it is %lu seconds after boot up\n",
+-			SPRD_CPUFREQ_BOOST_DURATION / HZ);
+-	}
+-
+ 	mutex_lock(&info->pcluster->opp_mutex);
+ 	ret = driver->target_set(pdev, info->clu_id, index);
+ 	mutex_unlock(&info->pcluster->opp_mutex);
+@@ -876,57 +861,6 @@
+ 	}
+ 
+ 	return driver->freq_get(pdev, info->clu_id);
+-}
+-
+-static int sprd_hardware_cpufreq_suspend(struct cpufreq_policy *policy)
+-{
+-	struct sprd_cpufreq_info *info;
+-	struct cpudvfs_device *pdev;
+-	struct cpudvfs_phy_ops *driver;
+-	int cpu;
+-
+-	if (!strcmp(policy->governor->name, "userspace")) {
+-		pr_info("Do nothing for governor-%s\n",
+-			policy->governor->name);
+-		return 0;
+-	}
+-
+-	/*
+-	 * If suspend occus during the boost, cancel the boost and
+-	 * actively switch frequency to suspend freq.
+-	 */
+-	if (boost_mode_flag) {
+-		boost_mode_flag = 0;
+-
+-		/* Current policy switch to suspend freq */
+-		info = policy->driver_data;
+-		pdev = info->parchdev;
+-		driver = pdev->phy_ops;
+-		mutex_lock(&info->pcluster->opp_mutex);
+-		driver->target_set(pdev, info->clu_id, 0);
+-		mutex_unlock(&info->pcluster->opp_mutex);
+-
+-		/* The other policy switch to suspend freq */
+-		cpu = cpumask_next_zero(-1, policy->cpus);
+-		info = sprd_cpufreq_info_lookup(cpu);
+-		if (IS_ERR_OR_NULL(info->pcluster))
+-			return 0;
+-		mutex_lock(&info->pcluster->opp_mutex);
+-		driver->target_set(pdev, info->clu_id, 0);
+-		mutex_unlock(&info->pcluster->opp_mutex);
+-	}
+-
+-	return cpufreq_generic_suspend(policy);
+-}
+-
+-static int sprd_hardware_cpufreq_resume(struct cpufreq_policy *policy)
+-{
+-	if (!strcmp(policy->governor->name, "userspace")) {
+-		pr_info("Do nothing for governor-%s\n", policy->governor->name);
+-		return 0;
+-	}
+-
+-	return cpufreq_generic_suspend(policy);
+ }
+ 
+ static struct cpufreq_driver sprd_hardware_cpufreq_driver = {
+@@ -939,8 +873,7 @@
+ 	.verify = sprd_hardware_cpufreq_table_verify,
+ 	.target_index = sprd_hardware_cpufreq_set_target_index,
+ 	.get = sprd_hardware_cpufreq_get,
+-	.suspend = sprd_hardware_cpufreq_suspend,
+-	.resume = sprd_hardware_cpufreq_resume,
++	.suspend = cpufreq_generic_suspend,
+ };
+ 
+ static int sprd_cpufreq_info_init(struct sprd_cpufreq_info *info, int cpu)
+@@ -1034,8 +967,6 @@
+ 	struct sprd_cpufreq_info *info;
+ 	int ret, cpu;
+ 
+-	boot_done_timestamp = jiffies + SPRD_CPUFREQ_BOOST_DURATION;
+-
+ 	global_cpufreq_info = devm_kcalloc(&pdev->dev, nr_cpu_ids,
+ 					   sizeof(struct sprd_cpufreq_info),
+ 					   GFP_KERNEL);

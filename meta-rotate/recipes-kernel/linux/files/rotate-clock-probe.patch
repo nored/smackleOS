@@ -1,0 +1,137 @@
+Keep UMS512 clock domains powered through provider registration.
+
+Based on thwonp/linux-mainline-sprd 8dd3fac9562f89065b6022a6dcfd32f13e8645d4.
+Take the runtime PM reference only around the registration loop. Balance
+the initial gate enable on probe errors and unbind as well as runtime idle.
+
+Upstream-Status: Inappropriate [Rotate clock domain policy]
+
+--- a/drivers/clk/sprd/common.h
++++ b/drivers/clk/sprd/common.h
+@@ -33,6 +33,7 @@
+ 	struct regmap	*regmap;
+ 	struct clk	*gate_clk;
+ 	bool		cache_enabled;
++	bool		gate_enabled;
+ };
+ 
+ static inline struct sprd_clk_common *
+--- a/drivers/clk/sprd/common.c
++++ b/drivers/clk/sprd/common.c
+@@ -37,6 +37,31 @@
+ 	}
+ }
+ 
++/* Runtime PM and devres own the same enable, never two independent ones. */
++static void sprd_clk_gate_put(void *arg)
++{
++	struct sprd_clk_drvdata *data = arg;
++
++	if (data->gate_enabled) {
++		clk_disable_unprepare(data->gate_clk);
++		data->gate_enabled = false;
++	}
++}
++
++static int sprd_clk_gate_get(struct sprd_clk_drvdata *data)
++{
++	int ret;
++
++	if (data->gate_enabled)
++		return 0;
++
++	ret = clk_prepare_enable(data->gate_clk);
++	if (!ret)
++		data->gate_enabled = true;
++
++	return ret;
++}
++
+ int sprd_clk_regmap_init(struct platform_device *pdev,
+ 			 const struct sprd_clk_desc *desc)
+ {
+@@ -47,8 +72,11 @@
+ 	struct regmap *regmap;
+ 	struct resource *res;
+ 	struct regmap_config reg_config = sprdclk_regmap_config;
++	int ret;
+ 
+ 	data = devm_kzalloc(&pdev->dev, sizeof(*data), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
+ 
+ 	if (of_property_present(node, "sprd,syscon")) {
+ 		regmap = syscon_regmap_lookup_by_phandle(node, "sprd,syscon");
+@@ -80,12 +108,17 @@
+ 	}
+ 
+ 	sprd_clk_set_regmap(desc, regmap);
+-	platform_set_drvdata(pdev, regmap);
+-
+-	data->gate_clk = devm_clk_get_optional_enabled(&pdev->dev, "enable");
++	data->gate_clk = devm_clk_get_optional(&pdev->dev, "enable");
+ 	if (IS_ERR(data->gate_clk))
+ 		return dev_err_probe(dev, PTR_ERR(data->gate_clk),
+ 				     "failed to get register gate clock\n");
++
++	ret = sprd_clk_gate_get(data);
++	if (ret)
++		return ret;
++	ret = devm_add_action_or_reset(dev, sprd_clk_gate_put, data);
++	if (ret)
++		return ret;
+ 
+ 	data->regmap = regmap;
+ 	platform_set_drvdata(pdev, data);
+@@ -127,7 +160,7 @@
+ {
+ 	struct sprd_clk_drvdata *data = dev_get_drvdata(dev);
+ 
+-	clk_disable_unprepare(data->gate_clk);
++	sprd_clk_gate_put(data);
+ 
+ 	return 0;
+ }
+@@ -137,7 +170,7 @@
+ 	struct sprd_clk_drvdata *data = dev_get_drvdata(dev);
+ 	int ret;
+ 
+-	ret = clk_prepare_enable(data->gate_clk);
++	ret = sprd_clk_gate_get(data);
+ 	if (ret) {
+ 		dev_err(dev, "failed to enable register gate clock: %d\n", ret);
+ 		return ret;
+--- a/drivers/clk/sprd/ums512-clk.c
++++ b/drivers/clk/sprd/ums512-clk.c
+@@ -2237,8 +2237,7 @@
+ 	 * and resumes the provider around prepare only when the provider
+ 	 * device has runtime PM enabled (mirrors ums9230_clk_probe).
+ 	 */
+-	pm_runtime_set_active(&pdev->dev);
+-	ret = devm_pm_runtime_enable(&pdev->dev);
++	ret = devm_pm_runtime_set_active_enabled(&pdev->dev);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2261,7 +2260,12 @@
+ 			dev_warn(&pdev->dev, "Failed to register reset controller\n");
+ 	}
+ 
+-	return sprd_clk_probe(&pdev->dev, desc->hw_clks);
++	/* Avoid one full domain power cycle per clock in the provider. */
++	pm_runtime_get_noresume(&pdev->dev);
++	ret = sprd_clk_probe(&pdev->dev, desc->hw_clks);
++	pm_runtime_put(&pdev->dev);
++
++	return ret;
+ }
+ 
+ static struct platform_driver ums512_clk_driver = {
+@@ -2269,6 +2273,7 @@
+ 	.driver	= {
+ 		.name	= "ums512-clk",
+ 		.of_match_table	= sprd_ums512_clk_ids,
++		.pm	= pm_ptr(&sprd_clk_pm_ops),
+ 	},
+ };
+ module_platform_driver(ums512_clk_driver);

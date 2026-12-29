@@ -1,0 +1,25 @@
+Let UMS512 select its own frequency floors during late frames and fast-forward.
+Upstream-Status: Inappropriate [Rotate kernel DVFS policy]
+
+--- a/diatom/port/pixel2.c
++++ b/diatom/port/pixel2.c
+@@ -1995,6 +1995,11 @@
+ 
+ void diatom_port_fast_clock(bool cpu, bool gpu)
+ {
++#ifdef RK_KERNEL_DVFS
++	/* The Rotate's two CPU policies and Panfrost have their own governors. */
++	(void)cpu;
++	(void)gpu;
++#else
+ 	static bool said;
+ 	static int gpu_held = -1;
+ 	bool ok = diatom_cpufreq_hold_top(cpu);
+@@ -2019,6 +2024,7 @@
+ 		if (!diatom_power_hold_gpu(&PX2_POWER, gpu))
+ 			diatom_port_log(DIATOM_LOG_WARN, RK_PORT ": could not set the GPU's lowest clock");
+ 	}
++#endif
+ }
+ 
+ /* The ceilings for a power level (PX2_POWER above), written when the level

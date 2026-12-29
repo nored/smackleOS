@@ -1,0 +1,23 @@
+#!/bin/sh
+# The process already owns both devices. Never reopen them during SysV startup.
+set -eu
+case "${1:-}" in
+start|status)
+    read -r pid < /dev/.rotate-keeper.pid
+    case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+    test "$(cat "/proc/$pid/comm")" = rotate-keeper
+    ap=0 pmic=0
+    for n in 0 1; do
+        dir=/sys/class/watchdog/watchdog$n
+        test "$(cat "$dir/state")" = active
+        case "$(cat "$dir/identity")" in
+            "Spreadtrum Watchdog Timer") ap=1 ;;
+            "Spreadtrum SC27xx PMIC Watchdog") pmic=1 ;;
+            *) exit 1 ;;
+        esac
+    done
+    test "$ap$pmic" = 11
+    ;;
+stop) : ;; # Keep feeding through shutdown until the system stops processes.
+*) exit 2 ;;
+esac

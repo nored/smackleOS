@@ -1,0 +1,22 @@
+#!/bin/bash
+# Keep a small progress trace, even during long do_compile tasks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+docker exec -i oe-sd-probe bash -s <<'SH'
+cd /work/sd-probe || exit 1
+while :; do
+    date -u '+%FT%TZ'
+    df -Pk /work | awk 'NR==2{print int($4/1048576) " GiB free"}'
+    awk '/MemAvailable:/{print int($2/1024) " MiB available"}' /proc/meminfo
+    ps -eo comm= | awk '/^cc1|^clang|^aarch64.*gcc$/{n++}END{print n+0 " compiler processes"}'
+    ls -Lt tmp/work/*/*/*/temp/log.do_* 2>/dev/null | grep -vE '\.[0-9]+$' | head -3 |
+    (first=1
+    while read -r log; do
+        age=$(($(date +%s) - $(stat -Lc %Y "$log")))
+        printf '%s %s bytes age %ss\n' "$log" "$(stat -Lc %s "$log")" "$age"
+        if test "$first" = 1 && test "$age" -gt 180; then echo "No recent task log. Inspect active processes."; fi
+        first=0
+    done)
+    sleep 25
+done
+SH

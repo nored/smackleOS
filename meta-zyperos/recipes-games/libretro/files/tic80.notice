@@ -1,0 +1,1 @@
+| `tic80_libretro.so` | TIC-80 | MIT | https://github.com/nesbox/TIC-80 at b3dbd59 (v1.4.1), its libretro core with its language runtimes, plus ZyperOS's `mk/patches/tic80-no-state.patch`; built by `mk/build-tic80.sh` |

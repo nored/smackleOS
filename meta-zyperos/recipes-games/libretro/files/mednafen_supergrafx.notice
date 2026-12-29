@@ -1,0 +1,1 @@
+| `mednafen_supergrafx_libretro.so` | TurboGrafx-16 and CD, and the SuperGrafx (the second core) | GPL-2.0 (Mednafen-derived) | https://github.com/libretro/beetle-supergrafx-libretro at 9c11dcd (Beetle SuperGrafx v1.29.0), its libretro core, with libretro-common's CHD reader (MIT); built by `mk/build-small-cores.sh`, not the buildbot |

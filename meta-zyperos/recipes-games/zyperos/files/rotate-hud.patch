@@ -1,0 +1,62 @@
+Read the UMS512 CPU and GPU temperature sensors by name.
+Upstream-Status: Inappropriate [device-specific thermal zone inventory]
+
+--- a/diatom/port/hud_host.h
++++ b/diatom/port/hud_host.h
+@@ -56,33 +56,37 @@
+ 	return v;
+ }
+ 
+-/* The chip's hotter zone, in degrees: the SoC's and the GPU's thermal
+- * zones, found by their names once, as the launcher's plat_chip_temp */
++/* Keep the paths of all matching sensors. Scan only when the HUD
++ * requests temperature and retry if no sensor was ready. */
+ static int hud_temp_c(void)
+ {
+-	static char zone[2][48];
+-	static int nzones = -1;
+-	int best = -1, v, i;
++	static char zone[ROTATE_ZONE_SCAN][64];
++	static int nzones;
++	int best = -1;
+ 
+-	if (nzones < 0) {
+-		nzones = 0;
+-		for (i = 0; i < 8 && nzones < 2; i++) {
++	if (!nzones) {
++		for (int i = 0; i < ROTATE_ZONE_SCAN; ++i) {
+ 			char path[64], type[32] = "";
+-			int fd;
+-			ssize_t n;
+-
+ 			snprintf(path, sizeof path, "/sys/class/thermal/thermal_zone%d/type", i);
+-			if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0) continue;
+-			n = read(fd, type, sizeof type - 1);
++			int fd = open(path, O_RDONLY | O_CLOEXEC);
++			if (fd < 0) continue;
++			ssize_t n = read(fd, type, sizeof type - 1);
+ 			close(fd);
+-			type[n > 0 ? n : 0] = 0;
+-			if (strncmp(type, HUD_ZONE_A, sizeof HUD_ZONE_A - 1) && strncmp(type, HUD_ZONE_B, sizeof HUD_ZONE_B - 1)) continue;
+-			snprintf(zone[nzones++], sizeof zone[0], "/sys/class/thermal/thermal_zone%d/temp", i);
++			if (n <= 0) continue;
++			type[strcspn(type, "\n")] = 0;
++			for (int k = 0; rotate_zones[k]; ++k) {
++				if (strcmp(type, rotate_zones[k])) continue;
++				snprintf(zone[nzones++], sizeof zone[0], "/sys/class/thermal/thermal_zone%d/temp", i);
++				break;
++			}
+ 		}
+ 	}
+-	for (i = 0; i < nzones; i++)
+-		if ((v = read_int(zone[i])) > best) best = v;
+-	return best < 0 ? -1 : (best + 500) / 1000;
++	for (int i = 0; i < nzones; ++i) {
++		int v = read_int(zone[i]);
++		if (v > best) best = v;
++	}
++	if (best < 0) nzones = 0;
++	return best < 0 ? -1 : best / 1000;
+ }
+ 
+ /* Busy against idle since the last time it was asked, from /proc/stat's

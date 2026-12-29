@@ -1,0 +1,16 @@
+Match the release's archive version in both CMake invocations. Never
+include a parent checkout, branch name or dirty status in the core.
+
+Upstream-Status: Inappropriate [reproducible archive build]
+
+--- a/version.cmake
++++ b/version.cmake
+@@ -8,7 +8,7 @@
+ set(LIB_VERSION_STRING ${LIB_VERSION_MAJOR}.${LIB_VERSION_MINOR}.${LIB_VERSION_PATCH})
+ set(SUMMARY "${PROJECT_NAME} Game Boy Advance Emulator")
+ 
+-find_program(GIT git)
++set(SKIP_GIT ON)
+ if(GIT AND NOT SKIP_GIT)
+ 	execute_process(COMMAND ${GIT} describe --always --abbrev=40 --dirty WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE GIT_COMMIT ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+ 	execute_process(COMMAND ${GIT} describe --always --dirty WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE GIT_COMMIT_SHORT ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)

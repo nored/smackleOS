@@ -1,0 +1,385 @@
+Coordinate game checkpoints, audio and input with Rotate deep sleep.
+Upstream-Status: Inappropriate [device-specific integration]
+
+--- a/diatom/src/diatom.h
++++ b/diatom/src/diatom.h
+@@ -670,6 +670,10 @@
+  *
+  * -1 to unregister. */
+ void diatom_proto_wake_fd(int fd);
++void rotate_sleep_watch(int fd);
++bool rotate_sleep_requested(void);
++bool diatom_save_checkpoint(bool inside_frame);
++void rotate_audio_sleep(bool park);
+ 
+ /* An fd polled alongside the socket for its owner, unlike the wake fd: once
+  * it has something to read (or its end), the poll that sees it returns as
+--- a/diatom/src/save.c
++++ b/diatom/src/save.c
+@@ -119,7 +119,9 @@
+ static pthread_t       g_writer;
+ static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
+-static bool            g_pending, g_stop, g_running;
++static bool            g_pending, g_stop, g_running, g_card_busy;
++static pthread_cond_t  g_card_idle = PTHREAD_COND_INITIALIZER;
++static bool            g_defer_rtc;
+ /* The last write in play failed, so the shadow is not what the card has: the
+  * writer says it, and the save is written again though the game changed
+  * nothing since. Atomic: the frame thread looks at it without the lock. */
+@@ -604,6 +606,7 @@
+ 			pthread_cond_wait(&g_cv, &g_mx);
+ 		if (g_stop && !g_pending) break;
+ 		g_pending = false;
++		g_card_busy = true;
+ 		/* The two copies change places, so a save made while the card is busy
+ 		 * with this one - a card can stop for longer than the interval - goes
+ 		 * into the other, and is written next */
+@@ -621,6 +624,8 @@
+ 		else tell();
+ 
+ 		pthread_mutex_lock(&g_mx);
++		g_card_busy = false;
++		pthread_cond_broadcast(&g_card_idle);
+ 	}
+ 	pthread_mutex_unlock(&g_mx);
+ 	return arg;
+@@ -1065,6 +1070,10 @@
+ 	static unsigned frame;
+ 	uint64_t every;
+ 
++	if (g_defer_rtc) {
++		g_defer_rtc = false;
++		if (!rtc_flush()) logf_(DIATOM_LOG_ERROR, "save: deferred clock write failed");
++	}
+ 	if (g_late_core && ++g_late_ticks % LATE_EVERY == 0) late_look();
+ 	if (!g_sram_size || !g_running) return;
+ 	if (++frame % LOOK_EVERY) return;
+@@ -1095,6 +1104,29 @@
+ 	logf_(DIATOM_LOG_INFO, "save: flushed %zu bytes to %s",
+ 	      g_sram_size, g_sram_path);
+ 	return true;
++}
++
++/* The frame thread is the sole producer. Wait for the worker's active
++ * write AND any second copy still queued, then flush the newest bytes.
++ * Keep the writer and game alive across suspend. */
++bool diatom_save_checkpoint(bool inside_frame)
++{
++	if (!inside_frame && g_late_core) late_look();
++	pthread_mutex_lock(&g_mx);
++	while (g_card_busy || g_pending) pthread_cond_wait(&g_card_idle, &g_mx);
++	pthread_mutex_unlock(&g_mx);
++	bool ram_ok = srm_flush();
++	/* The link hold callback is inside retro_run. Only use the existing
++	 * RAM pointer there. Read the core clock at the next frame boundary. */
++	g_defer_rtc = inside_frame && g_rtc_core;
++	bool rtc_ok = inside_frame || rtc_flush();
++	if (!ram_ok) {
++		__atomic_store_n(&g_refused, 1, __ATOMIC_RELEASE);
++		tell();
++	} else {
++		g_told = false;
++	}
++	return ram_ok && rtc_ok;
+ }
+ 
+ bool diatom_save_shutdown(void)
+@@ -1122,6 +1154,7 @@
+ 	g_refused = 0;                  /* this game's, written or not */
+ 	g_late_core = NULL;
+ 	g_rtc_core = NULL;
++	g_defer_rtc = false;
+ 	g_rtc_kind = GBCLOCK_RAW;
+ 	return rtc_ok && !g_failed;
+ }
+--- a/diatom/src/proto.c
++++ b/diatom/src/proto.c
+@@ -56,6 +56,27 @@
+ static int  g_wake   = -1;   /* see diatom_proto_wake_fd */
+ static int  g_watch  = -1;   /* see diatom_proto_watch_fd */
+ static bool g_watch_ready;
++static int rotate_listener = -1;
++static bool rotate_ready;
++
++void rotate_sleep_watch(int fd)
++{
++	rotate_listener = fd;
++	rotate_ready = false;
++}
++
++bool rotate_sleep_requested(void)
++{
++	if (rotate_listener < 0) return false;
++	if (g_listen < 0) {
++		/* Standalone session without the launcher's regular poll. */
++		struct pollfd p = {rotate_listener, POLLIN, 0};
++		return poll(&p, 1, 0) == 1 && (p.revents & POLLIN);
++	}
++	bool ready = rotate_ready;
++	rotate_ready = false;
++	return ready;
++}
+ static char g_path[256];
+ static char g_in[4096];      /* accumulates until a newline arrives */
+ static size_t g_used;
+@@ -454,7 +475,8 @@
+ 
+ diatom_msg_kind diatom_proto_poll(diatom_msg *out, int timeout_ms, bool running)
+ {
+-	struct pollfd p[4];
++	struct pollfd p[5];
++	int si = -1;
+ 	int n = 0, li = -1, ci = -1, wi = -1, xi = -1;
+ 	ssize_t got;
+ 
+@@ -472,7 +494,11 @@
+ 	if (g_wake >= 0) { p[n].fd = g_wake;  p[n].events = POLLIN; wi = n++; }
+ 	if (g_watch >= 0 && !g_watch_ready) { p[n].fd = g_watch; p[n].events = POLLIN; xi = n++; }
+ 
++	if (rotate_listener >= 0) {
++		p[n].fd = rotate_listener; p[n].events = POLLIN; si = n++;
++	}
+ 	if (poll(p, (nfds_t)n, timeout_ms) <= 0) return DIATOM_MSG_NONE;
++	if (si >= 0 && (p[si].revents & POLLIN)) rotate_ready = true;
+ 
+ 	/* Its bytes are its owner's: only noted, and no longer watched */
+ 	if (xi >= 0 && (p[xi].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
+--- a/diatom/port/pixel2.c
++++ b/diatom/port/pixel2.c
+@@ -1449,6 +1449,30 @@
+ 	return ok;
+ }
+ 
++/* Release the PCM before system suspend. Discard pre-sleep samples
++ * and use the selected output again, with the same fallback as SETAUDIO. */
++void rotate_audio_sleep(bool park)
++{
++	static bool reopen;
++	pthread_mutex_lock(&g_audio_dev_mx);
++	if (park) {
++		reopen = g_audio != 0;
++		if (g_audio) {
++			SDL_ClearQueuedAudio(g_audio);
++			SDL_CloseAudioDevice(g_audio);
++			g_audio = 0;
++		}
++	} else if (reopen) {
++		reopen = false;
++		if (!audio_open(g_audio_dev)) {
++			g_audio_dev[0] = 0;
++			if (!audio_open(NULL))
++				diatom_port_log(DIATOM_LOG_ERROR, "audio: cannot restore PCM after sleep");
++		}
++	}
++	pthread_mutex_unlock(&g_audio_dev_mx);
++}
++
+ void diatom_port_audio_get(char *out, size_t cap)
+ {
+ 	pthread_mutex_lock(&g_audio_dev_mx);
+@@ -1744,6 +1768,8 @@
+ {
+ 	struct input_event ev[32];
+ 
++	g_buttons = 0;
++
+ 	memset(&board_events, 0, sizeof board_events);
+ 	while (g_pad_fd >= 0 && read(g_pad_fd, ev, sizeof ev) > 0) { }
+ 	while (g_keys_fd >= 0 && read(g_keys_fd, ev, sizeof ev) > 0) { }
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -10,6 +10,10 @@
+  * order that varies, so presenting from the callback means committing to a
+  * frame before knowing how much audio it produced.
+  */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include "rotate-sleep.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -126,7 +130,7 @@
+ static bool game_msg(const diatom_msg *m);
+ static void hotkeys_set(const char *spec, bool say);
+ static void menu_button_live(const char *word, const char *mark);
+-static void bg_report(bool wait, bool apply);
++static bool bg_report(bool wait, bool apply);
+ static void levels_forget(void);
+ static void apply_display(int mode, diatom_filter filter);
+ static void load_refused(void);
+@@ -1637,6 +1641,44 @@
+ 	return v;
+ }
+ 
++static struct rs_game rotate_game = {-1, -1};
++
++/* A linked peer's pause can arrive inside retro_run. Do not call the
++ * core again until it has returned from that frame. */
++static bool rotate_checkpoint(bool in_frame, uint64_t *park_at)
++{
++	if (!rotate_sleep_requested()) return false;
++	int peer = rs_peer(rotate_game.listener);
++	if (peer < 0) return false;
++	if (g_terminate) {
++		rs_park(peer, false);
++		return false;
++	}
++	if (park_at) *park_at = diatom_port_now_us();
++	if (!g_paused && !in_frame) {
++		if (g_core->link_pause) g_core->link_pause(true);
++		diatom_rumble_hold(true);
++	}
++	rt_close();
++	bool state_ok = in_frame || bg_report(true, true);
++	bool saved = diatom_save_checkpoint(in_frame);
++	if (!saved || !state_ok) fprintf(stderr, "diatom: sleep checkpoint failed\n");
++	rotate_audio_sleep(true);
++	rs_park(peer, saved && state_ok && !g_terminate);
++	uint64_t released = diatom_port_now_us();
++	rotate_audio_sleep(false);
++	diatom_port_input_reset();
++	idle_restart();
++	if (!g_paused && !in_frame) {
++		diatom_rumble_hold(false);
++		if (g_core->link_pause) g_core->link_pause(false);
++	}
++	fprintf(stderr, "diatom: checkpoint=%d paused=%d link_hold=%d restore_us=%llu\n",
++	        saved && state_ok, g_paused, in_frame,
++	        (unsigned long long)(diatom_port_now_us() - released));
++	return true;
++}
++
+ /* `in_frame` for the Link Cable's holds (link_hold): the game is held
+  * inside its frame, not between frames; with a `link_fd` (>= 0) until that
+  * socket has something to read, said to the launcher as LINKBACK, which
+@@ -1692,6 +1734,7 @@
+ 	while (!g_terminate) {
+ 		diatom_msg m;
+ 		diatom_msg_kind k = diatom_proto_poll(&m, -1, false);
++		if (k == DIATOM_MSG_NONE) rotate_checkpoint(in_frame, NULL);
+ 
+ 		/* The other game goes on (its GO is there), or the link ended (its
+ 		 * socket cut, closed): once, and the launcher's RESUME follows */
+@@ -2712,7 +2755,7 @@
+ 
+ /* A job that ended, said: `wait` for one in flight, and `apply` a load to the
+  * game - not to one that is ending, which takes no state. */
+-static void bg_report(bool wait, bool apply)
++static bool bg_report(bool wait, bool apply)
+ {
+ 	char path[1024];
+ 	bool ok;
+@@ -2720,7 +2763,7 @@
+ 	switch (diatom_state_bg_poll(g_core, wait, apply, path, sizeof path, &ok)) {
+ 	case DIATOM_BG_SAVE:
+ 		diatom_proto_send(ok ? "SAVED\tpath=%s" : "ERROR\tcode=save_failed\tmsg=%s", path);
+-		break;
++		return ok;
+ 	case DIATOM_BG_LOAD:
+ 		if (apply && ok) diatom_rumble_forget();
+ 		/* A state may carry the core's codes away: handed again */
+@@ -2732,6 +2775,7 @@
+ 	default:
+ 		break;
+ 	}
++	return true;
+ }
+ 
+ static bool game_msg(const diatom_msg *m)
+@@ -3187,6 +3231,7 @@
+ 
+ 		if (g_terminate) return false;
+ 		k = diatom_proto_poll(&m, -1, true);
++		if (k == DIATOM_MSG_NONE) rotate_checkpoint(false, NULL);
+ 		if (k == DIATOM_MSG_PAUSE) break;
+ 		if (k == DIATOM_MSG_STOP) return false;
+ 		if (k == DIATOM_MSG_QUIT) {
+@@ -3744,6 +3789,32 @@
+ 	while (!diatom_port_should_quit() && !g_terminate && !stop && !diatom_env_core_quit() &&
+ 	       (sn->limit <= 0 || frames < sn->limit)) {
+ 		uint64_t now;
++
++		uint64_t park_at;
++		if (rotate_checkpoint(false, &park_at)) {
++			if (g_terminate) break;
++			diatom_audio_prime();
++			diatom_env_input_poll();
++			prev_buttons = held_at_entry = diatom_env_input_state();
++			(void)diatom_env_pressed();
++			sel_reset(prev_buttons);
++			menu_armed = menu_chorded = false;
++			stick_hold = sel_took = 0;
++			sty_wait = prev_buttons;
++			if (g_dual && sty_on()) sty_frame(0, false);
++			diatom_env_suppress(held_at_entry | (g_dual ? scr_own_keys(sty_on()) : 0));
++			uint64_t resumed_at = diatom_port_now_us();
++			paused_us += resumed_at - park_at;
++			next_us = (double)resumed_at;
++			fast_sound_t = g_turn_sound = 0;
++			sound_debt_us = 0.0;
++			late_row = steady_left = 0;
++			g_power_calm_us = resumed_at + 1000000;
++			flipwatch_begin(&fw, diatom_port_refreshes_missed(), resumed_at);
++			emumeter_rebase(&em, frames,
++			                __atomic_load_n(&g_sound_made, __ATOMIC_RELAXED), g_pictures,
++			                resumed_at - t_start > paused_us ? resumed_at - t_start - paused_us : 0);
++		}
+ 
+ 		/* At 1x a turn of this loop is one core frame and one pacing period.
+ 		 * Fast, a turn covers TWO periods and is drawn once: presenting costs
+@@ -4757,8 +4828,16 @@
+ 	/* Off for every game until the launcher asks (player2.h) */
+ 	p2_set(false, 0, 0);
+ 	diatom_input_set_same(false);
++	if (!rs_start(&rotate_game)) {
++		diatom_proto_send("ERROR\tcode=sleep_setup\tmsg=Cannot register game for suspend");
++		g_phase = PHASE_IDLE;
++		return 1;
++	}
++	rotate_sleep_watch(rotate_game.listener);
+ 	rc = run_session_inner(sn);
+ 	rt_close();
++	rotate_sleep_watch(-1);
++	rs_end(&rotate_game);
+ 	diatom_now_end();
+ 	/* The game is unloaded and the launcher has its EXIT: what the game
+ 	 * freed goes back to the system (heap.h) */
+--- a/diatom/test/savegames_test.c
++++ b/diatom/test/savegames_test.c
+@@ -194,9 +194,21 @@
+ 	memset(card[i].b, 0x66, n);
+ 	check(comes_true(file_is, i), "MENU while the card is busy: what the game saved last is written after it");
+ 
++	/* Leave one copy on the card thread, one pending and a third
++	 * change still in core memory when the sleep request comes in. */
++	saves_now(0x71, n);
++	check(comes_true(is_half_way, 5), "sleep with a busy writer");
++	saves_now(0x72, n);
++	memset(ram, 0x73, n);
++	__atomic_store_n(&let, 7, __ATOMIC_SEQ_CST);
++	check(diatom_save_checkpoint(false), "sleep checkpoint");
++	memset(card[i].b, 0x73, n);
++	check(file_is(i), "the sleep checkpoint waited for the newest save");
++	check(g_running, "the writer is still running after sleep");
++
+ 	/* Left while the card still writes */
+ 	saves_now(0x33, n);
+-	comes_true(is_half_way, 5);
++	comes_true(is_half_way, 8);
+ 	saves_now(0x44, n);
+ 	__atomic_store_n(&slow, false, __ATOMIC_SEQ_CST);
+ 	__atomic_store_n(&let, 1000, __ATOMIC_SEQ_CST);
+--- a/diatom/test/savetail_test.c
++++ b/diatom/test/savetail_test.c
+@@ -1498,7 +1498,9 @@
+ 	check(fulls == was, "a full card and a game that writes its RAM all the time: not tried every second");
+ 	later += 3;
+ 	check(refused(0), "but after ten");
++	check(!diatom_save_checkpoint(false), "a full card refuses the sleep checkpoint");
+ 	room = -1;
++	check(diatom_save_checkpoint(false), "the next checkpoint retries the save");
+ 	diatom_save_shutdown();
+ 	check(is_saved(n, n), "and written once there is room");
+ }

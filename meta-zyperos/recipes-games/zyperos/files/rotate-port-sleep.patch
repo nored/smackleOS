@@ -1,0 +1,39 @@
+Subject: [PATCH] Join the standalone freezer before starting a port
+
+Upstream-Status: Inappropriate [RG Rotate sleep ownership]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -569,6 +569,24 @@
+ 		       "$PORTMASTER/pylibs/harbourmaster/info.py" && return 0
+ 	python3 -I "$ZYPEROS_DIR/portmaster/pm-fix.py" "$PORTMASTER" >> "$LOG" 2>&1
+ }
++# Run only in the Bash subshell that will exec setsid. Writing zero
++# moves this process, including the later execs and their descendants.
++# The shared lock serializes new membership with the power service.
++rotate_join_port() {
++	local saved_mask
++	saved_mask=$(umask)
++	umask 077
++	{
++		flock -s -w 15 8 &&
++		[ "$(cat /sys/fs/cgroup/rotate-port/cgroup.freeze)" = 0 ] &&
++		printf '0\n' > /sys/fs/cgroup/rotate-port/cgroup.procs
++	} 8>>/run/rotate-diatom.lock || {
++		echo "port: failed to join suspend group" >&2
++		return 1
++	}
++	umask "$saved_mask"
++}
++
+ run_port() {
+ 	local pid i
+ 	if [ ! -x "$PORT_ROOT" ]; then
+@@ -803,6 +821,7 @@
+ 		  if [ -n "$eqcfg" ]; then
+ 			export ALSA_CONFIG_PATH=${ALSA_CONFIG_PATH:-/usr/share/alsa/alsa.conf}:$eqcfg
+ 		  fi &&
++		  rotate_join_port &&
+ 		  ZYPEROS_DISPLAY=$disp SDL_RENDER_DRIVER=opengles2 exec setsid $root /bin/bash "$1" ${2:+"$2"} ) >> "$LOG" 2>&1 &
+ 		PORT_PID=$!
+ 		if [ -n "$ROTATE_STOP" ]; then port_end; fi

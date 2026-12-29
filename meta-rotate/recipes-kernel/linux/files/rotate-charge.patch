@@ -1,0 +1,499 @@
+Subject: [PATCH] Restore guarded AW32257 sink operation after USB host mode
+
+Use the board battery's existing operating range and hysteresis. Keep CE
+inhibited until the sensor and programmed limits are known. Serialize
+role changes with the guard and distinguish a latched fault from leaving
+boost. Never wait for timer work to finish from inside its own callback.
+Convert the FGU's thermistor value to Celsius for resistance lookup only.
+
+Upstream-Status: Inappropriate [Rotate board policy and vendor drivers]
+
+--- a/drivers/power/supply/sc27xx_fuel_gauge.c
++++ b/drivers/power/supply/sc27xx_fuel_gauge.c
+@@ -129,6 +129,7 @@
+ 	int boot_volt;
+ 	int table_len;
+ 	int resist_table_len;
++	bool ready;
+ 	int temp_table_len;
+ 	struct sc27xx_fgu_temp_point *temp_table;
+ 	int cur_1000ma_adc;
+@@ -530,6 +531,9 @@
+ 		if (ret)
+ 			return ret;
+ 
++		/* The board NTC reports tenths, the resistance table whole C. */
++		if (data->temp_table_len)
++			temp = DIV_ROUND_CLOSEST(temp, 10);
+ 		resistance = power_supply_temp2resist_simple(data->resist_table,
+ 						data->resist_table_len, temp);
+ 		resistance = data->internal_resist * resistance / 100;
+@@ -703,6 +707,10 @@
+ 	struct sc27xx_fgu_data *data = power_supply_get_drvdata(psy);
+ 	int ret = 0;
+ 	int value;
++
++	/* Power supply registration precedes ADC and NTC initialization. */
++	if (!smp_load_acquire(&data->ready))
++		return -ENODATA;
+ 
+ 	mutex_lock(&data->lock);
+ 
+@@ -1398,6 +1406,8 @@
+ 		return ret;
+ 	}
+ 
++	smp_store_release(&data->ready, true);
++	power_supply_changed(data->battery);
+ 	return 0;
+ }
+ 
+@@ -1431,8 +1441,8 @@
+ 	 * If we are charging, then no need to enable the FGU interrupts to
+ 	 * adjust the battery capacity.
+ 	 */
+-	if (status != POWER_SUPPLY_STATUS_NOT_CHARGING &&
+-	    status != POWER_SUPPLY_STATUS_DISCHARGING)
++	if (status == POWER_SUPPLY_STATUS_CHARGING ||
++	    status == POWER_SUPPLY_STATUS_FULL)
+ 		return 0;
+ 
+ 	ret = regmap_update_bits(data->regmap, data->base + SC27XX_FGU_INT_EN,
+--- a/drivers/power/supply/bq2415x_charger.c
++++ b/drivers/power/supply/bq2415x_charger.c
+@@ -16,6 +16,7 @@
+  */
+ 
+ #include <linux/kernel.h>
++#include <linux/mutex.h>
+ #include <linux/module.h>
+ #include <linux/param.h>
+ #include <linux/err.h>
+@@ -192,7 +193,8 @@
+ 	char *name;
+ 	/* Charge temperature guard; see bq2415x_temp_work(). */
+ 	struct delayed_work temp_work;
+-	struct power_supply *fuel_gauge;
++	struct mutex role_lock;
++	bool removing;
+ 	int temp_min;		/* deci-celsius, INT_MIN if unconstrained */
+ 	int temp_max;		/* deci-celsius, INT_MAX if unconstrained */
+ 	bool temp_blocked;	/* charging currently inhibited on temperature */
+@@ -238,6 +240,8 @@
+ 
+ 	if (ret < 0)
+ 		return ret;
++	if (ret != ARRAY_SIZE(msg))
++		return -EIO;
+ 
+ 	return val;
+ }
+@@ -540,7 +544,8 @@
+ {
+ 	bq2415x_i2c_write(bq, BQ2415X_REG_CURRENT, BQ2415X_RESET_CURRENT);
+ 	bq2415x_i2c_write(bq, BQ2415X_REG_VOLTAGE, BQ2415X_RESET_VOLTAGE);
+-	bq2415x_i2c_write(bq, BQ2415X_REG_CONTROL, BQ2415X_RESET_CONTROL);
++	bq2415x_i2c_write(bq, BQ2415X_REG_CONTROL, BQ2415X_RESET_CONTROL |
++			 (bq->chip == AW32257 ? BIT(BQ2415X_BIT_CE) : 0));
+ 	bq2415x_i2c_write(bq, BQ2415X_REG_STATUS, BQ2415X_RESET_STATUS);
+ 	bq->timer_error = NULL;
+ }
+@@ -770,9 +775,17 @@
+ /* set default values of all properties */
+ static int bq2415x_set_defaults(struct bq2415x_device *bq)
+ {
+-	bq2415x_exec_command(bq, BQ2415X_BOOST_MODE_DISABLE);
+-	bq2415x_exec_command(bq, BQ2415X_CHARGER_DISABLE);
+-	bq2415x_exec_command(bq, BQ2415X_CHARGE_TERMINATION_DISABLE);
++	int ret;
++
++	ret = bq2415x_exec_command(bq, BQ2415X_CHARGER_DISABLE);
++	if (ret < 0)
++		return ret;
++	ret = bq2415x_exec_command(bq, BQ2415X_BOOST_MODE_DISABLE);
++	if (ret < 0)
++		return ret;
++	ret = bq2415x_exec_command(bq, BQ2415X_CHARGE_TERMINATION_DISABLE);
++	if (ret < 0)
++		return ret;
+ 
+ 	bq2415x_set_default_value(bq, current_limit);
+ 	bq2415x_set_default_value(bq, weak_battery_voltage);
+@@ -781,14 +794,47 @@
+ 	if (bq->init_data.resistor_sense > 0) {
+ 		bq2415x_set_default_value(bq, charge_current);
+ 		bq2415x_set_default_value(bq, termination_current);
+-		bq2415x_exec_command(bq, BQ2415X_CHARGE_TERMINATION_ENABLE);
+-	}
+-
+-	bq2415x_exec_command(bq, BQ2415X_CHARGER_ENABLE);
++		ret = bq2415x_exec_command(bq, BQ2415X_CHARGE_TERMINATION_ENABLE);
++		if (ret < 0)
++			return ret;
++	}
++
++	if (bq->chip == AW32257)
++		return 0; /* Only temp_work can enable the Rotate sink. */
++	return bq2415x_exec_command(bq, BQ2415X_CHARGER_ENABLE);
++}
++
++/**** charger mode functions ****/
++
++/* The Rotate has no charger notifier. TCPM requesting boost off means
++ * return to the guarded sink state. A fatal timer fault latches OFF.
++ */
++static int aw32257_role(struct bq2415x_device *bq, enum bq2415x_mode mode)
++{
++	int ret;
++
++	guard(mutex)(&bq->role_lock);
++	if (bq->removing)
++		return -ENODEV;
++	if (bq->mode == BQ2415X_MODE_OFF && mode != BQ2415X_MODE_OFF)
++		return -EIO;
++
++	bq->mode = BQ2415X_MODE_OFF;
++	ret = bq2415x_exec_command(bq, BQ2415X_CHARGER_DISABLE);
++	if (ret < 0) {
++		bq2415x_exec_command(bq, BQ2415X_BOOST_MODE_DISABLE);
++		return ret;
++	}
++	ret = bq2415x_exec_command(bq, mode == BQ2415X_MODE_BOOST ?
++				   BQ2415X_BOOST_MODE_ENABLE : BQ2415X_BOOST_MODE_DISABLE);
++	if (ret < 0)
++		return ret;
++
++	bq->mode = mode;
++	if (mode != BQ2415X_MODE_BOOST && mode != BQ2415X_MODE_OFF)
++		mod_delayed_work(system_freezable_wq, &bq->temp_work, 0);
+ 	return 0;
+ }
+-
+-/**** charger mode functions ****/
+ 
+ /* set charger mode */
+ static int bq2415x_set_mode(struct bq2415x_device *bq, enum bq2415x_mode mode)
+@@ -796,6 +842,9 @@
+ 	int ret = 0;
+ 	int charger = 0;
+ 	int boost = 0;
++
++	if (bq->chip == AW32257)
++		return aw32257_role(bq, mode);
+ 
+ 	if (mode == BQ2415X_MODE_BOOST)
+ 		boost = 1;
+@@ -869,7 +918,8 @@
+ {
+ 	struct bq2415x_device *bq = rdev_get_drvdata(rdev);
+ 
+-	return bq2415x_set_mode(bq, BQ2415X_MODE_OFF);
++	return bq2415x_set_mode(bq, bq->chip == AW32257 ?
++				BQ2415X_MODE_NONE : BQ2415X_MODE_OFF);
+ }
+ 
+ static int bq2415x_vbus_is_enabled(struct regulator_dev *rdev)
+@@ -984,6 +1034,12 @@
+ 
+ /**** timer functions ****/
+ 
++/* No transactions on a suspended I2C bus. */
++static struct workqueue_struct *bq2415x_queue(struct bq2415x_device *bq)
++{
++	return bq->chip == AW32257 ? system_freezable_wq : system_percpu_wq;
++}
++
+ /* enable/disable auto resetting chip timer */
+ static void bq2415x_set_autotimer(struct bq2415x_device *bq, int state)
+ {
+@@ -997,7 +1053,7 @@
+ 	bq->autotimer = state;
+ 
+ 	if (state) {
+-		schedule_delayed_work(&bq->work, BQ2415X_TIMER_TIMEOUT * HZ);
++		queue_delayed_work(bq2415x_queue(bq), &bq->work, BQ2415X_TIMER_TIMEOUT * HZ);
+ 		bq2415x_exec_command(bq, BQ2415X_TIMER_RESET);
+ 		bq->timer_error = NULL;
+ 	} else {
+@@ -1015,8 +1071,9 @@
+ 	dev_err(bq->dev, "%s\n", msg);
+ 	if (bq->automode > 0)
+ 		bq->automode = 0;
++	/* Called from work itself. All callers return without requeueing. */
++	WRITE_ONCE(bq->autotimer, 0);
+ 	bq2415x_set_mode(bq, BQ2415X_MODE_OFF);
+-	bq2415x_set_autotimer(bq, 0);
+ }
+ 
+ /* delayed work function for auto resetting chip timer */
+@@ -1127,7 +1184,7 @@
+ 		}
+ 	}
+ 
+-	schedule_delayed_work(&bq->work, BQ2415X_TIMER_TIMEOUT * HZ);
++	queue_delayed_work(bq2415x_queue(bq), &bq->work, BQ2415X_TIMER_TIMEOUT * HZ);
+ }
+ 
+ /**** power supply interface code ****/
+@@ -1559,6 +1616,18 @@
+ 	return sysfs_emit(buf, "%d\n", ret);
+ }
+ 
++static ssize_t charge_enabled_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct bq2415x_device *bq = power_supply_get_drvdata(dev_to_psy(dev));
++	int ret = bq2415x_exec_command(bq, BQ2415X_CHARGER_STATUS);
++
++	if (ret < 0)
++		return ret;
++	return sysfs_emit(buf, "%d\n", ret);
++}
++static DEVICE_ATTR_RO(charge_enabled);
++
+ static DEVICE_ATTR(current_limit, S_IWUSR | S_IRUGO,
+ 		bq2415x_sysfs_show_limit, bq2415x_sysfs_set_limit);
+ static DEVICE_ATTR(weak_battery_voltage, S_IWUSR | S_IRUGO,
+@@ -1599,6 +1668,7 @@
+ 	 * TODO: some (appropriate) of these attrs should be switched to
+ 	 * use power supply class props.
+ 	 */
++	&dev_attr_charge_enabled.attr,
+ 	&dev_attr_current_limit.attr,
+ 	&dev_attr_weak_battery_voltage.attr,
+ 	&dev_attr_battery_regulation_voltage.attr,
+@@ -1623,7 +1693,20 @@
+ 	NULL,
+ };
+ 
+-ATTRIBUTE_GROUPS(bq2415x_sysfs);
++static umode_t bq2415x_visible(struct kobject *kobj, struct attribute *attr, int n)
++{
++	struct power_supply *psy = dev_to_psy(kobj_to_dev(kobj));
++	struct bq2415x_device *bq = power_supply_get_drvdata(psy);
++
++	/* Keep raw debug writes and mode resets out of the board policy. */
++	return bq->chip == AW32257 ? attr->mode & 0444 : attr->mode;
++}
++
++static const struct attribute_group bq2415x_sysfs_group = {
++	.attrs = bq2415x_sysfs_attrs,
++	.is_visible = bq2415x_visible,
++};
++__ATTRIBUTE_GROUPS(bq2415x_sysfs);
+ 
+ static int bq2415x_power_supply_init(struct bq2415x_device *bq)
+ {
+@@ -1679,31 +1762,57 @@
+ #define BQ2415X_TEMP_POLL_MS		15000
+ #define BQ2415X_TEMP_HYSTERESIS		30	/* deci-celsius */
+ 
++/* Check the actual settings before enabling charging, including after a
++ * watchdog reset during sleep. Use the same quantization as the setters.
++ */
++static bool aw32257_limits_valid(struct bq2415x_device *bq)
++{
++	const struct bq2415x_platform_data *cfg = &bq->init_data;
++	int i, j, rs = cfg->resistor_sense;
++
++	if (rs <= 0)
++		return false;
++	for (i = ARRAY_SIZE(aw32257_ichg_uv) - 1; i > 0; i--)
++		if (aw32257_ichg_uv[i] <= cfg->charge_current * rs)
++			break;
++	for (j = 7; j > 0; j--)
++		if (aw32257_iterm_uv(j) <= cfg->termination_current * rs)
++			break;
++	return bq2415x_get_charge_current(bq) == aw32257_ichg_uv[i] / rs &&
++	       bq2415x_get_termination_current(bq) == aw32257_iterm_uv(j) / rs &&
++	       bq2415x_get_battery_regulation_voltage(bq) == cfg->battery_regulation_voltage &&
++	       bq2415x_exec_command(bq, BQ2415X_CHARGE_TERMINATION_STATUS) == 1;
++}
++
+ static void bq2415x_temp_work(struct work_struct *work)
+ {
+ 	struct bq2415x_device *bq =
+ 		container_of(work, struct bq2415x_device, temp_work.work);
+ 	union power_supply_propval val;
+ 	int temp, min, max, ret;
++	struct power_supply *gauge;
+ 	bool block;
+-
+-	if (!bq->fuel_gauge) {
+-		bq->fuel_gauge =
+-			power_supply_get_by_reference(dev_fwnode(bq->dev),
+-						      "fuel-gauge");
+-		if (IS_ERR_OR_NULL(bq->fuel_gauge)) {
+-			bq->fuel_gauge = NULL;
+-			goto reschedule;
+-		}
+-	}
+-
+-	ret = power_supply_get_property(bq->fuel_gauge,
+-					POWER_SUPPLY_PROP_TEMP, &val);
++	bool aw = bq->chip == AW32257;
++
++	guard(mutex)(&bq->role_lock);
++	if (bq->removing)
++		return;
++	if (aw && bq->mode == BQ2415X_MODE_OFF)
++		goto unavailable;
++	if (aw && bq->mode == BQ2415X_MODE_BOOST)
++		goto reschedule;
++
++	gauge = power_supply_get_by_reference(dev_fwnode(bq->dev), "fuel-gauge");
++	if (IS_ERR_OR_NULL(gauge))
++		goto unavailable;
++
++	ret = power_supply_get_property(gauge, POWER_SUPPLY_PROP_TEMP, &val);
++	power_supply_put(gauge);
+ 	if (ret) {
+ 		dev_warn_ratelimited(bq->dev,
+-				     "battery temperature unreadable (%d), charge guard inactive\n",
++				     "battery temperature unreadable (%d)\n",
+ 				     ret);
+-		goto reschedule;
++		goto unavailable;
+ 	}
+ 
+ 	temp = val.intval;
+@@ -1719,6 +1828,21 @@
+ 	}
+ 
+ 	block = temp < min || temp > max;
++
++	if (aw) {
++		bq->temp_blocked = block;
++		if (block || bq2415x_exec_command(bq, BQ2415X_BOOST_MODE_STATUS) != 0)
++			goto unavailable;
++		if (!aw32257_limits_valid(bq) &&
++		    (bq2415x_set_defaults(bq) < 0 || !aw32257_limits_valid(bq)))
++			goto unavailable;
++		ret = bq2415x_exec_command(bq, BQ2415X_CHARGER_STATUS);
++		if (ret == 0)
++			ret = bq2415x_exec_command(bq, BQ2415X_CHARGER_ENABLE);
++		if (ret < 0)
++			goto unavailable;
++		goto reschedule;
++	}
+ 
+ 	if (block != bq->temp_blocked) {
+ 		ret = bq2415x_exec_command(bq, block ? BQ2415X_CHARGER_DISABLE :
+@@ -1735,8 +1859,13 @@
+ 			 block ? "inhibited" : "resumed");
+ 	}
+ 
++	goto reschedule;
++
++unavailable:
++	if (aw && bq2415x_exec_command(bq, BQ2415X_CHARGER_DISABLE) < 0)
++		dev_err_ratelimited(bq->dev, "failed to inhibit charging\n");
+ reschedule:
+-	schedule_delayed_work(&bq->temp_work,
++	queue_delayed_work(bq2415x_queue(bq), &bq->temp_work,
+ 			      msecs_to_jiffies(BQ2415X_TEMP_POLL_MS));
+ }
+ 
+@@ -1769,6 +1898,7 @@
+ 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+ 	int ret;
+ 	int num;
++	bool guarded;
+ 	char *name = NULL;
+ 	struct bq2415x_device *bq;
+ 	struct device_node *np = client->dev.of_node;
+@@ -1816,6 +1946,9 @@
+ 
+ 	i2c_set_clientdata(client, bq);
+ 
++	mutex_init(&bq->role_lock);
++	INIT_DELAYED_WORK(&bq->work, bq2415x_timer_work);
++	INIT_DELAYED_WORK(&bq->temp_work, bq2415x_temp_work);
+ 	bq->id = num;
+ 	bq->dev = &client->dev;
+ 	if (id)
+@@ -1880,6 +2013,17 @@
+ 		goto error_3;
+ 	}
+ 
++	guarded = bq2415x_temp_guard_init(bq);
++	if (bq->chip == AW32257) {
++		if (!guarded || bq->temp_min == INT_MIN || bq->temp_max == INT_MAX ||
++		    !device_property_present(bq->dev, "fuel-gauge")) {
++			dev_err(bq->dev, "missing battery temperature guard\n");
++			ret = -EINVAL;
++			goto error_3;
++		}
++		bq->mode = BQ2415X_MODE_NONE;
++	}
++
+ 	/*
+ 	 * Expose the chip's boost mode as a USB OTG VBUS regulator so a USB
+ 	 * role switch (or TCPM) can source 5V on VBUS in host mode. Optional:
+@@ -1928,12 +2072,10 @@
+ 		}
+ 	}
+ 
+-	INIT_DELAYED_WORK(&bq->work, bq2415x_timer_work);
+ 	bq2415x_set_autotimer(bq, 1);
+ 
+-	if (bq2415x_temp_guard_init(bq)) {
+-		INIT_DELAYED_WORK(&bq->temp_work, bq2415x_temp_work);
+-		schedule_delayed_work(&bq->temp_work, 0);
++	if (guarded) {
++		queue_delayed_work(bq2415x_queue(bq), &bq->temp_work, 0);
+ 		dev_info(bq->dev, "charge temperature guard: %d.%dC to %d.%dC\n",
+ 			 bq->temp_min / 10, abs(bq->temp_min % 10),
+ 			 bq->temp_max / 10, abs(bq->temp_max % 10));
+@@ -1946,6 +2088,10 @@
+ 	return 0;
+ 
+ error_3:
++	mutex_lock(&bq->role_lock);
++	bq->removing = true;
++	mutex_unlock(&bq->role_lock);
++	cancel_delayed_work_sync(&bq->temp_work);
+ 	bq2415x_power_supply_exit(bq);
+ error_2:
+ 	if (bq)
+@@ -1965,12 +2111,13 @@
+ {
+ 	struct bq2415x_device *bq = i2c_get_clientdata(client);
+ 
++	mutex_lock(&bq->role_lock);
++	bq->removing = true;
++	mutex_unlock(&bq->role_lock);
+ 	if (bq->nb.notifier_call)
+ 		power_supply_unreg_notifier(&bq->nb);
+ 
+ 	cancel_delayed_work_sync(&bq->temp_work);
+-	if (bq->fuel_gauge)
+-		power_supply_put(bq->fuel_gauge);
+ 
+ 	of_node_put(bq->notify_node);
+ 	bq2415x_power_supply_exit(bq);
+@@ -2045,9 +2192,24 @@
+ MODULE_DEVICE_TABLE(of, bq2415x_of_match_table);
+ #endif
+ 
++static int bq2415x_resume(struct device *dev)
++{
++	struct bq2415x_device *bq = dev_get_drvdata(dev);
++
++	if (bq->chip == AW32257) {
++		if (READ_ONCE(bq->autotimer))
++			mod_delayed_work(system_freezable_wq, &bq->work, 0);
++		mod_delayed_work(system_freezable_wq, &bq->temp_work, 0);
++	}
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(bq2415x_pm, NULL, bq2415x_resume);
++
+ static struct i2c_driver bq2415x_driver = {
+ 	.driver = {
+ 		.name = "bq2415x-charger",
++		.pm = pm_sleep_ptr(&bq2415x_pm),
+ 		.of_match_table = of_match_ptr(bq2415x_of_match_table),
+ 		.acpi_match_table = ACPI_PTR(bq2415x_i2c_acpi_match),
+ 	},

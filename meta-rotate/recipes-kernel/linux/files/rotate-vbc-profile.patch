@@ -1,0 +1,108 @@
+Report unloaded VBC modes and failed AGDSP transfers to ALSA callers.
+Only publish the selected mode once its command has succeeded.
+Upstream-Status: Inappropriate [vendor-specific audio driver]
+
+--- a/sound/soc/sprd/vendor/vbc-dai.c
++++ b/sound/soc/sprd/vendor/vbc-dai.c
+@@ -2935,31 +2935,32 @@
+ 	return 0;
+ }
+ 
+-static void vbc_profile_try_apply(struct snd_soc_component *codec,
+-				  int profile_id)
+-{
+-	struct vbc_codec_priv *vbc_codec = snd_soc_component_get_drvdata(codec);
+-	struct vbc_profile *p_profile_setting = &vbc_codec->vbc_profile_setting;
+-	void *data;
+-	u32 mode_offset;
+-
+-	sp_asoc_pr_dbg("%s, profile_id:%d\n",
+-		       __func__, profile_id);
+-	mode_offset =
+-		(p_profile_setting->now_mode[profile_id] >> 24) & 0xff;
+-	mutex_lock(&vbc_codec->load_mutex);
+-	/* get profile data wanted */
+-	data = (void *)((u8 *)(p_profile_setting->data[profile_id])
+-			+ p_profile_setting->hdr[profile_id].len_mode *
+-			mode_offset);
+-	sp_asoc_pr_dbg("now_mode[%d]=%d,mode=%u, mode_offset=%u\n",
+-		       profile_id, p_profile_setting->now_mode[profile_id],
+-		       (p_profile_setting->now_mode[profile_id] >> 16) & 0xff,
+-		       mode_offset);
+-	/* update the para*/
+-	vbc_profile_set(codec, data, profile_id,
+-			p_profile_setting->now_mode[profile_id]);
+-	mutex_unlock(&vbc_codec->load_mutex);
++static int vbc_profile_apply_mode(struct snd_soc_component *codec,
++                                  int profile_id, u32 mode)
++{
++	struct vbc_codec_priv *priv = snd_soc_component_get_drvdata(codec);
++	struct vbc_profile *profile = &priv->vbc_profile_setting;
++	u32 offset = mode >> 24;
++	int ret = -ENODATA;
++
++	mutex_lock(&priv->load_mutex);
++	if (!profile->data[profile_id])
++		goto out;
++
++	ret = -EINVAL;
++	if (offset >= profile->hdr[profile_id].num_mode)
++		goto out;
++
++	ret = vbc_profile_set(codec, (u8 *)profile->data[profile_id] +
++			      offset * profile->hdr[profile_id].len_mode,
++			      profile_id, mode);
++	if (!ret) {
++		ret = profile->now_mode[profile_id] != mode;
++		profile->now_mode[profile_id] = mode;
++	}
++out:
++	mutex_unlock(&priv->load_mutex);
++	return ret;
+ }
+ 
+ #if 1
+@@ -3514,39 +3515,13 @@
+ static int vbc_profile_put(struct snd_kcontrol *kcontrol,
+ 			   struct snd_ctl_elem_value *ucontrol)
+ {
+-	u32 ret;
+-	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
+-	struct vbc_codec_priv *vbc_codec = snd_soc_component_get_drvdata(codec);
+-	struct vbc_profile *p_profile_setting = &vbc_codec->vbc_profile_setting;
++	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
+ 	struct soc_mixer_control *mc =
+ 		(struct soc_mixer_control *)kcontrol->private_value;
+ 	int profile_idx = mc->reg - SND_VBC_PROFILE_START;
+-	u32 mode_max_offset;
+-	u32 current_offset;
+-
+-	mode_max_offset = p_profile_setting->hdr[profile_idx].num_mode;
+-
+-	ret = ucontrol->value.integer.value[0];
+-	current_offset = ((ret >> 24) & 0xff);
+-	sp_asoc_pr_dbg("%s %s, value=%#x,",
+-		       __func__, vbc_get_profile_name(profile_idx), ret);
+-	sp_asoc_pr_dbg(" current_offset=%d, mode_max_offset=%d\n",
+-		       current_offset, mode_max_offset);
+-	/*
+-	 * value of now_mode:
+-	 * 16bit, 8bit , 8bit
+-	 * ((offset<<24)|(param_id<<16)|dsp_case)
+-	 * offset : bit 24-31
+-	 * param_id: 16-23
+-	 * dsp_case: 0-15
+-	 */
+-	if (current_offset < mode_max_offset)
+-		p_profile_setting->now_mode[profile_idx] = ret;
+-
+-	if (p_profile_setting->data[profile_idx])
+-		vbc_profile_try_apply(codec, profile_idx);
+-
+-	return ret;
++
++	return vbc_profile_apply_mode(codec, profile_idx,
++				      ucontrol->value.integer.value[0]);
+ }
+ 
+ static int vbc_profile_load_get(struct snd_kcontrol *kcontrol,

@@ -1,0 +1,83 @@
+Subject: [PATCH] Enforce native Rotate resident ownership and display handoff
+
+Upstream-Status: Inappropriate [Linux-only Rotate session policy]
+
+--- a/diatom/src/proto.c
++++ b/diatom/src/proto.c
+@@ -37,6 +37,10 @@
+  * it open after the launcher died. The restarted launcher then blocked in
+  * connect before its first frame, and the Brick sat frozen on 2026-09-18.
+  */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <sys/stat.h>
+ #include <errno.h>
+ #include <pthread.h>
+ #include <fcntl.h>
+@@ -99,7 +103,7 @@
+ 	unlink(path);
+ 	if (staged) unlink(tmp);
+ 
+-	g_listen = socket(AF_UNIX, SOCK_STREAM, 0);
++	g_listen = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+ 	if (g_listen < 0) {
+ 		log_(DIATOM_LOG_ERROR, "proto: socket: %s", strerror(errno));
+ 		return false;
+@@ -109,6 +113,7 @@
+ 	snprintf(addr.sun_path, sizeof addr.sun_path, "%s", staged ? tmp : path);
+ 
+ 	if (bind(g_listen, (struct sockaddr *)&addr, sizeof addr) != 0 ||
++	    chmod(addr.sun_path, 0600) != 0 ||
+ 	    listen(g_listen, 1) != 0 ||
+ 	    (staged && rename(tmp, path) != 0)) {
+ 		log_(DIATOM_LOG_ERROR, "proto: bind/listen %s: %s", path, strerror(errno));
+@@ -117,7 +122,6 @@
+ 		if (staged) unlink(tmp);
+ 		return false;
+ 	}
+-	fcntl(g_listen, F_SETFL, O_NONBLOCK);
+ 	snprintf(g_path, sizeof g_path, "%s", path);
+ 	log_(DIATOM_LOG_INFO, "proto: listening on %s", path);
+ 	return true;
+@@ -429,18 +433,25 @@
+ /* Take the connection that is waiting. True when it displaced one: the
+  * launcher that connected last is the one that is alive, whatever is still
+  * holding the other end of the old one. */
+-static bool accept_newest(void)
+-{
+-	int fd = accept(g_listen, NULL, NULL);
++static int accept_newest(void)
++{
++	struct ucred peer;
++	socklen_t len = sizeof peer;
++	int fd = accept4(g_listen, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+ 	bool displaced = false;
+ 
+-	if (fd < 0) return false;
++	if (fd < 0) return -1;
++	/* Authenticate before displacing the active launcher or sending READY. */
++	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
++	    len != sizeof peer || peer.uid != geteuid()) {
++		close(fd);
++		return -1;
++	}
+ 	if (g_conn >= 0) {
+ 		log_(DIATOM_LOG_WARN, "proto: a newer launcher connected; dropping the old connection");
+ 		close(g_conn);
+ 		displaced = true;
+ 	}
+-	fcntl(fd, F_SETFL, O_NONBLOCK);
+ 	g_conn = fd;
+ 	g_used = 0;           /* whatever the old one had half-sent is not ours */
+ 	log_(DIATOM_LOG_INFO, "proto: launcher connected");
+@@ -487,7 +498,8 @@
+ 	}
+ 
+ 	if (li >= 0 && (p[li].revents & POLLIN)) {
+-		bool displaced = accept_newest();
++		int displaced = accept_newest();
++		if (displaced < 0) return DIATOM_MSG_NONE;
+ 
+ 		/* Tell a fresh launcher whether the screen is already spoken for.
+ 		 * Without this, a launcher restarted by launch.sh while a game runs

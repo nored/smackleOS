@@ -1,0 +1,20 @@
+Subject: [PATCH] Keep the launcher's own folders mounted after a port
+
+The cleanup after a port unmounted everything below the card. With a games
+partition ZyperOS and .userdata are bind mounts there, so the launcher was
+gone and the handheld switched off after five failed starts.
+
+Upstream-Status: Inappropriate [RG Rotate card layout]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -455,6 +455,9 @@
+ 	local dev mnt rest left= m b l
+ 	while read -r dev mnt rest; do
+ 		case $mnt in
++		# On a games partition these two are mounts of the system's own.
++		# Without them no launcher starts again.
++		"$SDCARD/ZyperOS"|"$SDCARD/.userdata") ;;
+ 		"$SDCARD"/*) left="$mnt
+ $left" ;;
+ 		*)

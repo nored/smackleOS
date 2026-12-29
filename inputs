@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Export pinned Git objects and verified vendor inputs.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./bootstrap
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1
+mkdir -p .cache/sources
+python3 -B quality/stock_pac.py --stage-pm --fetch
+python3 -B quality/stock_vbc.py --fetch
+archive() {
+    local src=$1 rev=$2 name=$3
+    shift 3
+    local dst=.cache/sources/$name-$rev.tar
+    if [[ ! -e $dst ]]; then
+        if [[ $name == zyperos* ]]; then
+            python3 export-tree.py "$src" "$rev" "$name" "$@" > "$dst.tmp"
+        else
+            git -C "$src" archive --format=tar --prefix="$name/" "$rev" -- "$@" > "$dst.tmp"
+        fi
+        mv "$dst.tmp" "$dst"
+    fi
+    [[ $name == zyperos* ]] || [[ $(git get-tar-commit-id < "$dst") == "$rev" ]]
+}
+archive "$uboot" 34afab15d051a89ebfc4d2dd1c8cda8e1ce56ea9 uboot .
+archive "$spl" ed5b882070e5d9ff237b91420c076bb4a03688db spl chipram board/ums512_1h10.secure.config
+archive "$board" 94d2d273c20aeabec2b4c6b160e33e0c2d26dd41 rotate src/initramfs/overlay/lib/firmware
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos \
+    LICENSE LICENSES NOTICE THIRD-PARTY-LICENSES.md TRADEMARK.md config src diatom \
+    mk/cross.mk tools/i18n.py tools/handhelds.py res/strings design/fonts \
+    design/systems/system-icons design/illustrations/tour design/illustrations/loading \
+    design/brand/zyper-photo.png design/illustrations/singles.png
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-init \
+    LICENSE plastron/buildroot/package/zyperos/zyperos-zram plastron/buildroot/package/zyperos/zyperos-battlog
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-helpers \
+    sd/zyperos res/portmaster tools/zyhome.c tools/zychord.h \
+    tools/portkeys.c tools/portroot.c tools/pkdev.c tools/pkdev.h \
+    tools/pkdev_brick.c tools/pkdev_g350.c tools/pkdev_pixel2.c tools/pkdev_r36s.c \
+    tools/pkdev_smartpros.c tools/pkfb-check.c tools/pkfb.c tools/pkfb.h \
+    tools/pkfeel.c tools/pkfeel.h tools/pkhot.c tools/pkhot.h \
+    tools/pkkbd.c tools/pkkbd.h tools/pkkeys-check.c tools/pkkeys.c \
+    tools/pkkeys.h tools/pklayer-check.c tools/pklayer.c tools/pklayer.h \
+    tools/pklayer_sunxi.c tools/pkover-check.c tools/pkover.c tools/pkover.h \
+    tools/pkset.c tools/pkset.h tools/pkshot.c tools/pkshot.h \
+    tools/pkshutter.c tools/pkshutter.h tools/pkssh.c tools/pkssh.h \
+    tools/pkvpad.c tools/pkvpad.h
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-test-tools \
+    LICENSE src/ctl.c src/ctl.h tools/px2-open.c tools/px2-input.c tools/px2-perf.c \
+    tools/px2-perf.h tools/px2-perf-check.c tools/px2-shot.c tools/px2-snap.sh
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-shelves \
+    design/illustrations/pico8 design/systems/original/utility/portmaster-cover-dark.png \
+    design/systems/original/utility/portmaster-cover-light.png design/systems/original/utility/portmaster-icon.png
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-ui \
+    tools/btplayer.c tools/cableid.c design/sounds res/web res/shaderdemo/720x720 res/ssl/cacert.pem
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-gauge plastron/buildroot/package/gauge/src
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-small-tests tools/gpsp-check.c tools/sgx-check.c
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-j2me-tests LICENSE diatom/src/libretro.h \
+    tools/freej2me-repeat-check.c tools/freej2me-repeat-check/KeyProbe.java
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-disc-tests LICENSE \
+    tools/pcsx-memcard-check.c tools/pcsx-memcard-check.s diatom/src/libretro.h \
+    mk/yabasanshiro-chd-check.c tools/fixtures/rahash/ps1-cd.chd
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-ds-tests \
+    tools/dsperate-rtc-check.c tools/dsperate-extbg-check.c \
+    tools/dsperate-state-check.c tools/dsperate-bios-check.c \
+    tools/dsperate-zipcache-check.c tools/dsperate-unload-check.c \
+    tools/dsperate-mic-check.c tools/dsperate-state-v305.state.gz
+archive "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 zyperos-eq plastron/buildroot/package/zyperos-eq/src \
+    src/eqdsp.h tools/eqdsp-check.c tools/eqplugin-check.c tools/eqchain-try.c tools/eqchain-gain.c tools/pcm-dmixlike.c
+sdl=SDL2-2.32.10.tar.gz
+if [[ -f ../sources/reference/$sdl ]]; then
+    cp "../sources/reference/$sdl" .cache/sources/
+elif [[ ! -f .cache/sources/$sdl ]]; then
+    curl -q --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+        "https://www.libsdl.org/release/$sdl" -o ".cache/sources/$sdl.tmp"
+    mv ".cache/sources/$sdl.tmp" ".cache/sources/$sdl"
+fi
+python3 export-tree.py "$launcher" 22d0ad57ac97797904abb437bc1980e31f6f6fd1 \
+    . plastron/buildroot/board/zyperos/patches/sdl2 | tar -xf - -C .cache/sources
+git -C "$launcher" show 22d0ad57ac97797904abb437bc1980e31f6f6fd1:plastron/buildroot/package/splash/src/drmcard.h >.cache/sources/drmcard.h
+(cd .cache/sources && shasum -a 256 -c ../../inputs.sha256)

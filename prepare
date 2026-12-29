@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+python3 -B quality/audit.py --require-ready
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+export GIT_ALLOW_PROTOCOL=https
+poky_rev=0096c7084e2bcfb9f136e827a7fe94920744ac6a
+kernel_rev=$(sed -n 's/^KERNEL_COMMIT = "\([0-9a-f]*\)"$/\1/p' meta-rotate/recipes-kernel/linux/linux-rotate_7.1.bb)
+[[ "$kernel_rev" =~ ^[0-9a-f]{40}$ ]]
+mkdir -p .cache/sources out
+if [[ ! -d .cache/poky ]]; then
+    git clone --depth 1 --branch yocto-5.0.22 --single-branch \
+        https://git.yoctoproject.org/poky .cache/poky
+fi
+if [[ "$(git -C .cache/poky rev-parse HEAD)" != "$poky_rev" ]]; then
+    echo "Unexpected Poky revision in .cache/poky" >&2
+    exit 1
+fi
+
+archive=.cache/sources/linux-$kernel_rev.tar
+if [[ ! -f "$archive" ]]; then
+    src=../checkout/src/linux-7-1-sprd
+    if ! GIT_NO_LAZY_FETCH=1 git -C "$src" cat-file -e "$kernel_rev^{commit}" 2>/dev/null; then
+        src=.cache/kernel
+        if [[ ! -d "$src" ]]; then git init --bare "$src"; fi
+        git -C "$src" fetch --no-tags --depth 1 \
+            https://github.com/beebono/linux-mainline-sprd.git "$kernel_rev"
+    fi
+    # Export both names of case-sensitive pairs from Git, never the macOS files.
+    GIT_NO_LAZY_FETCH=1 git -C "$src" archive --format=tar --prefix=linux/ "$kernel_rev" > "$archive.tmp"
+    mv "$archive.tmp" "$archive"
+fi
+if [[ "$(git get-tar-commit-id < "$archive")" != "$kernel_rev" ]]; then
+    echo "Unexpected kernel revision in $archive" >&2
+    exit 1
+fi
+./inputs
+docker build --pull=false -t local/oe-host:24.04 - < Dockerfile

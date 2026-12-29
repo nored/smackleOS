@@ -1,0 +1,109 @@
+#!/bin/sh
+run=/run/rotate-session
+owner() {
+    [ -r "$run.pid" ] && read -r pid < "$run.pid" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+}
+ack() {
+    [ -r "$run.$1" ] && read -r seen < "$run.$1" && [ "$seen" = "$pid" ]
+}
+case "$1" in
+start)
+    if owner && kill -0 "$pid" 2>/dev/null; then exit 0; fi
+    rm -f "$run.ui" "$run.ui.new"
+    rm -f "$run.stop" "$run.ready" "$run.drained" "$run.failed" "$run.save-error" "$run.storage-error" "$run.pid" "$run.poweroff"
+    # A stopped session leaves the kernel log reader and the MENU+START
+    # watcher to the final TERM of a shutdown. Without one, end them here,
+    # or MENU+START acts once for each session since boot.
+    for old in $(pgrep -x zyhome) $(pgrep -f '^[^ ]*/zyperos\.elf --kernel-follow$'); do
+        kill -TERM "$old" 2>/dev/null || :
+    done
+    start-stop-daemon -S -b -m -p "$run.pid" -x "$0" -- session ;;
+stop)
+    # K02 runs before sendsigs. Bash owns the port process group and
+    # Diatom's private pid file. Give both time to save before global TERM.
+    owner || exit 0
+    : > "$run.stop" || exit 1
+    sent=0
+    left=200
+    while [ "$left" -gt 0 ]; do
+        if ack drained; then
+            rm -f "$run.pid"
+            exit 0
+        fi
+        if ack failed; then break; fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            if ack drained; then rm -f "$run.pid"; exit 0; fi
+            break
+        fi
+        if [ "$sent" -eq 0 ] && ack ready; then
+            # Reject a stale pid file pointing at another command.
+            # Flash Drive takes the launcher's place under the same pid.
+            case "$(tr '\000' ' ' < "/proc/$pid/cmdline")" in
+                "/bin/bash ./launch.sh "|"/usr/sbin/usbdrive "*) ;;
+                *) break ;;
+            esac
+            kill -TERM "$pid" 2>/dev/null || :
+            sent=1
+        fi
+        sleep 0.05
+        left=$((left - 1))
+    done
+    echo "rotate-session: no clean shutdown acknowledgement" >&2
+    exit 1 ;;
+session)
+    set -eu
+    read -r session_at unused < /proc/uptime
+    card=/mnt/SDCARD
+    exec >>/var/log/rotate-session.log 2>&1
+    # Upstream moves launch.sh aside on a run of fast crashes. Also
+    # resume interrupted copies, without hashing all cores at each boot.
+    card_ready() {
+        app=$card/ZyperOS
+        # Recovery works on the Linux partition, below the games partition.
+        own=$card
+        ! grep -q " /var/lib/rotate-card " /proc/mounts || own=/var/lib/rotate-card
+        [ ! -e "$own/.rotate-restore" ] && [ ! -L "$own/.rotate-restore" ] || return 1
+        for dir in /mnt "$card" "$app" "$app/openbor"; do
+            [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+        done
+        for file in launch.sh zyperos.elf diatom portkeys openbor/OpenBOR systems.cfg device.sh rotate-exit.sh VERSION; do
+            target=$app/$file
+            [ ! -L "$target" ] && [ -f "$target" ] && [ -s "$target" ] || return 1
+            case "$file" in
+                launch.sh|zyperos.elf|diatom|portkeys|openbor/OpenBOR) [ -x "$target" ] || return 1 ;;
+            esac
+        done
+    }
+    if ! card_ready; then
+        /usr/bin/python3 -IB /usr/lib/zyperos/rotate-recover.py --repair || exit 1
+        card_ready || exit 1
+    fi
+    [ ! -e "$run.stop" ] || exit 0
+    cd "$card/ZyperOS"
+    # card0 may be Panfrost. Pass the DSI controller to every frontend.
+    SDL_KMSDRM_DEVICE_INDEX=$(/usr/sbin/rotate-display --wait) || exit 1
+    export SDL_KMSDRM_DEVICE_INDEX
+    rm -f /run/rotate-ui-gpu /run/rotate-diatom-gpu
+    /usr/sbin/rotate-audio --setup
+    # Keep one coherent set per boot. A launcher restart must not move
+    # the time origin or combine an old presentation with a later input.
+    read -r launch_at unused < /proc/uptime
+    if [ -e /run/rotate-launch-time ]; then
+        : > /run/rotate-launch-restarted
+    else
+        (umask 022; printf '%s %s\n' "$session_at" "$launch_at" > /run/rotate-launch-time)
+    fi
+    # The boot picture stays until the launcher draws over it.
+    : > /dev/.rotate-splash-stop
+    # Isolate the launcher's temporary flags and control sockets from SSH
+    # users. The upstream script owns Diatom, port handoff and shutdown.
+    exec unshare --mount --propagation private /bin/sh -ec '
+        mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+        if [ -s /etc/rotate-developer ] && [ -s /etc/rotate-test-games ] && [ -s /etc/ssh/rotate_authorized_keys ]; then
+            /usr/bin/python3 -IB /usr/bin/rotate-game --serve "$$" </dev/null &
+        fi
+        exec /bin/bash ./launch.sh'
+    ;;
+*) exit 2 ;;
+esac

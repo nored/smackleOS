@@ -1,0 +1,142 @@
+Subject: [PATCH] ZyperOS: allow independent Sega CD firmware regions
+
+Upstream-Status: Inappropriate [Rotate launcher and image checks]
+
+--- a/config/systems.cfg
++++ b/config/systems.cfg
+@@ -178,13 +178,13 @@
+ # against PicoDrive's 0.25 to 0.38, and the 32X has only PicoDrive.
+ #
+ # The Sega CD shelf takes discs only, so its disc bios is checked for every
+-# game. bios_CD_U.bin is the US BIOS; PicoDrive picks bios_CD_E.bin or
+-# bios_CD_J.bin by the disc's region and a European or Japanese disc wants
+-# that one in Bios/ too. .bin is left off, as on the PlayStation's: it is the
++# game. Put the matching 128 KiB BIOS in Bios/ for each region you play.
++# The launcher checks for any region. PicoDrive reads the disc and needs
++# its own region's BIOS. .bin is left off, as on the PlayStation's: it is the
+ # track file a .cue names. Saves are one 8 KB backup RAM per disc in Saves/,
+ # named after the disc; genesis_plus_gx's shared scd_U.brm is the same 8 KB,
+ # which is how tools/from-rogue.sh carries ROGUE's over.
+-sys|Sega CD|Sega CD|picodrive|SEGACD|SEGACD.png|2FA6B8|chd,cue,iso,m3u|bios_CD_U.bin
++sys|Sega CD|Sega CD|picodrive|SEGACD|SEGACD.png|2FA6B8|chd,cue,iso,m3u|bios_CD_U.bin,bios_CD_E.bin,bios_CD_J.bin
+ 
+ # The 3DO, October 1993. Opera needs the console's BIOS for every disc;
+ # panafz10.bin is the one its docs name first, and the one ROGUE booted.
+@@ -490,6 +490,8 @@
+ firmware-md5|syscard3.pce|38179df8f4ac870017db21ebcbf53114
+ # bios_CD_U.bin 2efd74e3232ff260e371b99f84024f7f
+ firmware|bios_CD_U.bin|131072
++firmware|bios_CD_E.bin|131072
++firmware|bios_CD_J.bin|131072
+ firmware-md5|bios_CD_U.bin|2efd74e3232ff260e371b99f84024f7f
+ # panafz10.bin 51f2f43ae2f3508a14d9f56597e2d3ce
+ firmware|panafz10.bin|1048576
+--- a/src/biosfile.c
++++ b/src/biosfile.c
+@@ -29,7 +29,7 @@
+ 	return false;
+ }
+ 
+-static bios_state check_names(const char *names, const unsigned (*bytes)[CFG_BIOS_SIZES],
++static bios_state check_first(const char *names, const unsigned (*bytes)[CFG_BIOS_SIZES],
+                               const char *dir, bios_result *r)
+ {
+ 	const char *p = names;
+@@ -67,6 +67,31 @@
+ 	return r->state = BIOS_MISSING;
+ }
+ 
++/* PicoDrive selects by disc region, so a broken US file must not
++ * block a Japanese game. All other shelves retain ordered lookup. */
++static bios_state check_names(const char *names, const unsigned (*bytes)[CFG_BIOS_SIZES],
++                              const char *dir, bios_result *r)
++{
++	static const char *const files[] = {"bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"};
++	if (strcmp(names, "bios_CD_U.bin,bios_CD_E.bin,bios_CD_J.bin"))
++		return check_first(names, bytes, dir, r);
++
++	memset(r, 0, sizeof *r);
++	r->state = BIOS_MISSING;
++	for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
++		bios_result candidate;
++		if (check_first(files[i], bytes + i, dir, &candidate) == BIOS_OK) {
++			*r = candidate;
++			return BIOS_OK;
++		}
++		if (r->state == BIOS_MISSING && candidate.state == BIOS_WRONG_SIZE)
++			*r = candidate;
++	}
++	if (r->state == BIOS_MISSING)
++		snprintf(r->name, sizeof r->name, "%s", names);
++	return r->state;
++}
++
+ bios_state bios_check(const system_cfg *s, const char *dir, bios_result *r)
+ {
+ 	return check_names(s->disc_bios, (const unsigned (*)[CFG_BIOS_SIZES])s->bios_bytes, dir, r);
+--- a/src/main.c
++++ b/src/main.c
+@@ -32,6 +32,7 @@
+ #include "cheevos.h"
+ #include "clock.h"
+ #include "config.h"
++#include "biosfile.h"
+ #include "ctl.h"
+ #include "ctl_channel.h"
+ #include "mesh_screen.h"
+@@ -7776,8 +7777,55 @@
+ 	return fflush(stdout) || ferror(stdout);
+ }
+ 
++/* Exercise the installed profile and BIOS parser without starting video. */
++static int rotate_sega_check(const char *path)
++{
++	static const struct { const char *dir; bios_state expected; } cases[] = {
++		{"sega-empty", BIOS_MISSING}, {"sega-short", BIOS_WRONG_SIZE},
++		{"sega-U", BIOS_OK}, {"sega-E", BIOS_OK}, {"sega-J", BIOS_OK},
++		{"sega-mixed", BIOS_OK}
++	};
++	static const char *const discs[] = {"test.chd", "test.cue", "test.iso", "test.m3u"};
++	const dev_default *defaults = plat_profile()->coreopts;
++	systems_cfg *cfg = calloc(1, sizeof *cfg);
++	int status = 1, cd = 0, cart = 0;
++	bios_result br;
++
++	if (!cfg || !cfg_load_systems(path, cfg)) goto out;
++	for (int k = 0; k < cfg->count; k++) {
++		const system_cfg *s = &cfg->systems[k];
++		if (strcmp(s->tag, "SEGACD") && strcmp(s->tag, "32X")) continue;
++		const char *one = coreopt_default(defaults, s->tag, "picodrive_input1");
++		const char *two = coreopt_default(defaults, s->tag, "picodrive_input2");
++		if (!one || !two || strcmp(one, "6 button pad") || strcmp(two, "6 button pad"))
++			goto out;
++		if (!strcmp(s->tag, "32X")) {
++			const char *drc = coreopt_default(defaults, s->tag, "picodrive_drc");
++			if (!drc || strcmp(drc, "enabled")) goto out;
++			if (bios_check_file(s, "test.32x", false, "sega-empty", &br) != BIOS_OK ||
++			    bios_check_file(s, "test.zip", false, "sega-empty", &br) != BIOS_OK)
++				goto out;
++			cart++;
++			continue;
++		}
++		for (size_t i = 0; i < sizeof discs / sizeof discs[0]; i++) {
++			if (!lib_is_disc(discs[i])) goto out;
++			for (size_t j = 0; j < sizeof cases / sizeof cases[0]; j++)
++				if (bios_check_file(s, discs[i], true, cases[j].dir, &br) != cases[j].expected)
++					goto out;
++		}
++		cd++;
++	}
++	status = cd != 1 || cart != 1;
++out:
++	free(cfg);
++	return status;
++}
++
+ int main(int argc, char *argv[])
+ {
++	if (argc == 3 && !strcmp(argv[1], "--rotate-sega-check"))
++		return rotate_sega_check(argv[2]);
+ 	if (argc == 3 && !strcmp(argv[1], "--rotate-routes"))
+ 		return rotate_routes(argv[2]);
+ 	if (argc == 2 && !strcmp(argv[1], "--rotate-boot")) {

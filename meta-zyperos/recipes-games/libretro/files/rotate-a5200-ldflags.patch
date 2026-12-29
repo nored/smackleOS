@@ -1,0 +1,17 @@
+Subject: [PATCH] a5200: retain the toolchain linker flags
+
+The Unix rule appends its own shared-library options. Keep the environment
+flags too, including the target hardening and reproducible-build settings.
+
+Upstream-Status: Pending
+
+--- a/Makefile
++++ b/Makefile
+@@ -48,7 +48,6 @@
+ endif
+ LIBM		   := -lm
+ CORE_DIR    := .
+-LDFLAGS     :=
+ 
+ SPACE :=
+ SPACE := $(SPACE) $(SPACE)

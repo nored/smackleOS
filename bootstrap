@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Resolve the pinned source repositories on an empty machine. Use sibling
+# checkouts when available. All generated files stay below .cache.
+set -euo pipefail
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+export GIT_ALLOW_PROTOCOL=https
+resolve() {
+    local existing=$1 name=$2 path=$3 rev=$4
+    if GIT_NO_LAZY_FETCH=1 git -C "$existing" cat-file -e "$rev^{commit}" 2>/dev/null; then
+        printf '%s\n' "$existing"
+        return
+    fi
+    local dst=.cache/$name
+    if [[ ! -d $dst/.git ]]; then git init -q "$dst"; fi
+    if ! git -C "$dst" cat-file -e "$rev^{commit}" 2>/dev/null; then
+        git -C "$dst" remote get-url origin >/dev/null 2>&1 || git -C "$dst" remote add origin "https://github.com/$path.git"
+        if [[ $name == launcher ]]; then
+            git -C "$dst" config remote.origin.promisor true
+            git -C "$dst" config remote.origin.partialclonefilter blob:none
+            git -C "$dst" fetch --filter=blob:none --depth 1 --no-tags origin "$rev"
+        else
+            git -C "$dst" fetch --depth 1 --no-tags origin "$rev"
+        fi
+    fi
+    if [[ $name == launcher ]]; then
+        git -C "$dst" sparse-checkout set --no-cone --stdin <<'SPARSE'
+/LICENSE
+/LICENSES/
+/NOTICE
+/THIRD-PARTY-LICENSES.md
+/TRADEMARK.md
+/config/
+/src/
+/diatom/
+/mk/cross.mk
+/tools/i18n.py
+/tools/handhelds.py
+/tools/pk*.c
+/tools/pk*.h
+/tools/portkeys.c
+/tools/portroot.c
+/tools/zyhome.c
+/tools/zychord.h
+/tools/gpsp-check.c
+/tools/sgx-check.c
+/tools/freej2me-repeat-check.c
+/tools/freej2me-repeat-check/KeyProbe.java
+/tools/pcsx-memcard-check.c
+/tools/pcsx-memcard-check.s
+/mk/yabasanshiro-chd-check.c
+/tools/fixtures/rahash/ps1-cd.chd
+/tools/dsperate-*-check.c
+/tools/dsperate-state-v305.state.gz
+/tools/px2-open.c
+/tools/px2-input.c
+/tools/px2-perf.c
+/tools/px2-perf.h
+/tools/px2-perf-check.c
+/tools/px2-shot.c
+/tools/px2-snap.sh
+/tools/eqdsp-check.c
+/tools/eqplugin-check.c
+/tools/eqchain-try.c
+/tools/eqchain-gain.c
+/tools/pcm-dmixlike.c
+/plastron/buildroot/package/gauge/src/
+/plastron/buildroot/package/zyperos/
+/plastron/buildroot/package/zyperos-eq/src/
+/design/illustrations/pico8/
+/design/systems/original/utility/portmaster-*.png
+/tools/cableid.c
+/tools/btplayer.c
+/sd/zyperos/
+/res/portmaster/
+/res/web/
+/res/shaderdemo/720x720/
+/res/ssl/cacert.pem
+/res/strings/
+/design/fonts/
+/design/systems/system-icons/
+/design/illustrations/tour/
+/design/illustrations/loading/
+/design/brand/zyper-photo.png
+/design/illustrations/singles.png
+/plastron/buildroot/board/zyperos/patches/sdl2/
+/plastron/buildroot/package/splash/src/drmcard.h
+!*.mp3
+!*.mp4
+!*.wav
+/design/sounds/*/*.wav
+SPARSE
+    fi
+    if [[ $name == launcher || $name == meta-openembedded ]]; then
+        git -C "$dst" checkout -q --detach "$rev"
+    fi
+    printf '%s\n' "$dst"
+}
+
+uboot=$(resolve ../checkout/src/u-boot bootloader-vendor thwonp/u-boot-ums512 34afab15d051a89ebfc4d2dd1c8cda8e1ce56ea9)
+spl=$(resolve ../checkout/src/spl chipram beebono/ums512_spl ed5b882070e5d9ff237b91420c076bb4a03688db)
+board=$(resolve ../checkout board beebono/rg-rotate-linux 94d2d273c20aeabec2b4c6b160e33e0c2d26dd41)
+launcher=$(resolve ../sources/ZyperOS launcher tarikbc/ZyperOS 22d0ad57ac97797904abb437bc1980e31f6f6fd1)
+oe=$(resolve ../sources/meta-openembedded meta-openembedded openembedded/meta-openembedded 4cfdccb464215941c86909ed2539908d6e264adb)
+[[ $(git -C "$oe" rev-parse HEAD) == 4cfdccb464215941c86909ed2539908d6e264adb ]]
+[[ -z $(git -C "$oe" status --porcelain -- meta-oe meta-networking meta-python meta-multimedia) ]] || { echo "Dirty meta-oe checkout" >&2; exit 1; }

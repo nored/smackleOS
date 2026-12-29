@@ -1,0 +1,73 @@
+Subject: [PATCH] Report declined sleep on launcher frames and in games
+
+Upstream-Status: Inappropriate [Rotate power and display integration]
+
+--- a/src/main.c
++++ b/src/main.c
+@@ -107,6 +107,7 @@
+ #include "pace.h"
+ #include "idle.h"
+ #include "notice.h"
++#include "device/rotate-sleep-notice.h"
+ #include "randgame.h"
+ #include "saver.h"
+ #include "osdbar.h"
+@@ -3698,6 +3699,16 @@
+ static void notice_pump(void);
+ static void heat_notice(void);
+ 
++/* During gameplay the resident tick owns the notification channel. */
++static void rotate_game_notice(void)
++{
++	static unsigned last;
++	unsigned now = plat_now_ms();
++	if (now - last < 250 || getenv("ZYPEROS_HEADLESS")) return;
++	last = now;
++	char code = rotate_sleep_take();
++	if (code) notice_queue(NQ_ALERT, 0, 4000, ROTATE_AWAKE, rotate_sleep_body(code), NULL, 0, 0);
++}
+ static void on_game_tick(void)
+ {
+ 	char msg[96];
+@@ -3734,6 +3745,7 @@
+ 	mp4_poll();
+ 	plat_resident_quiet(mp4c_playing());
+ 	/* The next pop-up, once the one on screen has had its time */
++	rotate_game_notice();
+ 	notice_pump();
+ 	/* A computer on the cable that has not connected: said over the game
+ 	 * too, until the cable comes out (DESIGN.md 11.36) */
+@@ -9649,6 +9661,11 @@
+ 	/* The language's faces: Lexend's, opened above, or 简体中文's, opened now */
+ 	ui_fonts_for(i18n_lang());
+ 	page_fonts_init(P_FONT);
++	if (shot_path && getenv("ZYPEROS_HEADLESS") && getenv("ZYPEROS_ROTATE_ALERT_CHECK")) {
++		extern bool rotate_alert_check(SDL_Renderer *);
++		if (!rotate_alert_check(a.r)) return 1;
++		fprintf(stderr, "PASS Rotate sleep alerts UGDSWM\n");
++	}
+ 	/* ui_init on its own, between "settings" and here: the fonts, the glow
+ 	 * and Beard's three shadow textures, every one made before the first
+ 	 * frame (src/ui.c says why), and made again after every fallback game. */
+--- a/src/launch_screen.c
++++ b/src/launch_screen.c
+@@ -33,6 +33,7 @@
+ #include "mp4c.h"
+ #include "net.h"
+ #include "notice.h"
++#include "device/rotate-sleep-notice.h"
+ #include "ownfile.h"
+ #include "pacing.h"
+ #include "sgbmode.h"
+@@ -450,6 +451,11 @@
+ 	 * battery: a port has no save state, so the player saves in it */
+ 	notice_render_mark(BATTSAVE_HEAD, BATTSAVE_BODY, NOTICE_MARK_BATTERY, PORT_BATT_LIGHT, DS_LIGHT);
+ 	notice_render_mark(BATTSAVE_HEAD, BATTSAVE_BODY, NOTICE_MARK_BATTERY, PORT_BATT_DARK, DS_DARK);
++	/* The launcher is gone while a port owns the screen. */
++	for (int theme = 0; theme < DS_THEMES; ++theme) {
++		notice_render(ROTATE_AWAKE, ROTATE_INTERRUPTED, rotate_notice_path(false, theme == DS_DARK), theme);
++		notice_render(ROTATE_AWAKE, ROTATE_USB_BUSY, rotate_notice_path(true, theme == DS_DARK), theme);
++	}
+ 	/* Your PICO-8's hotkeys and buttons (src/portmenu.h, src/p8pad.h): what
+ 	 * portkeys and PICO-8.sh are handed, and "Screenshot saved" with room
+ 	 * for the shot, in both themes, as Diatom's pop-up has it (on_hotkey) */

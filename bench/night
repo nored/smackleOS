@@ -1,0 +1,14 @@
+#!/bin/sh
+# Bench access only. Records the charge counter around ordinary sleeps, so a
+# night can be measured in uAh and not in percent. Changes nothing itself.
+# One line every 5 s awake while the cable is out; /root/bench/night.txt.
+o=/root/bench/night.txt; b=/sys/class/power_supply/sc27xx-fgu
+p="/sys/kernel/debug/regmap/dummy-syscon@0x00000000327e0000/registers"
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+echo "## $(date) start" >> $o
+while :; do
+    if [ "$(cat /sys/class/power_supply/aw32257-0/online)" = 0 ]; then
+        echo "$(date +%s) up=$(cut -d. -f1 /proc/uptime) uAh=$(cat $b/charge_now) mV=$(($(cat $b/voltage_now)/1000)) cap=$(cat $b/capacity) ok=$(cat /sys/power/suspend_stats/success) deep=$(sed -n 's/^0784: 0*//p' "$p") pcm=$(cat /proc/asound/card*/pcm*/sub*/status | grep -vc closed)" >> $o; sync
+    fi
+    sleep 5
+done

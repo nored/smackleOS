@@ -1,0 +1,156 @@
+Subject: [PATCH] Make first settings initialization retryable on ext4
+
+Seed missing keys in one transaction per database. Preserve existing
+values if a lookup fails. Check the launcher radio cache before reading
+it and propagate write failures to the provisioning hook. Consume the
+installer's home selection only after the device database commits.
+
+Upstream-Status: Inappropriate [Rotate ext4 startup policy]
+
+--- a/src/db.c
++++ b/src/db.c
+@@ -2,6 +2,7 @@
+ /* See db.h. No SDL and no platform header, deliberately, so the check can link
+  * it without a window - the same reason atomic.c is kept clean. */
+ #include <sqlite3.h>
++#include <fcntl.h>
+ #include <stdio.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+@@ -381,9 +382,28 @@
+ 	 * the top of levels.cfg at every boot, putting the config ahead of the
+ 	 * player. */
+ 	def = db_defaults(scope, &n);
+-	for (i = 0; i < n; i++)
+-		if (!db_has(d, def[i].key))
+-			db_set_str(d, def[i].key, def[i].value);
++	for (i = 0; i < n && db_has(d, def[i].key); i++) {}
++	if (i < n) {
++		sqlite3_stmt *st = NULL;
++		bool ok = db_begin_kept(d);
++		if (ok) {
++			ok = sqlite3_prepare_v2(d->h,
++				"INSERT OR IGNORE INTO settings(key,value) VALUES(?,?);",
++				-1, &st, NULL) == SQLITE_OK;
++			for (; ok && i < n; i++)
++				ok = sqlite3_bind_text(st, 1, def[i].key, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
++				     sqlite3_bind_text(st, 2, def[i].value, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
++				     sqlite3_step(st) == SQLITE_DONE && sqlite3_reset(st) == SQLITE_OK;
++			if (sqlite3_finalize(st) != SQLITE_OK) ok = false;
++			ok = db_commit_kept(d, ok);
++		}
++		if (!ok) {
++			/* An incomplete seed must not trigger corruption recovery. */
++			*code = SQLITE_ERROR;
++			db_close(d);
++			return NULL;
++		}
++	}
+ 
+ 	return d;
+ }
+@@ -1150,25 +1170,28 @@
+ 			fclose(f);
+ 		}
+ 		was[got] = '\0';
+-		if (got && !strcmp(was, body)) {
++		if (got == (size_t)n && !memcmp(was, body, got)) {
+ 			snprintf(last, sizeof last, "%s", body);
+ 			return true;
+ 		}
+ 	}
+ 
+-	/* Written to a temporary and renamed, but NOT fsynced. rename is what
+-	 * makes it atomic on a filesystem that keeps order, so launch.sh never
+-	 * reads half a file there; exFAT after a power cut can still give it
+-	 * junk, which launch.sh's boot_env passes over. The fsync
+-	 * would only add durability, and this file is derived - losing it to a
+-	 * power cut costs one boot at the shipped defaults and the next settings
+-	 * change rewrites it. That is the whole reason it is allowed to be a
+-	 * cache. */
++	/* Only a changed radio preference reaches this point. Publish the
++	 * complete file before the one-time provisioning flag can be retired. */
+ 	snprintf(tmp, sizeof tmp, "%s.new", g_boot_env);
+-	if (!(f = fopen(tmp, "w"))) return false;
+-	if (fputs(body, f) == EOF) { fclose(f); unlink(tmp); return false; }
+-	if (fclose(f) != 0) { unlink(tmp); return false; }
+-	if (rename(tmp, g_boot_env) != 0) { unlink(tmp); return false; }
++	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
++	if (fd < 0) return false;
++	if (!(f = fdopen(fd, "w"))) { close(fd); unlink(tmp); return false; }
++	bool ok = fputs(body, f) != EOF && fflush(f) == 0 && fsync(fd) == 0;
++	if (fclose(f) != 0) ok = false;
++	if (!ok || rename(tmp, g_boot_env) != 0) { unlink(tmp); return false; }
++	char *leaf = strrchr(tmp, '/');
++	if (leaf) *leaf = '\0';
++	fd = open(leaf ? (tmp[0] ? tmp : "/") : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	if (fd < 0) return false;
++	ok = fsync(fd) == 0;
++	close(fd);
++	if (!ok) return false;
+ 
+ 	snprintf(last, sizeof last, "%s", body);
+ 	return true;
+--- a/src/main.c
++++ b/src/main.c
+@@ -7748,6 +7748,14 @@
+ {
+ 	if (argc == 3 && !strcmp(argv[1], "--rotate-routes"))
+ 		return rotate_routes(argv[2]);
++	if (argc == 2 && !strcmp(argv[1], "--rotate-boot")) {
++		char dev[CFG_STR * 2], lib[CFG_STR * 2], env[CFG_STR * 2];
++		paths_init();
++		db_paths_ready(dev, sizeof dev, lib, sizeof lib, env, sizeof env);
++		bool ok = db_init(dev, lib, env) && db_write_boot_env();
++		db_shutdown();
++		return ok ? 0 : 1;
++	}
+ 	app a = { 0 };
+ 	char path[CFG_STR * 2];
+ 	char startup[CFG_STR];
+@@ -8979,7 +8987,8 @@
+ 			db_shutdown();
+ 			return 1;
+ 		}
+-		if (!db_set_str(target, key, eq + 1)) {
++		if (!db_begin_kept(target) ||
++		    !db_commit_kept(target, db_set_str(target, key, eq + 1))) {
+ 			fprintf(stderr, "could not write '%s'\n", key);
+ 			db_shutdown();
+ 			return 1;
+@@ -8988,7 +8997,11 @@
+ 		 * database holds but boot.env does not is a setting that takes effect
+ 		 * everywhere except at boot. Setting wifi=1 and rebooting into a
+ 		 * radio that stays down is how that was found. */
+-		db_write_boot_env();
++		if (!db_write_boot_env()) {
++			fprintf(stderr, "settings: failed to publish boot.env\n");
++			db_shutdown();
++			return 1;
++		}
+ 		printf("%s = %s\n", key, eq + 1);
+ 		db_shutdown();
+ 		return 0;
+--- a/src/homesys_screen.c
++++ b/src/homesys_screen.c
+@@ -97,13 +97,19 @@
+ 	f = fopen(path, "r");
+ 	if (!f) return;
+ 	len = fread(text, 1, sizeof text - 1, f);
++	bool complete = fgetc(f) == EOF && !ferror(f);
+ 	fclose(f);
++	if (!complete || !db_dev()) return;
+ 	text[len] = '\0';
+ 	db_get_str(db_dev(), HOMESYS_KEY, have, sizeof have, "");
+ 	if (have[0])
+ 		fprintf(stderr, "home: the installer's systems not used, the card has its own (off: %s)\n", have);
+ 	else if (homesys_setup_word(text, word, sizeof word)) {
+-		db_set_str(db_dev(), HOMESYS_KEY, word);
++		if (!db_begin_kept(db_dev()) ||
++		    !db_commit_kept(db_dev(), db_set_str(db_dev(), HOMESYS_KEY, word))) {
++			fprintf(stderr, "home: keeping installer settings for retry\n");
++			return;
++		}
+ 		fprintf(stderr, "home: the installer's systems, off: %s\n", word);
+ 	} else
+ 		fprintf(stderr, "home: the installer's file names no system\n");

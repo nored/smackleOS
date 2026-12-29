@@ -1,0 +1,68 @@
+Subject: [PATCH] Write the automatic state before sleep
+
+A battery that runs flat asleep must not cost the player's place.
+
+Upstream-Status: Inappropriate [Rotate power service]
+
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -1656,6 +1656,30 @@
+ }
+ 
+ static struct rs_game rotate_game = {-1, -1};
++/* The running session once its own state is in. NULL while a refused state
++ * still waits for the launcher to archive it. */
++static const diatom_session *rotate_resume;
++
++static bool write_slot_frame(const char *path);
++
++/* Sleep keeps the game in RAM only. Write what a quit writes, so a battery
++ * that runs flat costs nothing. A failure is logged and does not stop sleep:
++ * the game's own save is on the card already. */
++static void rotate_snapshot(void)
++{
++	const diatom_session *sn = rotate_resume;
++	char path[1024];
++	if (!sn || !sn->state_exit) return;
++	uint64_t t0 = diatom_port_now_us();
++	diatom_save_result got = diatom_state_save_exit(g_core, sn->state_exit);
++	if (got == DIATOM_STATE_WRITTEN) {
++		const char *picture = diatom_slot_picture(sn->state_exit, path, sizeof path) ? path : NULL;
++		if (picture) write_slot_frame(picture);
++	}
++	fprintf(stderr, "diatom: sleep state %s, %llu ms\n",
++	        got == DIATOM_STATE_WRITTEN ? "written" : got == DIATOM_STATE_FAILED ? "FAILED" : "unsupported",
++	        (unsigned long long)(diatom_port_now_us() - t0) / 1000);
++}
+ 
+ /* A linked peer's pause can arrive inside retro_run. Do not call the
+  * core again until it has returned from that frame. */
+@@ -1678,6 +1702,8 @@
+ 	bool saved = diatom_save_checkpoint(in_frame);
+ 	if (!saved || !state_ok) fprintf(stderr, "diatom: sleep checkpoint failed\n");
+ 	rotate_audio_sleep(true);
++	/* After the save RAM: the state's stamp describes that file. */
++	if (saved && state_ok && !in_frame) rotate_snapshot();
+ 	rs_park(peer, saved && state_ok && !g_terminate);
+ 	uint64_t released = diatom_port_now_us();
+ 	rotate_audio_sleep(false);
+@@ -3773,6 +3799,11 @@
+ 		refused = true;
+ 		state_refused(sn->state_load);
+ 	}
++	/* As at the end of the game: a refused state still there is not replaced. */
++	struct stat rotate_left;
++	if (battery_ok && (!automatic || !refused ||
++	                   (lstat(sn->state_load, &rotate_left) && errno == ENOENT)))
++		rotate_resume = sn;
+ 	/* A core that keeps no state (FreeJ2ME-Plus, ScummVM) has no quick save
+ 	 * or load, so under SELECT its R1 and L1 are its own. Asked after the
+ 	 * warmup, when a core whose machine runs on a thread (flycast2021) has a
+@@ -4707,6 +4738,7 @@
+ 
+ 	/* A quick save still on its thread is finished and said before EXIT; a
+ 	 * quick load is not handed to a game that is over. */
++	rotate_resume = NULL;
+ 	bg_report(true, false);
+ 	diatom_env_poll_hook(NULL);
+ 	diatom_env_link_hold(NULL);

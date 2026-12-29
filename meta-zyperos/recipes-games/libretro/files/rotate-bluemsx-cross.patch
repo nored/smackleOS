@@ -1,0 +1,151 @@
+Subject: [PATCH] blueMSX: retain target flags and validate the selected machine
+
+Use sysroot zlib. Limit the packaged C-BIOS fallback to cartridge media.
+A config file alone does not establish that the ROMs were supplied.
+Surface a failed board start to the frontend.
+
+Upstream-Status: Inappropriate [Rotate firmware policy]
+
+--- a/Makefile.libretro
++++ b/Makefile.libretro
+@@ -1,8 +1,8 @@
+ TARGET_NAME := bluemsx
+ # Optimisation level for a release build; a platform block may raise it.
+ OPTIMIZE    := -O2
+-CFLAGS := -std=gnu89
+-CXXFLAGS := -std=gnu++98
++CFLAGS += -std=gnu89
++CXXFLAGS += -std=gnu++98
+ GIT_VERSION := " $(shell git rev-parse --short HEAD || echo unknown)"
+ ifneq ($(GIT_VERSION)," unknown")
+ 	CFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -23,8 +23,7 @@
+ 	    -I$(CORE_DIR)/Src/VideoRender \
+ 	    -I$(CORE_DIR)/Src/Z80 \
+ 	    -I$(CORE_DIR)/Src/Input \
+-	    -I$(CORE_DIR)/Src/Libretro \
+-	    -I$(DEPS_DIR)/zlib
++	    -I$(CORE_DIR)/Src/Libretro
+ 
+ ifneq (,$(findstring msvc2003,$(platform)))
+ INCFLAGS += -I$(LIBRETRO_COMM_DIR)/include/compat/msvc
+@@ -328,18 +327,7 @@
+ 	     $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+ 	     $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c
+ endif
+-#include zlib
+-SOURCES_C += $(DEPS_DIR)/zlib/adler32.c \
+-	     $(DEPS_DIR)/zlib/compress.c \
+-	     $(DEPS_DIR)/zlib/crc32.c \
+-	     $(DEPS_DIR)/zlib/deflate.c \
+-	     $(DEPS_DIR)/zlib/inffast.c \
+-	     $(DEPS_DIR)/zlib/inflate.c \
+-	     $(DEPS_DIR)/zlib/inftrees.c \
+-	     $(DEPS_DIR)/zlib/trees.c \
+-	     $(DEPS_DIR)/zlib/uncompr.c \
+-	     $(DEPS_DIR)/zlib/zutil.c
+-
++LIBS += -lz -lm
+ 
+ ifeq ($(HAVE_WIN32_MSX_MANAGER), 1)
+ 	COREDEFINES  += -DHAVE_WIN32_MSX_MANAGER
+--- a/libretro.c
++++ b/libretro.c
+@@ -1215,12 +1215,41 @@
+    mediaDbCreateCasdb();
+ #endif
+ 
+-   properties = propCreate(1, EMU_LANG_ENGLISH, P_KBD_EUROPEAN, P_EMU_SYNCNONE, "");
+-
+    if (info)
+       media_type = get_media_type(info->path);  // msx_type from file extension
+    else
+       media_type = MEDIA_NOT_AVAILABLE;
++
++   /* Resolve the machine before opening disks, attaching tapes or starting
++    * the mixer. C-BIOS 0.23 only supports cartridges. */
++   if (is_auto && media_type == MEDIA_TYPE_CART && !machineIsValid(msx_type, 1))
++   {
++      static const char* const cbios[] = {
++         "MSX2+ - C-BIOS", "MSX2 - C-BIOS", "MSX - C-BIOS"
++      };
++      unsigned n;
++      for (n = 0; n < sizeof(cbios) / sizeof(cbios[0]); n++)
++      {
++         if (!machineIsValid(cbios[n], 1))
++            continue;
++         if (log_cb)
++            log_cb(RETRO_LOG_INFO, "[blueMSX]: '%s' is incomplete, falling back to '%s'.\n",
++                  msx_type, cbios[n]);
++         strlcpy(msx_type, cbios[n], sizeof(msx_type));
++         break;
++      }
++   }
++   if (!machineIsValid(msx_type, 1))
++   {
++      if (log_cb)
++         log_cb(RETRO_LOG_ERROR, "[blueMSX]: Missing machine firmware in Bios/Machines for %s.\n",
++               msx_type);
++      free(image_buffer);
++      image_buffer = NULL;
++      return false;
++   }
++
++   properties = propCreate(1, EMU_LANG_ENGLISH, P_KBD_EUROPEAN, P_EMU_SYNCNONE, "");
+ 
+    if (is_coleco)
+    {
+@@ -1408,42 +1437,7 @@
+       insertCartridge(properties, first_free_slot, msx_additional_cart, NULL, mediaDbStringToType(msx_additional_cart), -1);
+ 
+    {
+-      /*
+-       * C-BIOS fallback. A machine picked from the file extension rather than by
+-       * the user can name a system whose BIOS ROMs are proprietary and absent, so
+-       * fall back to the C-BIOS variants, whose ROMs ship with the core.
+-       *
+-       * machineIsValid() is what answers the question: machineCreate() only reads
+-       * config.ini and succeeds whether or not the ROMs it names are on disk.
+-       *
+-       * Only for a machine this core chose (is_auto) - an explicit choice is left
+-       * to fail visibly rather than silently becoming a different machine. Disk
+-       * media is left alone too: no C-BIOS variant carries a disk ROM, so falling
+-       * back would produce a machine that cannot read the image it was given.
+-       */
+       Machine* machine;
+-
+-      if (is_auto && media_type != MEDIA_TYPE_DISK && media_type != MEDIA_TYPE_DISK_BUNDLE
+-            && !machineIsValid(properties->emulation.machineName, 1))
+-      {
+-         static const char* const cbios[] = {
+-            "MSX2+ - C-BIOS", "MSX2 - C-BIOS", "MSX - C-BIOS"
+-         };
+-         unsigned n;
+-
+-         for (n = 0; n < sizeof(cbios) / sizeof(cbios[0]); n++)
+-         {
+-            if (!machineIsValid(cbios[n], 1))
+-               continue;
+-            if (log_cb)
+-               log_cb(RETRO_LOG_INFO, "[blueMSX]: '%s' is incomplete, falling back to '%s'.\n",
+-                     properties->emulation.machineName, cbios[n]);
+-            strlcpy(properties->emulation.machineName, cbios[n],
+-                  sizeof(properties->emulation.machineName));
+-            break;
+-         }
+-      }
+-
+       machine = machineCreate(properties->emulation.machineName);
+       if (!machine)
+          return false;
+@@ -1458,7 +1452,7 @@
+    boardSetVideoAutodetect(properties->video.detectActiveMonitor);
+ 
+    emulatorStart(NULL);
+-   return true;
++   return emulatorGetState() == EMU_RUNNING;
+ }
+ 
+ void timerCallback_global(void* timer);

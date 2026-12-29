@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# No debugfs, controller resets, firmware loads or frequency votes.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+fail() { echo "rotate-pm-check: $*" >&2; exit 1; }
+node=/sys/firmware/devicetree/base/soc/pmsys@800000
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --inventory ]; }; then exit 2; fi
+status=$(tr -d '\000' < "$node/status")
+[ "$status" = okay ] || fail 'controller disabled in the device tree'
+# Linux owns the CM4. The state flag alone proves nothing, so query it too.
+set -- /sys/bus/platform/devices/*.pmsys/remoteproc/remoteproc*
+[ "$#" -eq 1 ] && [ "$(cat "$1/state")" = running ] || fail 'remoteproc is not running'
+set -- /sys/bus/platform/devices/*.pmsys/remoteproc/remoteproc*/*:sipc/pm_ddr_freq
+[ "$#" -eq 1 ] && [ -r "$1" ] || fail 'expected one PM control endpoint'
+dir=${1%/*}
+[ "$(cat "$dir/rpmsg_name")" = pmsys ] || fail 'wrong SIPC endpoint'
+[ "$(readlink -f "$dir/../../../of_node")" = "$node" ] || fail 'wrong PM controller'
+freq=$(cat "$1") || fail 'no valid PM reply'
+case "$freq" in ''|0*|*[!0-9]*) fail 'invalid DDR frequency' ;; esac
+[ "${#freq}" -le 10 ] && [ "$freq" -le 4294967295 ] || fail 'out of range'
+printf 'PASS CM4 DDR query %s\n' "$freq"

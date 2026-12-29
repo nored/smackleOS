@@ -1,0 +1,418 @@
+Subject: [PATCH] Propagate IPC failures and restore AUDCP votes on suspend abort
+
+Upstream-Status: Inappropriate [Rotate vendor audio stack]
+
+--- a/sound/soc/sprd/vendor/audio-smsg.c
++++ b/sound/soc/sprd/vendor/audio-smsg.c
+@@ -581,7 +581,7 @@
+ 
+ 	ipc = aud_smsg_ipcs[dst];
+ 	pr_info("%s: dst=%d, channel=%d\n", __func__, dst, msg->channel);
+-	if (!ipc)
++	if (!ipc || !aud_smsg_mboxchan)
+ 		return -ENODEV;
+ 
+ 	if (!ipc->channels[msg->channel]) {
+@@ -611,6 +611,7 @@
+ 		goto send_failed;
+ 	}
+ 	if (ipc->dsp_ready == false) {
++		rval = -EIO;
+ 		pr_err("%s: dsp not ready\n", __func__);
+ 		goto send_failed;
+ 	}
+@@ -634,7 +635,9 @@
+ 	msg_val[msg_index] =  (command << 48) | (channel << 32) | (parameter0);
+ 	ret = mbox_send_message(aud_smsg_mboxchan, (void *)&msg_val[msg_index]);
+ 	if (ret < 0) {
++		rval = ret;
+ 		pr_err("%s, mbox send message error! ret=%d\n", __func__, ret);
++		goto send_failed;
+ 	}
+ 	mbox_chan_txdone(aud_smsg_mboxchan, 0);
+ 	msg_index++;
+--- a/sound/soc/sprd/vendor/agdsp_access.c
++++ b/sound/soc/sprd/vendor/agdsp_access.c
+@@ -64,7 +64,7 @@
+ #define AGCP_READL(addr)      readl((void __iomem *) (addr))
+ #define AGCP_WRITEL(b, addr)  writel(b, (void __iomem *)(addr))
+ #define AGDSP_ACCESS_DEBUG 0
+-#define TRY_CNT_MAX 1000000
++#define TRY_CNT_MAX 20000 /* 5 us per poll, up to 100 ms of delays */
+ 
+ #if AGDSP_ACCESS_DEBUG
+ #define pr_dbg(fmt, ...) pr_err(fmt, ##__VA_ARGS__)
+@@ -135,6 +135,8 @@
+ 		2, args);
+ 	if (IS_ERR(regmap)) {
+ 		pr_err("audcp_pmu_sleep_ctrl fail.\n");
++		ret = PTR_ERR(regmap);
++		goto error;
+ 	} else {
+ 		dsp_ac->audcp_pmu_sleep_ctrl_reg = args[0];
+ 		dsp_ac->audcp_pmu_sleep_ctrl_deepslp_mask = args[1];
+@@ -146,6 +148,8 @@
+ 		2, args);
+ 	if (IS_ERR(regmap)) {
+ 		pr_err("audcp_pmu_slp_status fail.\n");
++		ret = PTR_ERR(regmap);
++		goto error;
+ 	} else {
+ 		dsp_ac->audcp_pmu_slp_status_reg = args[0];
+ 		dsp_ac->audcp_pmu_slp_status_mask = args[1];
+@@ -157,6 +161,8 @@
+ 		2, args);
+ 	if (IS_ERR(regmap)) {
+ 		pr_err("audcp_pmu_pwr_status4 fail.\n");
++		ret = PTR_ERR(regmap);
++		goto error;
+ 	} else {
+ 		dsp_ac->audcp_pmu_pwr_status4_reg = args[0];
+ 		dsp_ac->audcp_pmu_sys_slp_state_mask = args[1];
+@@ -168,6 +174,8 @@
+ 		2, args);
+ 	if (IS_ERR(regmap)) {
+ 		pr_err("audcp_pmu_pwr_status3 fail.\n");
++		ret = PTR_ERR(regmap);
++		goto error;
+ 	} else {
+ 		dsp_ac->audcp_pmu_pwr_status3_reg = args[0];
+ 		dsp_ac->audcp_pmu_slp_state_mask = args[1];
+@@ -179,6 +187,8 @@
+ 		2, args);
+ 	if (IS_ERR(regmap)) {
+ 		pr_err("ap_access_ena fail.\n");
++		ret = PTR_ERR(regmap);
++		goto error;
+ 	} else {
+ 		dsp_ac->ap_access_ena_reg = args[0];
+ 		dsp_ac->ap_access_ena_mask = args[1];
+@@ -195,6 +205,7 @@
+ 	dsp_ac->state = kzalloc(sizeof(struct agdsp_access_state),
+ 				GFP_KERNEL);
+ 	if (!dsp_ac->state) {
++		ret = -ENOMEM;
+ 		pr_err("%s,shmem_ram_vmap_nocache return 0.\n", __func__);
+ 		goto error;
+ 	}
+@@ -221,6 +232,7 @@
+ 
+ 
+ 	kfree(g_agdsp_access);
++	g_agdsp_access = NULL;
+ 	pr_err("agdsp_access init failed, exit.ret:%d\n", ret);
+ 
+ 	return ret;
+@@ -322,8 +334,6 @@
+ 	struct agdsp_access *dsp_ac = g_agdsp_access;
+ 	static unsigned long long msg_val[MBOX_TX_QUEUE_LEN];
+ 
+-	pr_dbg("%s entry auto agcp access=%d\n", __func__,
+-		dsp_ac->auto_agcp_access);
+ 	if (!dsp_ac) {
+ 		pr_err("agdsp access not init, exit\n");
+ 		return -EINVAL;
+@@ -375,10 +385,15 @@
+ 		else
+ 			pr_info("%s, ap_access_ena_reg (wake up dsp) val = 0x%x\n",
+ 				__func__, val);
++		if (!g_agdsp_mboxchan) {
++			ret = -ENODEV;
++			goto exit;
++		}
+ 		msg_val[msg_index] = 100;
+ 		ret = mbox_send_message(g_agdsp_mboxchan, (void *)&msg_val[msg_index]);
+ 		if (ret < 0) {
+ 			pr_err("%s, mbox send message error! ret=%d\n", __func__, ret);
++			goto exit;
+ 		}
+ 		mbox_chan_txdone(g_agdsp_mboxchan, 0);
+ 		msg_index++;
+@@ -387,7 +402,6 @@
+ 		udelay(20);
+ 
+ 		do {
+-			cnt++;
+ 			ret = regmap_read(dsp_ac->pmu_apb,
+ 				dsp_ac->audcp_pmu_pwr_status4_reg, &val);
+ 			pr_dbg("%s, regmap_read val=0x%x!,mask:%x, ffs_mask:%d\n",
+@@ -396,7 +410,7 @@
+ 				ffs(dsp_ac->audcp_pmu_sys_slp_state_mask));
+ 			if (ret != 0) {
+ 				pr_err("%s, regmap_read error!\n", __func__);
+-				break;
++				goto exit;
+ 			}
+ 			/* 0: power up finished;7:power off */
+ 			if (((val & dsp_ac->audcp_pmu_sys_slp_state_mask) >>
+@@ -409,7 +423,7 @@
+ 			 * normally we need read only one time
+ 			 */
+ 			udelay(5);
+-		} while (cnt < TRY_CNT_MAX);
++		} while (++cnt < TRY_CNT_MAX);
+ 		if (cnt == TRY_CNT_MAX) {
+ 			pr_err("ERR: %s wait agdsp power up timeout!\n",
+ 				__func__);
+@@ -424,6 +438,8 @@
+ 				__func__, val);
+ 	}
+ 
++	if (ret)
++		goto exit;
+ 	AGCP_WRITEL(AGCP_READL(&dsp_ac->state->ap_enable_cnt) + 1,
+ 		&dsp_ac->state->ap_enable_cnt);
+ 	pr_dbg("%s out\n", __func__);
+@@ -530,7 +546,7 @@
+ 	int cnt = 0;
+ 	int val;
+ 	struct agdsp_access *dsp_ac = g_agdsp_access;
+-	unsigned long long msg_val = 0;
++	static unsigned long long msg_val = 100;
+ 
+ 	pr_dbg("%s entry\n", __func__);
+ 	if (!dsp_ac) {
+@@ -572,6 +588,7 @@
+ 		if (!(dsp_ac->ap_access_ena_mask & val)) {
+ 			pr_err("%s, AUDACCESS_APB_AGCP_ACCESS_EN not enable! value: %x\n",
+ 				__func__, val);
++			ret = -EIO;
+ 			goto exit;
+ 		}
+ 	}
+@@ -580,10 +597,14 @@
+ 		 * send a mail to AGDSP to wake up it,
+ 		 * 100 is an invalid command
+ 		 */
+-		msg_val = 100;
++		if (!g_agdsp_mboxchan) {
++			ret = -ENODEV;
++			goto exit;
++		}
+ 		ret = mbox_send_message(g_agdsp_mboxchan, (void *)&msg_val);
+ 		if (ret < 0) {
+ 			pr_err("%s, mbox send message error!\n", __func__);
++			goto exit;
+ 		}
+ 		mbox_chan_txdone(g_agdsp_mboxchan, 0);
+ 		udelay(20);
+@@ -593,7 +614,7 @@
+ 			pr_dbg("%s, regmap_read val=0x%x!\n", __func__, val);
+ 			if (ret != 0) {
+ 				pr_err("%s, regmap_read error!\n", __func__);
+-				break;
++				goto exit;
+ 			}
+ 			/* 0: power up finished;7:power off */
+ 			if (((val & dsp_ac->audcp_pmu_sys_slp_state_mask) >>
+@@ -638,85 +659,134 @@
+ #define PMU_PD_AUTO_SHUTDOWN		BIT(24)
+ #define PD_OFF_STATE			7
+ 
+-static void agdsp_sleep_cfg(struct agdsp_access *dsp_ac, bool on)
+-{
+-	regmap_update_bits(dsp_ac->pmu_apb, REG_PMU_PD_AUDCP_AUDDSP_CFG,
+-			   PMU_PD_AUTO_SHUTDOWN, on ? PMU_PD_AUTO_SHUTDOWN : 0);
+-	regmap_update_bits(dsp_ac->pmu_apb, REG_PMU_PD_AUDCP_SYS_CFG,
+-			   PMU_PD_AUTO_SHUTDOWN, on ? PMU_PD_AUTO_SHUTDOWN : 0);
+-	regmap_write(dsp_ac->pmu_apb, REG_PMU_AUDCP_SYS_DSLP_ENA, on);
+-	regmap_write(dsp_ac->pmu_apb, REG_PMU_AUDCP_AUDDSP_DSLP_ENA, on);
+-}
+-
+-static int agdsp_pd_state(struct agdsp_access *dsp_ac)
+-{
+-	unsigned int val = 0;
+-
+-	regmap_read(dsp_ac->pmu_apb, dsp_ac->audcp_pmu_pwr_status4_reg, &val);
+-	return (val & dsp_ac->audcp_pmu_sys_slp_state_mask) >>
+-	       (ffs(dsp_ac->audcp_pmu_sys_slp_state_mask) - 1);
++/* The single VBC system-sleep owner saves just the four PMU fields it
++ * changes. Do not clear the boot firmware's other votes on resume.
++ */
++static struct {
++	unsigned int reg, mask, saved;
++} agdsp_sleep_fields[] = {
++	{ REG_PMU_PD_AUDCP_AUDDSP_CFG, PMU_PD_AUTO_SHUTDOWN },
++	{ REG_PMU_PD_AUDCP_SYS_CFG, PMU_PD_AUTO_SHUTDOWN },
++	{ REG_PMU_AUDCP_SYS_DSLP_ENA, BIT(0) },
++	{ REG_PMU_AUDCP_AUDDSP_DSLP_ENA, BIT(0) },
++};
++static unsigned int agdsp_saved_count;
++static bool agdsp_bridge_released;
++
++static int agdsp_wait_state(struct agdsp_access *dsp_ac, int expected,
++			    unsigned int timeout_ms)
++{
++	ktime_t end = ktime_add_ms(ktime_get(), timeout_ms);
++	unsigned int mask = dsp_ac->audcp_pmu_sys_slp_state_mask;
++	unsigned int val;
++	int ret;
++
++	if (!mask)
++		return -EINVAL;
++	for (;;) {
++		ret = regmap_read(dsp_ac->pmu_apb,
++				  dsp_ac->audcp_pmu_pwr_status4_reg, &val);
++		if (ret)
++			return ret;
++		if (((val & mask) >> __ffs(mask)) == expected)
++			return 0;
++		if (ktime_after(ktime_get(), end))
++			return -ETIMEDOUT;
++		usleep_range(100, 200);
++	}
++}
++
++static int agdsp_bridge(struct agdsp_access *dsp_ac, bool enable)
++{
++	unsigned int mask = dsp_ac->ap_access_ena_mask;
++	unsigned int expected = enable ? mask : 0;
++	unsigned int val;
++	int ret;
++
++	ret = regmap_update_bits(dsp_ac->agcp_ahb, dsp_ac->ap_access_ena_reg,
++				 mask, expected);
++	if (ret)
++		return ret;
++	ret = regmap_read(dsp_ac->agcp_ahb, dsp_ac->ap_access_ena_reg, &val);
++	if (ret)
++		return ret;
++	return (val & mask) == expected ? 0 : -EIO;
+ }
+ 
+ int agdsp_sleep_enter(unsigned int timeout_ms)
+ {
+ 	struct agdsp_access *dsp_ac = g_agdsp_access;
+-	ktime_t end = ktime_add_ms(ktime_get(), timeout_ms);
+-
+-	if (!dsp_ac || !dsp_ac->ready)
+-		return -EINVAL;
+-
+-	agdsp_sleep_cfg(dsp_ac, true);
+-	regmap_update_bits(dsp_ac->agcp_ahb, dsp_ac->ap_access_ena_reg,
+-			   dsp_ac->ap_access_ena_mask, 0);
+-	while (agdsp_pd_state(dsp_ac) != PD_OFF_STATE) {
+-		if (ktime_after(ktime_get(), end)) {
+-			/* never powered off: put the bridge back as it was */
+-			regmap_update_bits(dsp_ac->agcp_ahb,
+-					   dsp_ac->ap_access_ena_reg,
+-					   dsp_ac->ap_access_ena_mask,
+-					   dsp_ac->ap_access_ena_mask);
+-			agdsp_sleep_cfg(dsp_ac, false);
+-			pr_warn("%s: agdsp did not power off in %u ms\n",
+-				__func__, timeout_ms);
+-			return -ETIMEDOUT;
+-		}
+-		usleep_range(500, 1000);
+-	}
+-
+-	return 0;
++	unsigned int i;
++	int ret;
++
++	if (!dsp_ac || !dsp_ac->ready || !g_agdsp_mboxchan ||
++	    !dsp_ac->ap_access_ena_mask || !dsp_ac->audcp_pmu_sys_slp_state_mask)
++		return -ENODEV;
++	if (agdsp_saved_count || agdsp_bridge_released)
++		return -EBUSY;
++
++	/* The caller also runs sleep_exit on partial entry failure. */
++	for (i = 0; i < ARRAY_SIZE(agdsp_sleep_fields); i++) {
++		typeof(*agdsp_sleep_fields) *field = &agdsp_sleep_fields[i];
++
++		ret = regmap_read(dsp_ac->pmu_apb, field->reg, &field->saved);
++		if (ret)
++			return ret;
++		agdsp_saved_count++;
++		ret = regmap_update_bits(dsp_ac->pmu_apb, field->reg,
++					 field->mask, field->mask);
++		if (ret)
++			return ret;
++	}
++	agdsp_bridge_released = true;
++	ret = agdsp_bridge(dsp_ac, false);
++	if (ret)
++		return ret;
++	return agdsp_wait_state(dsp_ac, PD_OFF_STATE, timeout_ms);
+ }
+ EXPORT_SYMBOL(agdsp_sleep_enter);
+ 
+-/* Undo agdsp_sleep_enter(): bridge back, mailbox wake (100 = no-op command), wait for power-up. */
+ int agdsp_sleep_exit(void)
+ {
+ 	struct agdsp_access *dsp_ac = g_agdsp_access;
+ 	static unsigned long long wake_msg = 100;
+-	ktime_t end;
+-
++	int ret = 0, err;
++	unsigned int i;
++
++	if (!agdsp_saved_count && !agdsp_bridge_released)
++		return 0;
+ 	if (!dsp_ac || !dsp_ac->ready)
+-		return -EINVAL;
+-
+-	regmap_update_bits(dsp_ac->agcp_ahb, dsp_ac->ap_access_ena_reg,
+-			   dsp_ac->ap_access_ena_mask, dsp_ac->ap_access_ena_mask);
+-	if (!g_agdsp_mboxchan ||
+-	    mbox_send_message(g_agdsp_mboxchan, &wake_msg) < 0) {
+-		agdsp_sleep_cfg(dsp_ac, false);
+-		return -EIO;
+-	}
+-	mbox_chan_txdone(g_agdsp_mboxchan, 0);
+-	end = ktime_add_ms(ktime_get(), 100);
+-	while (agdsp_pd_state(dsp_ac) != PD_WAKEUP_STATE) {
+-		if (ktime_after(ktime_get(), end)) {
+-			pr_err("%s: agdsp did not power up\n", __func__);
+-			agdsp_sleep_cfg(dsp_ac, false);
+-			return -ETIMEDOUT;
+-		}
+-		udelay(5);
+-	}
+-	agdsp_sleep_cfg(dsp_ac, false);
+-
+-	return 0;
++		return -ENODEV;
++
++	if (agdsp_bridge_released) {
++		ret = agdsp_bridge(dsp_ac, true);
++		if (!ret) {
++			if (!g_agdsp_mboxchan ||
++			    mbox_send_message(g_agdsp_mboxchan, &wake_msg) < 0) {
++				ret = -EIO;
++			} else {
++				mbox_chan_txdone(g_agdsp_mboxchan, 0);
++				ret = agdsp_wait_state(dsp_ac, PD_WAKEUP_STATE, 100);
++			}
++		}
++		if (!ret)
++			agdsp_bridge_released = false;
++	}
++
++	/* Restore every saved field, even when wake timed out. A failed
++	 * restoration keeps the snapshot for another attempt in resume.
++	 */
++	for (i = agdsp_saved_count; i; i--) {
++		typeof(*agdsp_sleep_fields) *field = &agdsp_sleep_fields[i - 1];
++
++		err = regmap_update_bits(dsp_ac->pmu_apb, field->reg,
++					 field->mask, field->saved);
++		if (err && !ret)
++			ret = err;
++	}
++	if (!ret)
++		agdsp_saved_count = 0;
++	return ret;
+ }
+ EXPORT_SYMBOL(agdsp_sleep_exit);
+ 
+@@ -880,7 +950,8 @@
+ 	pmu_apb = syscon_regmap_lookup_by_phandle(node,
+ 		"sprd,syscon-pmu-apb");
+ 	if (IS_ERR(agcp_ahb) || IS_ERR(pmu_apb)) {
+-		pr_err("%s, agcp-ahb or pmu_apb not exist!\n", __func__);
++		return dev_err_probe(&pdev->dev, IS_ERR(agcp_ahb) ? PTR_ERR(agcp_ahb) :
++			PTR_ERR(pmu_apb), "missing audio syscon\n");
+ 	} else {
+ 		pr_dbg("%s, agcp_ahb=0x%p, pmu_apb=0x%p\n",
+ 			__func__, agcp_ahb, pmu_apb);

@@ -1,0 +1,85 @@
+drm/sprd: preserve the atomic display state over system sleep
+
+Save active planes, quiesce the display and restore the active KMS client
+using the DRM mode configuration helpers. Keep the platform drvdata clear
+during partial binds and after unbind so sleep cannot use a stale DRM file.
+
+Upstream-Status: Pending
+
+--- a/drivers/gpu/drm/sprd/sprd_drm.c
++++ b/drivers/gpu/drm/sprd/sprd_drm.c
+@@ -11,6 +11,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of_graph.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
+ #include <drm/drm_atomic_helper.h>
+@@ -18,6 +19,7 @@
+ #include <drm/drm_fbdev_dma.h>
+ #include <drm/drm_gem_dma_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_modeset_helper.h>
+ #include <drm/drm_of.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
+@@ -124,7 +126,6 @@
+ 		return PTR_ERR(sprd);
+ 
+ 	drm = &sprd->drm;
+-	platform_set_drvdata(pdev, drm);
+ 
+ 	ret = drmm_mode_config_init(drm);
+ 	if (ret)
+@@ -168,6 +169,11 @@
+ 
+ 	drm_client_setup(drm, NULL);
+ 
++	/* The platform driver also exists while the components are waiting
++	 * to bind. Expose only a fully registered device to the PM hooks.
++	 */
++	platform_set_drvdata(pdev, drm);
++
+ 	return 0;
+ 
+ err_kms_helper_poll_fini:
+@@ -182,6 +188,7 @@
+ {
+ 	struct drm_device *drm = dev_get_drvdata(dev);
+ 
++	dev_set_drvdata(dev, NULL);
+ 	drm_dev_unregister(drm);
+ 
+ 	drm_kms_helper_poll_fini(drm);
+@@ -217,6 +224,22 @@
+ 
+ 	drm_atomic_helper_shutdown(drm);
+ }
++
++/* Let the atomic helpers quiesce the current planes and bridge chain,
++ * including DSI panel unprepare. Restore the same framebuffer on wake.
++ * Both helpers accept NULL when the components have not bound yet.
++ */
++static int sprd_drm_suspend(struct device *dev)
++{
++	return drm_mode_config_helper_suspend(dev_get_drvdata(dev));
++}
++
++static int sprd_drm_resume(struct device *dev)
++{
++	return drm_mode_config_helper_resume(dev_get_drvdata(dev));
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sprd_drm_pm_ops, sprd_drm_suspend, sprd_drm_resume);
+ 
+ static const struct of_device_id drm_match_table[] = {
+ 	{ .compatible = "sprd,display-subsystem", },
+@@ -231,6 +254,7 @@
+ 	.driver = {
+ 		.name = "sprd-drm-drv",
+ 		.of_match_table = drm_match_table,
++		.pm = pm_sleep_ptr(&sprd_drm_pm_ops),
+ 	},
+ };
+ 

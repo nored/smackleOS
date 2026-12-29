@@ -1,0 +1,698 @@
+Subject: [PATCH] Commit FAST state after DSP acceptance and gate replay on wake
+
+Upstream-Status: Inappropriate [Rotate vendor audio stack]
+
+--- a/sound/soc/sprd/vendor/vbc-dai.c
++++ b/sound/soc/sprd/vendor/vbc-dai.c
+@@ -3989,97 +3989,47 @@
+ 	return true;
+ }
+ 
++/* ALSA boolean switches are independent users of one AP vote. A failed
++ * first enable must leave both switches off so setup can be retried.
++ */
+ static int vbc_get_agdsp_access(struct snd_kcontrol *kcontrol,
+ 				struct snd_ctl_elem_value *ucontrol)
+ {
+-	u16 enable;
+-	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
+-	struct vbc_codec_priv *vbc_codec = snd_soc_component_get_drvdata(codec);
+-
+-	enable = ucontrol->value.enumerated.item[0];
+-	mutex_lock(&vbc_codec->agcp_access_mutex);
+-	ucontrol->value.integer.value[0] = vbc_codec->agcp_access_enable;
+-	mutex_unlock(&vbc_codec->agcp_access_mutex);
+-
+-	return true;
+-}
+-
+-static int vbc_put_agdsp_aud_access(struct snd_kcontrol *kcontrol,
+-				    struct snd_ctl_elem_value *ucontrol)
+-{
+-	u16 enable;
+-	int ret = true;
+-	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
+-	struct vbc_codec_priv *vbc_codec = snd_soc_component_get_drvdata(codec);
+-
+-	enable = ucontrol->value.enumerated.item[0];
+-
+-	pr_info("%s agcp_access_aud_cnt = %d, agcp_access_a2dp_cnt = %d, en = %s\n",
+-		__func__, vbc_codec->agcp_access_aud_cnt, vbc_codec->agcp_access_a2dp_cnt,
+-		enable ? "enable" : "disable");
+-	mutex_lock(&vbc_codec->agcp_access_mutex);
+-	if (enable) {
+-		if (vbc_codec->agcp_access_aud_cnt == 0 &&
+-		    vbc_codec->agcp_access_a2dp_cnt == 0) {
+-			vbc_codec->agcp_access_aud_cnt++;
+-			pr_info("audio hal agdsp_access_enable\n");
+-			ret = agdsp_access_enable();
+-			if (ret)
+-				pr_err("agdsp_access_enable error:%d\n", ret);
+-			else
+-				vbc_codec->agcp_access_enable = 1;
+-		}
+-	} else {
+-		if (vbc_codec->agcp_access_aud_cnt != 0) {
+-			vbc_codec->agcp_access_aud_cnt = 0;
+-			if (vbc_codec->agcp_access_a2dp_cnt == 0) {
+-				pr_info("audio hal agdsp_access_disable\n");
+-				agdsp_access_disable();
+-				vbc_codec->agcp_access_enable = 0;
+-			}
+-		}
+-	}
+-	mutex_unlock(&vbc_codec->agcp_access_mutex);
+-
+-	return ret;
+-}
+-
+-static int vbc_put_agdsp_a2dp_access(struct snd_kcontrol *kcontrol,
+-				     struct snd_ctl_elem_value *ucontrol)
+-{
+-	u16 enable;
+-	int ret = true;
+-	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
+-	struct vbc_codec_priv *vbc_codec = snd_soc_component_get_drvdata(codec);
+-
+-	enable = ucontrol->value.enumerated.item[0];
+-
+-	pr_info("%s agcp_access_aud_cnt = %d, agcp_access_a2dp_cnt = %d\n",
+-		__func__, vbc_codec->agcp_access_aud_cnt,
+-		vbc_codec->agcp_access_a2dp_cnt);
+-	mutex_lock(&vbc_codec->agcp_access_mutex);
+-	if (enable) {
+-		if (vbc_codec->agcp_access_a2dp_cnt == 0 &&
+-		    vbc_codec->agcp_access_aud_cnt == 0) {
+-			vbc_codec->agcp_access_a2dp_cnt++;
+-			ret = agdsp_access_enable();
+-			if (ret)
+-				pr_err("agdsp_access_enable error:%d\n", ret);
+-			else
+-				vbc_codec->agcp_access_enable = 1;
+-		}
+-	} else {
+-		if (vbc_codec->agcp_access_a2dp_cnt != 0) {
+-			vbc_codec->agcp_access_a2dp_cnt = 0;
+-			if (vbc_codec->agcp_access_aud_cnt == 0) {
+-				pr_info("audio hal agdsp_access_disable\n");
+-				agdsp_access_disable();
+-				vbc_codec->agcp_access_enable = 0;
+-			}
+-		}
+-	}
+-	mutex_unlock(&vbc_codec->agcp_access_mutex);
+-
++	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
++	struct vbc_codec_priv *priv = snd_soc_component_get_drvdata(codec);
++
++	mutex_lock(&priv->agcp_access_mutex);
++	ucontrol->value.integer.value[0] = kcontrol->private_value ?
++		priv->agcp_access_a2dp_cnt : priv->agcp_access_aud_cnt;
++	mutex_unlock(&priv->agcp_access_mutex);
++	return 0;
++}
++
++static int vbc_put_agdsp_access(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
++	struct vbc_codec_priv *priv = snd_soc_component_get_drvdata(codec);
++	int *user = kcontrol->private_value ?
++		&priv->agcp_access_a2dp_cnt : &priv->agcp_access_aud_cnt;
++	bool enable = !!ucontrol->value.integer.value[0];
++	int ret = 0;
++
++	mutex_lock(&priv->agcp_access_mutex);
++	if (*user == enable)
++		goto out;
++	if (enable && !priv->agcp_access_enable)
++		ret = agdsp_access_enable();
++	else if (!enable && priv->agcp_access_aud_cnt + priv->agcp_access_a2dp_cnt == 1)
++		ret = agdsp_access_disable();
++	if (!ret) {
++		*user = enable;
++		priv->agcp_access_enable = priv->agcp_access_aud_cnt ||
++					   priv->agcp_access_a2dp_cnt;
++		ret = 1;
++	}
++out:
++	mutex_unlock(&priv->agcp_access_mutex);
+ 	return ret;
+ }
+ 
+@@ -4903,9 +4853,9 @@
+ 	SOC_ENUM_EXT("VBC IIS Master Setting", iis_master_setting_enum,
+ 		     vbc_get_aud_iis_clock, vbc_put_aud_iis_clock),
+ 	SOC_SINGLE_BOOL_EXT("agdsp_access_en", 0,
+-			    vbc_get_agdsp_access, vbc_put_agdsp_aud_access),
+-	SOC_SINGLE_BOOL_EXT("agdsp_access_a2dp_en", 0,
+-			    vbc_get_agdsp_access, vbc_put_agdsp_a2dp_access),
++			    vbc_get_agdsp_access, vbc_put_agdsp_access),
++	SOC_SINGLE_BOOL_EXT("agdsp_access_a2dp_en", 1,
++			    vbc_get_agdsp_access, vbc_put_agdsp_access),
+ 	/*FM MUTE*/
+ 	SOC_SINGLE_EXT("VBC FM_MUTE_SMOOTHDG STEP", SND_SOC_NOPM, 0,
+ 		       MAX_12_BIT, 0,
+@@ -6460,28 +6410,25 @@
+ 	shutdown_info->startup_para.adc_id = adc_id;
+ }
+ 
+-static void dsp_shutdown(struct vbc_codec_priv *vbc_codec,
++static int dsp_shutdown(struct vbc_codec_priv *vbc_codec,
+ 			 int scene_id, int stream)
+ {
+ 	int ret;
+ 	struct sprd_vbc_stream_startup_shutdown shutdown_info;
+ 
+ 	if (!vbc_codec)
+-		return;
++		return -ENODEV;
+ 	ret = agdsp_access_enable();
+ 	if (ret) {
+ 		pr_err("%s, agdsp_access_enable failed!\n", __func__);
+-		return;
++		return ret;
+ 	}
+ 	memset(&shutdown_info, 0,
+ 	       sizeof(struct sprd_vbc_stream_startup_shutdown));
+ 	fill_dsp_shutdown_data(vbc_codec, scene_id, stream, &shutdown_info);
+ 	ret = vbc_dsp_func_shutdown(scene_id, stream, &shutdown_info);
+-	if (ret < 0) {
+-		agdsp_access_disable();
+-		return;
+-	}
+ 	agdsp_access_disable();
++	return ret;
+ }
+ 
+ static int rate_to_src_mode(unsigned int rate)
+@@ -6535,22 +6482,21 @@
+ 	hw_data->hw_params_info.rate = rate_to_src_mode(rate);
+ }
+ 
+-static void dsp_hw_params(struct vbc_codec_priv *vbc_codec,
++static int dsp_hw_params(struct vbc_codec_priv *vbc_codec,
+ 	int scene_id, int stream, int chan_cnt, u32 rate, int data_fmt)
+ {
+ 	struct sprd_vbc_stream_hw_paras hw_data;
+ 	int ret;
+ 
+ 	if (!vbc_codec)
+-		return;
++		return -ENODEV;
+ 	memset(&hw_data, 0, sizeof(struct sprd_vbc_stream_hw_paras));
+ 	fill_dsp_hw_data(vbc_codec, scene_id, stream, chan_cnt, rate, data_fmt,
+ 		&hw_data);
+ 	ret = vbc_dsp_func_hwparam(scene_id, stream, &hw_data);
+-	if (ret < 0) {
++	if (ret < 0)
+ 		pr_err("vbc_dsp_func_hwparam return error\n");
+-		return;
+-	}
++	return ret;
+ }
+ 
+ static int dsp_trigger(struct vbc_codec_priv *vbc_codec,
+@@ -8209,6 +8155,11 @@
+ 	bool valid;
+ } fast_p_params;
+ 
++/* A failed replay requires a fresh open. A trigger must never revive
++ * a stale scene after PM callback errors (resume cannot be vetoed).
++ */
++static int fast_p_error;
++
+ static int scene_fast_startup(struct snd_pcm_substream *substream,
+ 			      struct snd_soc_dai *dai)
+ {
+@@ -8227,15 +8178,18 @@
+ 	}
+ 
+ 	if (!vbc_codec)
+-		return 0;
++		return -ENODEV;
+ 	startup_lock_mtx(scene_id, stream);
+ 	startup_add_ref(scene_id, stream);
+ 	if (startup_get_ref(scene_id, stream) == 1) {
+ 		ret = dsp_startup(vbc_codec, scene_id, stream);
+ 		if (ret)
+ 			startup_dec_ref(scene_id, stream);
+-		else
++		else {
++			if (stream == SNDRV_PCM_STREAM_PLAYBACK)
++				WRITE_ONCE(fast_p_error, 0);
+ 			set_scene_flag(scene_id, stream);
++		}
+ 	}
+ 	startup_unlock_mtx(scene_id, stream);
+ 
+@@ -8277,7 +8231,7 @@
+ 	int stream = substream->stream;
+ 	int scene_id = VBC_DAI_ID_FAST_P;
+ 	struct vbc_codec_priv *vbc_codec = dev_get_drvdata(dai->dev);
+-	int chan_cnt;
++	int chan_cnt, ret = 0;
+ 
+ 	pr_info("%s dai:%s(%d) scene:%s %s\n", __func__, dai_id_to_str(dai->id),
+ 		dai->id, scene_id_to_str(scene_id), stream_to_str(stream));
+@@ -8287,7 +8241,7 @@
+ 	}
+ 
+ 	if (!vbc_codec)
+-		return 0;
++		return -ENODEV;
+ 	switch (params_format(params)) {
+ 	case SNDRV_PCM_FORMAT_S16_LE:
+ 		data_fmt = VBC_DAT_L16;
+@@ -8298,31 +8252,39 @@
+ 	default:
+ 		pr_err("%s, ERR:VBC not support data fmt =%d", __func__,
+ 		       data_fmt);
+-		break;
++		return -EINVAL;
+ 	}
+ 	chan_cnt = params_channels(params);
+ 	rate = params_rate(params);
+ 	pr_info("%s data_fmt=%s, chan=%u, rate =%u\n", __func__,
+ 		vbc_data_fmt_to_str(data_fmt), chan_cnt, rate);
+ 
+-	if (chan_cnt > 2)
+-		pr_warn("%s channel count invalid\n", __func__);
+-
+-	if (stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-		fast_p_params.chan_cnt = chan_cnt;
+-		fast_p_params.rate = rate;
+-		fast_p_params.data_fmt = data_fmt;
+-		fast_p_params.valid = true;
+-	}
++	if (chan_cnt < 1 || chan_cnt > 2)
++		return -EINVAL;
++
+ 	hw_param_lock_mtx(scene_id, stream);
++	if (!hw_param_get_ref(scene_id, stream)) {
++		ret = dsp_hw_params(vbc_codec, scene_id, stream,
++				    chan_cnt, rate, data_fmt);
++		if (ret)
++			goto out;
++		if (stream == SNDRV_PCM_STREAM_PLAYBACK) {
++			fast_p_params.chan_cnt = chan_cnt;
++			fast_p_params.rate = rate;
++			fast_p_params.data_fmt = data_fmt;
++			fast_p_params.valid = true;
++		}
++	} else if (stream == SNDRV_PCM_STREAM_PLAYBACK &&
++		   (!fast_p_params.valid || fast_p_params.chan_cnt != chan_cnt ||
++		    fast_p_params.rate != rate || fast_p_params.data_fmt != data_fmt)) {
++		ret = -EBUSY;
++		goto out;
++	}
+ 	hw_param_add_ref(scene_id, stream);
+-	if (hw_param_get_ref(scene_id, stream) == 1) {
+-		dsp_hw_params(vbc_codec, scene_id, stream,
+-			      chan_cnt, rate, data_fmt);
+-	}
++out:
+ 	hw_param_unlock_mtx(scene_id, stream);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int scene_fast_hw_free(struct snd_pcm_substream *substream,
+@@ -8340,9 +8302,10 @@
+ 	}
+ 
+ 	if (!vbc_codec)
+-		return 0;
++		return -ENODEV;
+ 	hw_param_lock_mtx(scene_id, stream);
+-	hw_param_dec_ref(scene_id, stream);
++	if (hw_param_get_ref(scene_id, stream) > 0)
++		hw_param_dec_ref(scene_id, stream);
+ 	if (stream == SNDRV_PCM_STREAM_PLAYBACK &&
+ 	    !hw_param_get_ref(scene_id, stream))
+ 		fast_p_params.valid = false;
+@@ -8369,24 +8332,27 @@
+ 	}
+ 
+ 	if (!vbc_codec)
+-		return 0;
++		return -ENODEV;
+ 	up_down = triggered_flag(cmd);
+-	/* default ret is 0 */
+ 	ret = 0;
+-	if (up_down == 1) {
+-		trigger_lock_spin(scene_id, stream);
+-		trigger_add_ref(scene_id, stream);
+-		if (trigger_get_ref(scene_id, stream) == 1)
++	trigger_lock_spin(scene_id, stream);
++	if (up_down) {
++		if (stream == SNDRV_PCM_STREAM_PLAYBACK)
++			ret = READ_ONCE(fast_p_error);
++		if (!ret && !trigger_get_ref(scene_id, stream))
+ 			ret = dsp_trigger(vbc_codec, scene_id, stream, up_down);
+-
+-		trigger_unlock_spin(scene_id, stream);
+-	} else {
+-		trigger_lock_spin(scene_id, stream);
++		if (!ret)
++			trigger_add_ref(scene_id, stream);
++	} else if (trigger_get_ref(scene_id, stream) > 0) {
++		/* A paused stream may receive a second STOP or SUSPEND. */
+ 		trigger_dec_ref(scene_id, stream);
+-		if (trigger_get_ref(scene_id, stream) == 0)
++		if (!trigger_get_ref(scene_id, stream)) {
+ 			ret = dsp_trigger(vbc_codec, scene_id, stream, up_down);
+-		trigger_unlock_spin(scene_id, stream);
+-	}
++			if (ret && stream == SNDRV_PCM_STREAM_PLAYBACK)
++				WRITE_ONCE(fast_p_error, ret);
++		}
++	}
++	trigger_unlock_spin(scene_id, stream);
+ 
+ 	return ret;
+ }
+@@ -13008,45 +12974,9 @@
+  *                   then the mcdt channels, which lost their set-up too.
+  * FAST uses MCDT. The normal PCM notifier does not retrigger this scene.
+  */
+-static bool fast_p_suspended, agdsp_slept, agdsp_was_off;
++static bool fast_p_suspended, agdsp_slept, agdsp_restore_needed;
+ 
+ static int vbc_pm_suspend(struct device *dev)
+-{
+-	struct vbc_codec_priv *vbc_codec = dev_get_drvdata(dev);
+-	int scene_id = VBC_DAI_ID_FAST_P;
+-	int stream = SNDRV_PCM_STREAM_PLAYBACK;
+-
+-	startup_lock_mtx(scene_id, stream);
+-	if (startup_get_ref(scene_id, stream) > 0) {
+-		dsp_shutdown(vbc_codec, scene_id, stream);
+-		fast_p_suspended = true;
+-	}
+-	startup_unlock_mtx(scene_id, stream);
+-
+-	return 0;
+-}
+-
+-static int vbc_pm_suspend_noirq(struct device *dev)
+-{
+-	int ret = agdsp_sleep_enter(300);
+-	agdsp_slept = !ret;
+-	return ret;
+-}
+-
+-static int vbc_pm_resume_noirq(struct device *dev)
+-{
+-	int ret = 0;
+-
+-	if (agdsp_slept)
+-		ret = agdsp_sleep_exit();
+-	agdsp_was_off = agdsp_slept && !ret;
+-	agdsp_slept = false;
+-	if (ret)
+-		fast_p_suspended = false;
+-	return ret;
+-}
+-
+-static int vbc_pm_resume(struct device *dev)
+ {
+ 	struct vbc_codec_priv *vbc_codec = dev_get_drvdata(dev);
+ 	int scene_id = VBC_DAI_ID_FAST_P;
+@@ -13054,16 +12984,71 @@
+ 	int ret = 0;
+ 
+ 	startup_lock_mtx(scene_id, stream);
+-	if (fast_p_suspended && startup_get_ref(scene_id, stream) > 0) {
++	fast_p_suspended = false;
++	if (startup_get_ref(scene_id, stream) > 0) {
++		ret = dsp_shutdown(vbc_codec, scene_id, stream);
++		if (!ret)
++			fast_p_suspended = true;
++		else
++			WRITE_ONCE(fast_p_error, ret);
++	}
++	startup_unlock_mtx(scene_id, stream);
++	return ret;
++}
++
++static int vbc_pm_suspend_noirq(struct device *dev)
++{
++	int ret = agdsp_sleep_enter(300);
++
++	agdsp_slept = !ret;
++	agdsp_restore_needed = true;
++	if (ret) {
++		/* The failing device does not get its own resume_noirq. */
++		int undo = agdsp_sleep_exit();
++
++		if (undo)
++			dev_err(dev, "AUDCP rollback failed: %d\n", undo);
++	}
++	return ret;
++}
++
++static int vbc_pm_resume_noirq(struct device *dev)
++{
++	int ret = 0;
++
++	if (agdsp_slept)
++		ret = agdsp_sleep_exit();
++	agdsp_slept = false;
++	return ret;
++}
++
++static int vbc_pm_resume(struct device *dev)
++{
++	struct vbc_codec_priv *vbc_codec = dev_get_drvdata(dev);
++	int scene_id = VBC_DAI_ID_FAST_P;
++	int stream = SNDRV_PCM_STREAM_PLAYBACK;
++	int ret = 0;
++
++	/* Retry an incomplete bridge or PMU rollback before any DSP IPC.
++	 * sleep_exit is a no-op when the snapshot has been consumed.
++	 */
++	if (agdsp_restore_needed)
++		ret = agdsp_sleep_exit();
++
++	/* Same nesting as check_vbc_ref(). Only the nonblocking trigger
++	 * may run with the spinlock held.
++	 */
++	startup_lock_mtx(scene_id, stream);
++	hw_param_lock_mtx(scene_id, stream);
++	if (!ret && fast_p_suspended && startup_get_ref(scene_id, stream) > 0) {
+ 		ret = dsp_startup(vbc_codec, scene_id, stream);
+ 		if (!ret && fast_p_params.valid)
+-			dsp_hw_params(vbc_codec, scene_id, stream,
+-				      fast_p_params.chan_cnt, fast_p_params.rate,
+-				      fast_p_params.data_fmt);
+-	}
+-	if (agdsp_was_off)
+-		mcdt_restore_dma_channels();
+-	/* Only restart an already running scene. Paused streams stay paused. */
++			ret = dsp_hw_params(vbc_codec, scene_id, stream,
++					    fast_p_params.chan_cnt, fast_p_params.rate,
++					    fast_p_params.data_fmt);
++	}
++	if (!ret && agdsp_restore_needed)
++		ret = mcdt_restore_dma_channels();
+ 	if (!ret && fast_p_suspended && fast_p_params.valid &&
+ 	    startup_get_ref(scene_id, stream) > 0) {
+ 		trigger_lock_spin(scene_id, stream);
+@@ -13071,8 +13056,11 @@
+ 			ret = dsp_trigger(vbc_codec, scene_id, stream, 1);
+ 		trigger_unlock_spin(scene_id, stream);
+ 	}
++	if (fast_p_suspended)
++		WRITE_ONCE(fast_p_error, ret);
+ 	fast_p_suspended = false;
+-	agdsp_was_off = false;
++	agdsp_restore_needed = false;
++	hw_param_unlock_mtx(scene_id, stream);
+ 	startup_unlock_mtx(scene_id, stream);
+ 	return ret;
+ }
+--- a/sound/soc/sprd/vendor/mcdt_hw.c
++++ b/sound/soc/sprd/vendor/mcdt_hw.c
+@@ -55,10 +55,9 @@
+ 	if (agcp_ahb_gpr) {
+ 		ret = regmap_read(agcp_ahb_gpr, REG_AGCP_AHB_MODULE_EB0_STS,
+ 				  &val);
+-		if (!ret)
+-			return (val & BIT_MCDT_EN) ? true : false;
+-	}
+-	return true;
++		return !ret && (val & BIT_MCDT_EN);
++	}
++	return false;
+ }
+ 
+ static inline int mcdt_reg_read(unsigned long reg)
+@@ -1042,6 +1041,8 @@
+ 	int uid = -1;
+ 	int dma_channel;
+ 
++	if (!check_agcp_mcdt_clock())
++		return -EIO;
+ 	if (g_dac_channel[channel].int_enabled == 1 ||
+ 	    g_dac_channel[channel].dma_enabled == 1)
+ 		return -1;
+@@ -1061,10 +1062,17 @@
+ 	mcdt_dac_dma_channel[dma_channel] = 1;
+ 	mutex_unlock(&mcdt_mutex);
+ 
++	/* The previous close may have lost DSP access before disabling DMA. */
++	mcdt_da_dma_enable(channel, 0);
+ 	mcdt_da_fifo_clr(channel);
+ 	mcdt_da_set_watermark(channel, FIFO_LENGTH - 1, emptymark);
+ 	uid = mcdt_send_data_use_dma(channel, dma_channel);
+-	if (uid > 0) {
++	if (uid <= 0 || !check_agcp_mcdt_clock()) {
++		mutex_lock(&mcdt_mutex);
++		mcdt_dac_dma_channel[dma_channel] = 0;
++		mutex_unlock(&mcdt_mutex);
++		return -EIO;
++	} else {
+ 		pr_info("%s %d mcdt_dma_ap_channel=%d\n",
+ 			__func__, __LINE__, dma_channel);
+ 		g_dac_channel[channel].dma_enabled = 1;
+@@ -1084,6 +1092,8 @@
+ 	int uid = -1;
+ 	int dma_channel;
+ 
++	if (!check_agcp_mcdt_clock())
++		return -EIO;
+ 	if (g_adc_channel[channel].int_enabled == 1 ||
+ 	    g_adc_channel[channel].dma_enabled == 1)
+ 		return -1;
+@@ -1105,7 +1115,12 @@
+ 	mcdt_ad_fifo_clr(channel);
+ 	mcdt_ad_set_watermark(channel, fullmark, FIFO_LENGTH - 1);
+ 	uid = mcdt_rev_data_use_dma(channel, dma_channel);
+-	if (uid > 0) {
++	if (uid <= 0 || !check_agcp_mcdt_clock()) {
++		mutex_lock(&mcdt_mutex);
++		mcdt_adc_dma_channel[dma_channel] = 0;
++		mutex_unlock(&mcdt_mutex);
++		return -EIO;
++	} else {
+ 		pr_info("%s %d mcdt_dma_ap_channel=%d\n",
+ 			__func__, __LINE__, dma_channel);
+ 		g_adc_channel[channel].dma_enabled = 1;
+@@ -1117,6 +1132,17 @@
+ }
+ EXPORT_SYMBOL(mcdt_adc_dma_enable);
+ 
++void mcdt_dac_dma_forget(unsigned int channel)
++{
++	mutex_lock(&mcdt_mutex);
++	if (g_dac_channel[channel].dma_enabled) {
++		mcdt_dac_dma_channel[g_dac_channel[channel].dma_channel] = 0;
++		g_dac_channel[channel].dma_enabled = 0;
++		g_dac_channel[channel].dma_channel = 0;
++	}
++	mutex_unlock(&mcdt_mutex);
++}
++
+ void mcdt_dac_dma_disable(unsigned int channel)
+ {
+ 	if (!g_dac_channel[channel].dma_enabled)
+@@ -1124,11 +1150,7 @@
+ 
+ 	mcdt_da_dma_enable(channel, 0);
+ 	mcdt_da_fifo_clr(channel);
+-	mutex_lock(&mcdt_mutex);
+-	mcdt_dac_dma_channel[g_dac_channel[channel].dma_channel] = 0;
+-	mutex_unlock(&mcdt_mutex);
+-	g_dac_channel[channel].dma_enabled = 0;
+-	g_dac_channel[channel].dma_channel = 0;
++	mcdt_dac_dma_forget(channel);
+ }
+ EXPORT_SYMBOL(mcdt_dac_dma_disable);
+ 
+@@ -1341,9 +1363,10 @@
+ 	agcp_ahb_gpr = syscon_regmap_lookup_by_phandle(node,
+ 						       "sprd,syscon-agcp-ahb");
+ 	if (IS_ERR(agcp_ahb_gpr)) {
+-		pr_warn("ERR: [%s] Get the agcp ahb syscon failed!\n",
+-			__func__);
++		int err = PTR_ERR(agcp_ahb_gpr);
++
+ 		agcp_ahb_gpr = NULL;
++		return dev_err_probe(&pdev->dev, err, "missing AGCP AHB syscon\n");
+ 	}
+ 
+ 	memphys = res->start;
+@@ -1378,28 +1401,37 @@
+  * the dsp is awake again: it is the dsp firmware that turns the mcdt clock
+  * (audcp-mcdt-eb) on, and every register access here checks it.
+  */
+-void mcdt_restore_dma_channels(void)
++int mcdt_restore_dma_channels(void)
+ {
+ 	int i;
+ 
+ 	for (i = 0; i < dac_channel_max; i++) {
+ 		if (!g_dac_channel[i].dma_enabled)
+ 			continue;
++		if (!check_agcp_mcdt_clock())
++			return -EIO;
+ 		mcdt_da_fifo_clr(i);
+ 		mcdt_da_set_watermark(i, FIFO_LENGTH - 1, g_dac_channel[i].wmk);
+-		mcdt_send_data_use_dma(i, g_dac_channel[i].dma_channel);
++		if (mcdt_send_data_use_dma(i, g_dac_channel[i].dma_channel) <= 0 ||
++		    !check_agcp_mcdt_clock())
++			return -EIO;
+ 		pr_info("%s dac chan %d dma %d restored\n", __func__, i,
+ 			g_dac_channel[i].dma_channel);
+ 	}
+ 	for (i = 0; i < adc_channel_max; i++) {
+ 		if (!g_adc_channel[i].dma_enabled)
+ 			continue;
++		if (!check_agcp_mcdt_clock())
++			return -EIO;
+ 		mcdt_ad_fifo_clr(i);
+ 		mcdt_ad_set_watermark(i, g_adc_channel[i].wmk, FIFO_LENGTH - 1);
+-		mcdt_rev_data_use_dma(i, g_adc_channel[i].dma_channel);
++		if (mcdt_rev_data_use_dma(i, g_adc_channel[i].dma_channel) <= 0 ||
++		    !check_agcp_mcdt_clock())
++			return -EIO;
+ 		pr_info("%s adc chan %d dma %d restored\n", __func__, i,
+ 			g_adc_channel[i].dma_channel);
+ 	}
++	return 0;
+ }
+ EXPORT_SYMBOL(mcdt_restore_dma_channels);
+ 
+--- a/sound/soc/sprd/vendor/mcdt_hw.h
++++ b/sound/soc/sprd/vendor/mcdt_hw.h
+@@ -112,7 +112,7 @@
+ int mcdt_read(unsigned int channel, char *pRxBuf, unsigned int size);
+ 
+ int mcdt_dac_dma_enable(unsigned int channel, unsigned int emptymark);
+-void mcdt_restore_dma_channels(void);
++int mcdt_restore_dma_channels(void);
+ 
+ int mcdt_adc_dma_enable(unsigned int channel, unsigned int fullmark);
+ 
+@@ -123,6 +123,7 @@
+ 			 enum MCDT_AP_DMA_CHAN mcdt_ap_dma_chan,
+ 			 unsigned int emptymark);
+ 
++void mcdt_dac_dma_forget(unsigned int channel);
+ void mcdt_dac_dma_disable(unsigned int channel);
+ void mcdt_adc_dma_disable(unsigned int channel);
+ 
+--- a/sound/soc/sprd/vendor/sprd-fe-dai.c
++++ b/sound/soc/sprd/vendor/sprd-fe-dai.c
+@@ -806,6 +806,9 @@
+ 	ret = agdsp_access_enable();
+ 	if (ret) {
+ 		pr_err("%s, agdsp_access_enable failed!\n", __func__);
++		/* Do not access an unpowered MCDT or replay a closed FAST stream. */
++		if (fe_dai->id == FE_DAI_ID_FAST_P)
++			mcdt_dac_dma_forget(MCDT_CHAN_FAST_PLAY);
+ 		return ret;
+ 	}
+ 	mcdt_dma_deinit(fe_dai, substream->stream);

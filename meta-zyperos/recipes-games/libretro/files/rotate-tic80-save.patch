@@ -1,0 +1,86 @@
+Keep the libretro SRAM pointer stable when TIC-80 switches to Wasm RAM.
+
+Upstream-Status: Inappropriate [Diatom persistence and ZyperOS no-state policy]
+
+--- a/src/system/libretro/tic80_libretro.c
++++ b/src/system/libretro/tic80_libretro.c
+@@ -1148,7 +1148,15 @@
+     }
+ 
+     // Update the TIC-80 environment.
++    // Diatom retains the SAVE_RAM address from load until unload.
++    // Wasm moves RAM into its VM at first tick. Keep the original buffer
++    // authoritative for the frontend, including writes between frames.
++    tic_mem* mem = (tic_mem*)state->tic;
++    if(mem->ram != mem->base_ram)
++        mem->ram->persistent = mem->base_ram->persistent;
+     tic80_libretro_update(state->tic);
++    if(mem->ram != mem->base_ram)
++        mem->base_ram->persistent = mem->ram->persistent;
+ 
+     // Render the screen.
+     tic80_libretro_draw(state->tic);
+@@ -1303,45 +1311,20 @@
+     return 0;
+ }
+ 
+-/**
+- * libretro callback; Get the current persistent memory.
+- */
++// Save RAM is the only persistence interface. Declining a state request
++// must leave both the cart and the caller's buffer untouched.
+ RETRO_API bool retro_serialize(void* data, size_t size)
+ {
++    TIC_UNUSED(data);
+     TIC_UNUSED(size);
+-    if(state == NULL || state->tic == NULL || data == NULL)
+-    {
+-        return false;
+-    }
+-
+-    tic_mem* tic = (tic_mem*)state->tic;
+-    u32* udata = (u32*)data;
+-    for(u32 i = 0; i < TIC_PERSISTENT_SIZE; i++)
+-    {
+-        udata[i] = tic->ram->persistent.data[i];
+-    }
+-
+-    return true;
+-}
+-
+-/**
+- * libretro callback; Given the serialized data, load it into the persistent memory.
+- */
++    return false;
++}
++
+ RETRO_API bool retro_unserialize(const void* data, size_t size)
+ {
+-    if(state == NULL || state->tic == NULL || size != retro_serialize_size() || data == NULL)
+-    {
+-        return false;
+-    }
+-
+-    tic_mem* tic = (tic_mem*)state->tic;
+-    u32* uData = (u32*)data;
+-    for(u32 i = 0; i < TIC_PERSISTENT_SIZE; i++)
+-    {
+-        tic->ram->persistent.data[i] = uData[i];
+-    }
+-
+-    return true;
++    TIC_UNUSED(data);
++    TIC_UNUSED(size);
++    return false;
+ }
+ 
+ /**
+@@ -1360,7 +1343,7 @@
+     switch(id)
+     {
+         case RETRO_MEMORY_SAVE_RAM:
+-            return tic->ram->persistent.data;
++            return tic->base_ram->persistent.data;
+         case RETRO_MEMORY_SYSTEM_RAM:
+             return tic->ram->data;
+         case RETRO_MEMORY_VIDEO_RAM:

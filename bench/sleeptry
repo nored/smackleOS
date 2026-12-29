@@ -1,0 +1,13 @@
+#!/bin/sh
+# Bench card only. sleeptry <label=addr:mask,...>...: one 6 s suspend per trial with those register bits cleared.
+o=/root/bench/sleeptry.txt; r=/sys/class/rtc/rtc0; P="/sys/kernel/debug/regmap/dummy-syscon@0x00000000327e0000/registers"
+cnt() { grep -E '^(0758|075c|0770|0784|0788|07c0|07c4|0798|0208|0214|0238|0230):' "$P" | sed 's/: 0*/=/' | tr '\n' ' '; }
+echo "## $(date) usb=$(cat /sys/class/udc/*/state)" >> $o
+for t in "$@"; do
+    l=${t%%=*}; echo "try $t" >> $o; sync
+    rmmod sleepdump 2>/dev/null; insmod /root/bench/sleepdump.ko $(case "$l" in poke*) echo poke=;; *) echo clear=;; esac)"${t#*=}" || { echo "insmod failed" >> $o; continue; }
+    echo 0 > $r/wakealarm; echo +6 > $r/wakealarm; a=$(cat $r/since_epoch); echo mem > /sys/power/state; rc=$?
+    echo "  rc=$rc slept=$(( $(cat $r/since_epoch) - a ))s $(cnt)" >> $o
+    grep -E "cleared|counter|stat_" /sys/kernel/debug/sleepdump >> $o; cat /sys/kernel/debug/sleepdump > /root/bench/dump-$l.txt; sync; sleep 2
+done
+echo "END-TRY" >> $o; sync

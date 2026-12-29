@@ -1,0 +1,19 @@
+#!/bin/sh
+# A phone on the USB cable (phone0), or the other handheld of a Link Cable.
+# 50default gives every network the same route and replaces all name servers.
+[ "$interface" = phone0 ] || exit 0
+case "$1" in bound|renew) ;; *) exit 0 ;; esac
+if [ -n "$router" ]; then
+    # Ahead of Wi-Fi, which 50default gives metric 10.
+    while ip route del default dev phone0 2>/dev/null; do :; done
+    for hop in $router; do
+        ip route add default via "$hop" metric 5 dev phone0 && break
+    done
+fi
+if [ -n "$dns" ]; then
+    # The mark tells the launcher and gone-links whose servers these are.
+    for server in $dns; do echo "nameserver $server # phone0"; done > /etc/resolv.conf
+else
+    # No internet on this cable. Wi-Fi's servers were just overwritten.
+    pkill -USR1 -f 'udhcpc.*wlan0' || :
+fi

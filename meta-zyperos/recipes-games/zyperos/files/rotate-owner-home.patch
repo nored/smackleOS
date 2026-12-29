@@ -1,0 +1,134 @@
+Subject: [PATCH] Serialize Diatom startup, restart and standalone port handoff
+
+Upstream-Status: Inappropriate [RG Rotate Linux session]
+
+--- a/tools/zyhome.c
++++ b/tools/zyhome.c
+@@ -31,7 +31,12 @@
+  * And START+SELECT held ten seconds, for a handheld whose MENU key is not
+  * there or does nothing: SELECT held is the MENU Button from then on
+  * (tools/zychord.h's zyrescue, menu_select below). */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
+ #include <dirent.h>
++#include <sys/pidfd.h>
++#include <sys/stat.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <linux/input.h>
+@@ -75,35 +80,40 @@
+ 	nanosleep(&ts, NULL);
+ }
+ 
+-/* The pids whose /proc comm is `name`, at most `n` */
+-static int pids_named(const char *name, int *out, int n)
+-{
+-	DIR *d = opendir("/proc");
+-	struct dirent *e;
+-	int k = 0;
+-
+-	if (!d) return 0;
+-	while (k < n && (e = readdir(d))) {
+-		char p[64], comm[64] = "";
+-		FILE *f;
+-
+-		if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+-		snprintf(p, sizeof p, "/proc/%s/comm", e->d_name);
+-		if (!(f = fopen(p, "r"))) continue;
+-		if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
+-		fclose(f);
+-		if (!strcmp(comm, name)) out[k++] = atoi(e->d_name);
+-	}
+-	closedir(d);
+-	return k;
+-}
+-
+-static int signal_named(const char *name, int sig)
+-{
+-	int pids[8], n = pids_named(name, pids, 8);
+-
+-	for (int i = 0; i < n; i++) kill(pids[i], sig);
+-	return n;
++/* The launcher and the kernel log follower can have the same executable
++ * and comm. Use the supervisor's PID and hold the original task across
++ * the grace period. A replacement must never receive its predecessor's
++ * escalation. */
++static int rotate_owner(const char *file, const char *image)
++{
++	FILE *in = fopen(file, "r");
++	int pid = 0;
++	char proc[64];
++	struct stat active, expected;
++
++	if (!in) return -1;
++	if (fscanf(in, "%d", &pid) != 1) pid = 0;
++	fclose(in);
++	if (pid <= 1) return -1;
++	int fd = pidfd_open(pid, 0);
++	if (fd < 0) return -1;
++	snprintf(proc, sizeof proc, "/proc/%d/exe", pid);
++	if (!stat(proc, &active) && !stat(image, &expected) &&
++	    active.st_dev == expected.st_dev && active.st_ino == expected.st_ino)
++		return fd;
++	close(fd);
++	return -1;
++}
++
++static int rotate_wait(int fd, int ms)
++{
++	struct pollfd p = {fd, POLLIN, 0};
++	long deadline = now_ms() + ms;
++	for (;;) {
++		long left = deadline - now_ms();
++		int rc = poll(&p, 1, left > 0 ? (int)left : 0);
++		if (rc >= 0 || errno != EINTR) return rc;
++	}
+ }
+ 
+ /* The pid whose command line has `arg` as one of its words, or -1 */
+@@ -143,7 +153,7 @@
+ 	if (f) fclose(f);
+ 	fprintf(stderr, "zyhome: back to the home\n");
+ 
+-	if (ctl_port_read(ctl_dir(), &pid, &since, path, sizeof path) && kill(pid, 0) == 0) {
++	if (ctl_port_read(ctl_dir(), &pid, &since, path, sizeof path) && pid > 1 && pid == getppid()) {
+ 		script = pid_with_arg(path);
+ 		fprintf(stderr, "zyhome: ending the port %s\n", path);
+ 		if (script > 0) kill(pid, SIGUSR2);
+@@ -157,21 +167,20 @@
+ 		return;
+ 	}
+ 
+-	if (!signal_named("zyperos.elf", SIGTERM)) {
+-		/* No launcher and no port: launch.sh is between the two, and starts
+-		 * the launcher on its own, which reads the mark */
+-		return;
+-	}
+-	until = now_ms() + LAUNCHER_GRACE_MS;
+-	while (now_ms() < until) {
+-		int p[1];
+-
+-		if (!pids_named("zyperos.elf", p, 1)) return;
+-		nap(100);
+-	}
+-	fprintf(stderr, "zyhome: the launcher did not end, killing it and Diatom\n");
+-	signal_named("zyperos.elf", SIGKILL);
+-	signal_named("diatom", SIGKILL);
++	int ui = rotate_owner("/run/rotate-session.ui", "/mnt/SDCARD/ZyperOS/zyperos.elf");
++	if (ui < 0) return;
++	int emulator = rotate_owner("/tmp/diatom.pid", "/mnt/SDCARD/ZyperOS/diatom");
++	if (!pidfd_send_signal(ui, SIGTERM, NULL, 0) && rotate_wait(ui, LAUNCHER_GRACE_MS) == 0) {
++		/* Even a UI frozen before STOP should give the game its own
++		 * save-on-TERM path before the final emergency escalation. */
++		if (emulator >= 0 && !pidfd_send_signal(emulator, SIGTERM, NULL, 0) &&
++		    rotate_wait(emulator, 5000) == 0)
++			(void)pidfd_send_signal(emulator, SIGKILL, NULL, 0);
++		(void)pidfd_send_signal(ui, SIGKILL, NULL, 0);
++	}
++	if (emulator >= 0) close(emulator);
++	close(ui);
++
+ }
+ 
+ /* The MENU Button the launcher left (ctl_menu_read): its stand-in, IN_NONE

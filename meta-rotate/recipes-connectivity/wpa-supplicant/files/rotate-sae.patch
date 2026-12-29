@@ -1,0 +1,162 @@
+Subject: [PATCH] SAE: use the Unisoc firmware's SAE exchange
+
+The sc23xx firmware authenticates WPA3 stations itself. It takes the password
+in a vendor element 40:45:da type 2 and returns the PMK and PMKID in a vendor
+element of type 3 in the association response elements. The 4-way handshake
+stays here. The element layouts were read from the stock Android
+wpa_supplicant of the RG Rotate V1.44 vendor image.
+Upstream-Status: Inappropriate [firmware interface of one vendor]
+
+--- a/src/common/ieee802_11_defs.h
++++ b/src/common/ieee802_11_defs.h
+@@ -1344,6 +1344,10 @@
+ #define OUI_MICROSOFT 0x0050f2 /* Microsoft (also used in Wi-Fi specs)
+ 				* 00:50:F2 */
+ #define WPA_IE_VENDOR_TYPE 0x0050f201
++/* Unisoc firmware: SAE credentials in the connect request, the resulting
++ * PMK and PMKID in the association response elements */
++#define SPRD_SAE_REQ_IE_VENDOR_TYPE 0x4045da02
++#define SPRD_SAE_PMK_IE_VENDOR_TYPE 0x4045da03
+ #define WMM_IE_VENDOR_TYPE 0x0050f202
+ #define WPS_IE_VENDOR_TYPE 0x0050f204
+ #define OUI_WFA 0x506f9a
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -3331,6 +3331,28 @@
+ 	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME) &&
+ 	    data && wpa_supplicant_use_own_rsne_params(wpa_s, data) < 0)
+ 		return;
++
++#ifdef CONFIG_SAE
++	if (wpa_s->sprd_sae) {
++		const u8 *ie = NULL;
++
++		/* The firmware completed SAE. Its PMK starts the 4-way
++		 * handshake, which runs here. */
++		if (data && data->assoc_info.resp_ies)
++			ie = get_vendor_ie(data->assoc_info.resp_ies,
++					   data->assoc_info.resp_ies_len,
++					   SPRD_SAE_PMK_IE_VENDOR_TYPE);
++		if (!ie || ie[1] < 4 + PMK_LEN + PMKID_LEN) {
++			wpa_msg(wpa_s, MSG_WARNING,
++				"SAE: No PMK from the firmware");
++			wpa_supplicant_deauthenticate(
++				wpa_s, WLAN_REASON_DEAUTH_LEAVING);
++			return;
++		}
++		wpa_sm_set_pmk(wpa_s->wpa, ie + 6, PMK_LEN, ie + 6 + PMK_LEN,
++			       bssid);
++	}
++#endif /* CONFIG_SAE */
+ 
+ 	multi_ap_set_4addr_mode(wpa_s);
+ 
+--- a/wpa_supplicant/wpa_supplicant.c
++++ b/wpa_supplicant/wpa_supplicant.c
+@@ -2905,8 +2905,71 @@
+ 	wpabuf_free(wfa_ie);
+ 	return wpa_ie_len;
+ }
++
++
++#ifdef CONFIG_SAE
++/*
++ * The Unisoc firmware runs the SAE exchange itself. It takes the password from
++ * a vendor element that the driver separates from the association elements.
++ * Attributes: 0 = password, 1 = groups, 2 = password identifier.
++ */
++static size_t wpas_add_sprd_sae_ie(struct wpa_supplicant *wpa_s,
++				   struct wpa_ssid *ssid, u8 *buf, size_t len)
++{
++	const char *pw = ssid->sae_password ? ssid->sae_password :
++		ssid->passphrase;
++	const int *groups = wpa_s->conf->sae_groups;
++	size_t pw_len, id_len = 0, num = 0, need;
++	u8 *pos = buf;
+ 
++	if (!pw) {
++		wpa_msg(wpa_s, MSG_WARNING, "SAE: No password configured");
++		return 0;
++	}
++	pw_len = os_strlen(pw);
++	while (groups && groups[num] > 0)
++		num++;
++	need = 6 + 2 + pw_len;
++	if (num)
++		need += 2 + num;
++	if (ssid->sae_password_id) {
++		id_len = os_strlen(ssid->sae_password_id);
++		need += 2 + id_len;
++	}
++	if (need > 2 + 255 || need > len) {
++		wpa_msg(wpa_s, MSG_WARNING,
++			"SAE: Password does not fit the firmware element");
++		return 0;
++	}
+ 
++	*pos++ = WLAN_EID_VENDOR_SPECIFIC;
++	*pos++ = need - 2;
++	WPA_PUT_BE32(pos, SPRD_SAE_REQ_IE_VENDOR_TYPE);
++	pos += 4;
++	*pos++ = 0;
++	*pos++ = pw_len;
++	os_memcpy(pos, pw, pw_len);
++	pos += pw_len;
++	if (num) {
++		size_t i;
++
++		*pos++ = 1;
++		*pos++ = num;
++		for (i = 0; i < num; i++)
++			*pos++ = groups[i];
++	}
++	if (ssid->sae_password_id) {
++		*pos++ = 2;
++		*pos++ = id_len;
++		os_memcpy(pos, ssid->sae_password_id, id_len);
++		pos += id_len;
++	}
++
++	return pos - buf;
++}
++#endif /* CONFIG_SAE */
++
++
+ static u8 * wpas_populate_assoc_ies(
+ 	struct wpa_supplicant *wpa_s,
+ 	struct wpa_bss *bss, struct wpa_ssid *ssid,
+@@ -3402,6 +3465,24 @@
+ 		wpa_ie_len += multi_ap_ie_len;
+ 	}
+ 
++#ifdef CONFIG_SAE
++	/* Keep this element last: the driver cuts the elements here */
++	wpa_s->sprd_sae = 0;
++	if (algs == WPA_AUTH_ALG_SAE &&
++	    !(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME)) {
++		size_t sae_len;
++
++		sae_len = wpas_add_sprd_sae_ie(wpa_s, ssid, wpa_ie + wpa_ie_len,
++					       max_wpa_ie_len - wpa_ie_len);
++		if (!sae_len) {
++			os_free(wpa_ie);
++			return NULL;
++		}
++		wpa_ie_len += sae_len;
++		wpa_s->sprd_sae = 1;
++	}
++#endif /* CONFIG_SAE */
++
+ 	params->wpa_ie = wpa_ie;
+ 	params->wpa_ie_len = wpa_ie_len;
+ 	params->auth_alg = algs;
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -955,6 +955,7 @@
+ 	unsigned int owe_transition_select:1;
+ 	unsigned int owe_transition_search:1;
+ 	unsigned int connection_set:1;
++	unsigned int sprd_sae:1; /* firmware runs SAE for this connection */
+ 	unsigned int connection_ht:1;
+ 	unsigned int connection_vht:1;
+ 	unsigned int connection_he:1;

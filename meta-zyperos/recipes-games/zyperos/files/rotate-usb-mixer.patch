@@ -1,0 +1,26 @@
+Check for the optional USB volume control before writing it.
+Upstream-Status: Inappropriate [device-specific mixer configuration]
+
+--- a/diatom/port/pixel2.c
++++ b/diatom/port/pixel2.c
+@@ -567,7 +567,10 @@
+ 
+ 	g_jack_was = jack_present();
+ 	gain_io(&v, 1);
+-	ctl_io(USB_CTL, &usb, 1);
++	/* This optional control exists only with the USB softvol route. */
++	long previous;
++	if (ctl_io(USB_CTL, &previous, 0) == 0 && previous != usb)
++		ctl_io(USB_CTL, &usb, 1);
+ }
+ 
+ /* A plug in or out seen here, for diatom_port_level_plugged. Atomic: this
+@@ -2131,7 +2131,7 @@
+ 	}
+ 	g_thread_running = true;
+ 
+-	g_mixer_fd = open("/dev/snd/controlC0", O_RDWR | O_CLOEXEC);
++	g_mixer_fd = open("/run/rotate-sound-control", O_RDWR | O_CLOEXEC);
+ 	jack_open();
+ #ifdef RK_AUDIO_ROUTE
+ 	/* A port whose codec needs its output path switched on before a level

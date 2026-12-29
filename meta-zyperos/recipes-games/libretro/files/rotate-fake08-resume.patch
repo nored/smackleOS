@@ -1,0 +1,207 @@
+Preserve the cart data binding across a load before the first Lua tick.
+
+Upstream-Status: Inappropriate [Rotate shared save policy]
+
+--- a/source/p8GlobalLuaFunctions.h
++++ b/source/p8GlobalLuaFunctions.h
+@@ -360,7 +360,7 @@
+   end
+ end
+ 
+-eris.persist_all = function()
++eris.persist_all = function(binding)
+   local new_symbols = {}
+   for k,v in pairs(_G) do
+     if eris.original_G[k] != v then
+@@ -368,11 +368,15 @@
+     end
+   end
+ 
++  -- Keep the host binding outside the sandbox and the permanent symbol list.
++  new_symbols.__rotate_cdata = binding
+   return eris.persist(eris.perm, new_symbols)
+ end
+ 
+ eris.restore_all = function(persisted)
+   local new_symbols = eris.unpersist(eris.unperm, persisted)
++  local binding = new_symbols.__rotate_cdata
++  new_symbols.__rotate_cdata = nil
+   for k,v in pairs(new_symbols) do
+     _G[k] = v
+   end
+@@ -380,6 +384,7 @@
+   -- a restore replaces before it ever runs; without this the VM's nil-global
+   -- fallback keeps reading the previous cart's sandbox (its _update60, say).
+   rawset(debug.getregistry(), "__PICO8_SANDBOX", __cart_sandbox)
++  return binding
+ end
+ 
+ function __z8_strlen(s)
+--- a/source/vm.h
++++ b/source/vm.h
+@@ -52,6 +52,7 @@
+     string _cartdataKeys[4];
+     int _cartdataKeyCount;
+     string _currentCartdataKey;
++    string _cartdataBase;
+ 
+     string _cartBreadcrumb;
+     string _cartParam;
+@@ -175,6 +176,6 @@
+     string getCartParam();
+ 
+     size_t serializeLuaState(char* dest, size_t cap);
+-    void deserializeLuaState(const char* src, size_t len);
++    bool deserializeLuaState(const char* src, size_t len, string& newer);
+ };
+ 
+--- a/source/vm.cpp
++++ b/source/vm.cpp
+@@ -1,5 +1,6 @@
+ #include <string>
+ #include <functional>
++#include "rotate-cartdata.h"
+ #include <chrono>
+ #include <math.h>
+ #include <setjmp.h>
+@@ -348,6 +349,7 @@
+ 
+     _cartdataKeyCount = 0;
+     _currentCartdataKey = "";
++    _cartdataBase.clear();
+ 
+     //reset memory (may have to be more selective about zeroing out to be accurate?)
+     _memory->Reset();
+@@ -1066,6 +1068,7 @@
+     auto cartDataStr = _host->getCartDataFileContents(_currentCartdataKey);
+ 
+     //todo: validate hex format
++    _cartdataBase = cartDataStr;
+     if (cartDataStr.length() > 0) {
+         deserializeCartDataToMemory(cartDataStr);
+         return true;
+@@ -1501,17 +1504,24 @@
+ // Returns 0 when persisting fails or the state does not fit in cap.
+ size_t Vm::serializeLuaState(char* dest, size_t cap) {
+     lua_getglobal(_luaState, "eris");
+-	lua_getfield(_luaState, -1, "persist_all");
+-
+-	if (lua_pcall(_luaState, 0, 1, 0) != 0) {
+-		std::string e = lua_tostring(_luaState, -1);
+-		lua_pop(_luaState, 1);
++    lua_getfield(_luaState, -1, "persist_all");
++    string binding;
++    if (!_currentCartdataKey.empty()) {
++        binding = _currentCartdataKey;
++        for (int i = 0; i < _cartdataKeyCount; ++i) {
++            if (_cartdataKeys[i] != _currentCartdataKey) binding += "|" + _cartdataKeys[i];
++        }
++        binding += ":" + _cartdataBase;
++    }
++    lua_pushlstring(_luaState, binding.data(), binding.size());
++    if (lua_pcall(_luaState, 1, 1, 0) != LUA_OK) {
++        lua_pop(_luaState, 2);
+ 		return 0;
+ 	}
+ 
+ 	size_t len;
+ 	const char* result = lua_tolstring(_luaState, -1, &len);
+-    if (len > cap) {
++    if (!result || !len || len > cap) {
+         lua_pop(_luaState, 2);
+         return 0;
+     }
+@@ -1521,7 +1531,7 @@
+     return len;
+ }
+ 
+-void Vm::deserializeLuaState(const char* src, size_t len) {
++bool Vm::deserializeLuaState(const char* src, size_t len, string& newer) {
+     // eris links half-built protos into objects the incremental GC may have
+     // already marked, with no write barrier, so a GC step mid-restore frees
+     // them. Hold the GC until the restore is done.
+@@ -1530,7 +1540,7 @@
+ 	lua_getfield(_luaState, -1, "restore_all");
+ 	lua_pushlstring(_luaState, src, len);
+ 
+-	int status = lua_pcall(_luaState, 1, 0, 0);
++	int status = lua_pcall(_luaState, 1, 1, 0);
+ 	lua_gc(_luaState, LUA_GCRESTART, 0);
+ 	// GCRESTART zeroes the GC's debt, so everything the restore allocated -
+ 	// a whole Lua heap - would never be paid for. Rewind restores every
+@@ -1538,11 +1548,32 @@
+ 	// (Celeste: +170 MB per second of rewind, then multi-second collections).
+ 	// Collect it now while it is all fresh garbage.
+ 	lua_gc(_luaState, LUA_GCCOLLECT, 0);
+-	if (status != 0) {
+-		std::string e = lua_tostring(_luaState, -1);
+-		lua_pop(_luaState, 1);
+-		return;
+-	}
+-	lua_pop(_luaState, 1);
++    if (status != LUA_OK) {
++        lua_pop(_luaState, 2);
++        return false;
++    }
++    // Older states carry no host key. Never guess a filename.
++    if (lua_isnil(_luaState, -1)) {
++        lua_pop(_luaState, 2);
++        return true;
++    }
++    size_t size = 0;
++    const char* text = lua_tolstring(_luaState, -1, &size);
++    rotate_cart::Binding saved;
++    bool ok = text && size <= 1284 && saved.parse(string(text, size));
++    lua_pop(_luaState, 2);
++    if (!ok) return false;
++
++    // During rewind the key normally stays bound. Only read the file
++    // when reattaching it, including a resume before the first tick.
++    if (_currentCartdataKey != saved.keys[0]) {
++        _currentCartdataKey = saved.keys[0];
++        _cartdataBase = _currentCartdataKey.empty() ? string() :
++            _host->getCartDataFileContents(_currentCartdataKey);
++    }
++    _cartdataKeyCount = saved.count;
++    for (int i = 0; i < saved.count; ++i) _cartdataKeys[i] = saved.keys[i];
++    if (saved.base != _cartdataBase) newer = _cartdataBase;
++    return true;
+ }
+ 
+--- a/platform/libretro/libretro.cpp
++++ b/platform/libretro/libretro.cpp
+@@ -661,13 +661,15 @@
+     if (log_cb) {
+         log_cb(RETRO_LOG_INFO, "LEGACY deserializing lua state\n");
+     }
+-    _vm->deserializeLuaState(luaStateBuffer, luaStateSize);
++    std::string newer;
++    if (!_vm->deserializeLuaState(luaStateBuffer, luaStateSize, newer)) return false;
+ 
+     if (log_cb) {
+         log_cb(RETRO_LOG_INFO, "LEGACY copying pico 8 memory\n");
+     }
+ 
+     memcpy(_memory->data, ((char*)data + offset), sizeof(PicoRam));
++    if (!newer.empty()) _vm->deserializeCartDataToMemory(newer);
+     offset += sizeof(PicoRam);
+ 
+     if (log_cb) {
+@@ -743,7 +745,8 @@
+     if (log_cb) {
+         log_cb(RETRO_LOG_INFO, "deserializing lua state\n");
+     }
+-    _vm->deserializeLuaState(luaStateBuffer, luaStateSize);
++    std::string newer;
++    if (!_vm->deserializeLuaState(luaStateBuffer, luaStateSize, newer)) return false;
+ 
+     if (log_cb) {
+         log_cb(RETRO_LOG_INFO, "copying pico 8 memory\n");
+@@ -758,6 +761,7 @@
+     }
+ 
+     memcpy(_memory->data, ((char*)data + offset), picoRamSize);
++    if (!newer.empty()) _vm->deserializeCartDataToMemory(newer);
+     offset += picoRamSize;
+ 
+     if (log_cb) {

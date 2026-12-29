@@ -1,0 +1,77 @@
+Subject: [PATCH] Keep the Rotate on SD and align the arm64 raw Image
+
+Use a 2 MiB aligned entry point above the firmware scratch area.
+Leave the stock charger screen and audio DSP preparation in place.
+Do not persist diagnostic logs to the internal eMMC.
+
+Upstream-Status: Inappropriate [RG Rotate SD policy]
+
+--- a/include/configs/ums512_rg_rotate.h
++++ b/include/configs/ums512_rg_rotate.h
+@@ -131,7 +131,7 @@
+  * log config
+  */
+ #define CONFIG_SPRD_LOG
+-#define CONFIG_LOG_2_EMMC
++#undef CONFIG_LOG_2_EMMC
+ 
+ /*sprd watchdog*/
+ #define CONFIG_HW_WATCHDOG
+@@ -232,21 +232,21 @@
+  * boot, so scan failures are easier to distinguish on hardware.
+  */
+ #define CONFIG_BOOTCOMMAND \
+-	"extlinux_scan; cboot; cboot fastboot"
++	"extlinux_scan"
+ #define CONFIG_BOOTDELAY		0
+ /*
+  * Load addresses must stay clear of the SoC carve-outs (stock DTB
+  * reserved-memory): iq-mem 0x90000000+64M, sml/tos 0x94000000-0x9a000000,
+  * audio-mem 0x87400000+4M. The old defaults put the FDT and pxefile inside
+  * tos-mem and the ramdisk inside iq-mem. kernel_addr_r is the final booti
+- * placement (DDR base + 0x80000, matching the vendor KERNEL_ADR), making
++ * placement (the first 2 MiB boundary above the scratch pages), making
+  * booti's relocation memmove a no-op. initrd/fdt are used in place
+  * (initrd_high/fdt_high = ~0) instead of being lmb-relocated into
+  * top-of-RAM regions shared with the framebuffer carve-outs.
+  */
+ #define	CONFIG_EXTRA_ENV_SETTINGS					\
+ 	"mtdparts=" MTDPARTS_DEFAULT "\0"				\
+-	"kernel_addr_r=0x80080000\0"					\
++	"kernel_addr_r=0x80200000\0"					\
+ 	"ramdisk_addr_r=0x85000000\0"				\
+ 	"fdt_addr_r=0x84e00000\0"					\
+ 	"pxefile_addr_r=0x84d00000\0"				\
+--- a/common/cmd_bootm.c
++++ b/common/cmd_bootm.c
+@@ -670,21 +670,16 @@
+ 		ih->image_size = (16 << 20);
+ 	}
+ 
+-	/*
+-	 * If we are not at the correct run-time location, set the new
+-	 * correct location and then move the image there.
+-	 *
+-	 * Modern relocatable Images report text_offset = 0, which would land
+-	 * the kernel at the very bottom of DRAM — on this SoC that region
+-	 * holds the ddrbist/sysdumpinfo scratch pages and CPU_RELEASE_ADDR,
+-	 * and every proven boot (vendor cboot path, KERNEL_ADR) runs the
+-	 * kernel at base + 0x80000. Match that placement.
+-	 */
+-	text_offset = le32_to_cpu(ih->text_offset);
+-	if (text_offset == 0)
+-		text_offset = 0x80000;
+-
++	text_offset = le64_to_cpu(ih->text_offset);
+ 	dst = gd->bd->bi_dram[0].start + text_offset;
++#ifdef CONFIG_RG_ROTATE
++	/* Leave the scratch pages and CPU release word untouched. */
++	if (!text_offset)
++		dst = 0x80200000ULL;
++#else
++	if (!text_offset)
++		dst += 0x80000;
++#endif
+ 	if (images->ep != dst) {
+ 		void *src;
+ 

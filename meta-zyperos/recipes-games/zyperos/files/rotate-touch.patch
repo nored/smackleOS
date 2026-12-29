@@ -1,0 +1,64 @@
+Route the RG Rotate touchscreen to the DS touch plane.
+Upstream-Status: Inappropriate [device-specific integration]
+
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -33,6 +33,7 @@
+ #include "flipwatch.h"
+ #include "player2.h"
+ #include "screens.h"
++#include "rotate-touch.h"
+ #include "sgb.h"
+ #include "border.h"
+ #include "loading.h"
+@@ -1316,6 +1317,7 @@
+ 		                       diatom_modes[mode].mode, g_base_w, g_base_h,
+ 		                       g_caps.surface_w, g_caps.surface_h, g_planes);
+ 	if (g_nplanes) shown = scr_bounds(g_planes, g_nplanes);
++	if (g_dual) rt_close();
+ 	diatom_port_planes(g_planes, g_nplanes);
+ 	printf("diatom: display %-10s %-7s %4dx%-4d at %4d,%-4d  %s\n",
+ 	       diatom_modes[mode].name, filter_name(filter),
+@@ -1644,6 +1646,7 @@
+ {
+ 	bool link_back = false;
+ 
++	if (g_dual) rt_close();
+ 	diatom_save_pause();
+ 	/* The pause preview goes out BEFORE PAUSED, so by the time the launcher
+ 	 * hears it owns the display, the frame it will dim and draw its menu over
+@@ -3893,6 +3896,13 @@
+ 			diatom_env_frame_shown(shown);
+ 			last_shown = shown;
+ 
++			/* Sample the visible DS touch plane immediately before the core reads it. */
++			if (g_dual) {
++				int16_t px, py;
++				bool pd = sty_pointer(&px, &py);
++				if (rt_pointer(g_planes, g_nplanes, &px, &py)) pd = true;
++				diatom_env_pointer(pd, px, py);
++			}
+ 			diatom_env_frame_begin();
+ 			g_frame_pic = false;
+ 			g_core->run();
+@@ -4227,12 +4237,6 @@
+ 					    (b & DIATOM_BIT(DIATOM_BTN_RIGHT) ? STY_RIGHT : 0);
+ 
+ 					sty_frame(dirs, (b & DIATOM_BIT(DIATOM_BTN_A)) != 0);
+-				}
+-				{
+-					int16_t px, py;
+-					bool pd = sty_pointer(&px, &py);
+-
+-					diatom_env_pointer(pd, px, py);
+ 				}
+ 			}
+ 
+@@ -4747,6 +4751,7 @@
+ 	p2_set(false, 0, 0);
+ 	diatom_input_set_same(false);
+ 	rc = run_session_inner(sn);
++	rt_close();
+ 	diatom_now_end();
+ 	/* The game is unloaded and the launcher has its EXIT: what the game
+ 	 * freed goes back to the system (heap.h) */

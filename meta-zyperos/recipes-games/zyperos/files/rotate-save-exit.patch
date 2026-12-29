@@ -1,0 +1,181 @@
+Report failed final writes to the RG Rotate session owner.
+Upstream-Status: Inappropriate [device-specific integration]
+
+--- a/diatom/src/diatom.h
++++ b/diatom/src/diatom.h
+@@ -695,12 +695,13 @@
+ /* Before the core loads the game: a save that had not got its name gets it */
+ void diatom_save_find(const char *save_dir, const char *rom_path);
+ void diatom_save_pause(void);      /* the frames stop for a while: write now, on its thread */
+-void diatom_save_shutdown(void);   /* writes what is not written yet, and waits for it */
++bool diatom_save_shutdown(void);   /* writes what is not written yet, and waits for it */
+ /* The path of a game's save the card did not take or give whole,
+  * for the player to hear of: once, and again only after one it took; and
+  * after diatom_save_shutdown, for one that was never written. NULL else. */
+ const char *diatom_save_failed(void);
+ bool diatom_state_save(diatom_core *c, const char *path);
++bool diatom_state_save_exit(diatom_core *c, const char *path);
+ bool diatom_state_load(diatom_core *c, const char *path);
+ 
+ /* A state saved or loaded while the game runs (SAVE and LOAD outside the
+--- a/diatom/src/save.c
++++ b/diatom/src/save.c
+@@ -725,22 +725,24 @@
+ 
+ /* And written out, on every way out (diatom_save_shutdown): an MBC3's as the
+  * card keeps it, any other as the core keeps it */
+-static void rtc_flush(void)
++static bool rtc_flush(void)
+ {
+ 	uint8_t out[GBCLOCK_FOOTER];
+ 	size_t n;
+ 	uint8_t *d;
+ 
+-	if (!g_rtc_core) return;
++	if (!g_rtc_core) return true;
+ 	n = g_rtc_core->get_memory_size(RETRO_MEMORY_RTC);
+ 	d = g_rtc_core->get_memory_data(RETRO_MEMORY_RTC);
+-	if (!n || !d) return;
++	if (!n) return true;
++	if (!d) return false;
+ 	if (g_rtc_kind != GBCLOCK_RAW) {
+ 		n = diatom_gbclock_out(g_rtc_kind, d, n, out, (int64_t)time(NULL));
+ 		d = out;
+ 	}
+-	if (n && write_atomic(g_rtc_path, d, n))
+-		logf_(DIATOM_LOG_INFO, "save: the cartridge's clock to %s", g_rtc_path);
++	if (!n || !write_atomic(g_rtc_path, d, n)) return false;
++	logf_(DIATOM_LOG_INFO, "save: the cartridge's clock to %s", g_rtc_path);
++	return true;
+ }
+ 
+ /* The end of a file longer than the core's battery RAM, kept (g_tail): what
+@@ -1095,7 +1097,7 @@
+ 	return true;
+ }
+ 
+-void diatom_save_shutdown(void)
++bool diatom_save_shutdown(void)
+ {
+ 	if (g_running) {
+ 		pthread_mutex_lock(&g_mx);
+@@ -1111,7 +1113,7 @@
+ 		 * own copy, not filled yet, over its game's file. */
+ 		g_stop = g_pending = false;
+ 	}
+-	rtc_flush();
++	bool rtc_ok = rtc_flush();
+ 	/* A save the card never took is said however often it was before; one written
+ 	 * after all is not */
+ 	g_failed = !srm_flush();
+@@ -1121,6 +1123,7 @@
+ 	g_late_core = NULL;
+ 	g_rtc_core = NULL;
+ 	g_rtc_kind = GBCLOCK_RAW;
++	return rtc_ok && !g_failed;
+ }
+ 
+ /* The save mark at `t` (statefile.h): the game's battery save as the card
+@@ -1164,14 +1167,14 @@
+ 	size_t   n;
+ 	uint32_t prog;
+ 
+-	*len = 0;
++	*len = *core_n = 0;
+ 	if (!c->serialize_size || !c->serialize) return NULL;
+ 
+ 	/* Called immediately before every serialize, never cached. Measured: mGBA
+ 	 * moved 528448 to 462912 within 600 frames of Golden Sun while reporting
+ 	 * quirks 0x0, having never declared CORE_VARIABLE_SIZE. A cached size that
+ 	 * later grows makes saving fail silently. */
+-	n = c->serialize_size();
++	*core_n = n = c->serialize_size();
+ 	if (!n) { logf_(DIATOM_LOG_ERROR, "state: core reports no state"); return NULL; }
+ 	/* Achievement progress after the core's own, in a trailer the header's
+ 	 * payload length leaves outside: a Diatom from before it reads the state
+@@ -1202,7 +1205,6 @@
+ 	/* Last, after the trailer: the save this state goes with */
+ 	save_mark(buf + *len);
+ 	*len += SF_SAVEMARK;
+-	*core_n = n;
+ 	return buf;
+ }
+ 
+@@ -1233,7 +1235,7 @@
+ 	return buf;
+ }
+ 
+-bool diatom_state_save(diatom_core *c, const char *path)
++static bool state_write(diatom_core *c, const char *path, bool optional)
+ {
+ 	state_cost t = { 0 };
+ 	uint8_t *buf;
+@@ -1244,7 +1246,9 @@
+ 	if (!path) return false;
+ 	diatom_state_bg_poll(c, true, false, NULL, 0, NULL);
+ 	t0 = now_us();
+-	if (!(buf = state_build(c, &len, &core_n))) return false;
++	/* No state support is valid only for the automatic exit snapshot.
++	 * Once the core advertises a size, any failure must be reported. */
++	if (!(buf = state_build(c, &len, &core_n))) return optional && !core_n;
+ 	t.core = now_us() - t0;
+ 	buf = state_pack(buf, &len, &t);
+ 	t0 = now_us();
+@@ -1253,6 +1257,16 @@
+ 	free(buf);
+ 	if (ok) log_saved(path, len, core_n, &t);
+ 	return ok;
++}
++
++bool diatom_state_save(diatom_core *c, const char *path)
++{
++	return state_write(c, path, false);
++}
++
++bool diatom_state_save_exit(diatom_core *c, const char *path)
++{
++	return state_write(c, path, true);
+ }
+ 
+ /* ============================================================================
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -4589,9 +4589,16 @@
+ 
+ 	/* Both paths, and in this order: the game's own save first, because losing
+ 	 * it is a defect, then the state, which is a convenience. */
+-	diatom_save_shutdown();
++	bool saved = diatom_save_shutdown();
+ 	save_report(true);
+-	if (sn->state_exit) diatom_state_save(g_core, sn->state_exit);
++	if (sn->state_exit && !diatom_state_save_exit(g_core, sn->state_exit)) saved = false;
++	if (!saved) {
++		/* Sticky for this boot session. No content paths or game names. */
++		int fd = open("/run/rotate-session.save-error",
++		              O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
++		if (fd >= 0) close(fd);
++		fprintf(stderr, "diatom: final save incomplete\n");
++	}
+ 	if (card_later) card_frame(sn->card, true);
+ 
+ 	/* The frame the player was looking at, for the launcher's card - written
+--- a/diatom/test/savetail_test.c
++++ b/diatom/test/savetail_test.c
+@@ -1248,7 +1248,7 @@
+ 	blind = true;
+ 	tries(1);
+ 	check(diatom_save_failed() != NULL, "it can't as the game saves: the player hears of it");
+-	diatom_save_shutdown();
++	check(!diatom_save_shutdown(), "the session learns of the final write failure");
+ 	blind = false;
+ 	check(is_old(n) && access(tmp, F_OK) && diatom_save_failed(), "nor as it ends: the old one is there, whole, and the player hears of the save");
+ 	put(n);
+@@ -1257,7 +1257,7 @@
+ 	blind = true;
+ 	tries(1);
+ 	blind = false;
+-	diatom_save_shutdown();
++	check(diatom_save_shutdown(), "the session sees a successful retry");
+ 	check(is_saved(n, n) && !diatom_save_failed(), "it can again before the end: the save is written");
+ 
+ 	/* No save there at all: one that could not be asked for is none to keep */

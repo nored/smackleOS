@@ -1,0 +1,35 @@
+#!/bin/bash
+# Bench only. Copy the logs off a release SD card and allow root login with the
+# key that Developer Mode imports. Usage: sudo bench/card-root diskN
+# The script changes one file on the card: /etc/ssh/sshd_config.d/05-bench.conf
+set -euo pipefail
+export PATH=/opt/homebrew/opt/e2fsprogs/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+die() { echo "STOPPED: $*" >&2; exit 1; }
+here=$(cd "$(dirname "$0")/.." && pwd)
+conf=$here/meta-rotate/recipes-core/rotate/files/05-bench.conf
+target=${1:-}
+if [[ $target =~ ^disk[0-9]+$ ]]; then
+    [[ $EUID == 0 ]] || die "run it with sudo"
+    info=$(mktemp); diskutil info -plist "$target" > "$info"
+    [[ $(plutil -extract Internal raw -o - "$info") == false ]] || die "$target is internal"
+    rm -f "$info"
+    dev=/dev/${target}s3
+elif [[ -f $target ]]; then dev=$target
+else die "usage: card-root diskN"; fi
+[[ -s $conf ]] || die "no $conf"
+dumpe2fs -h "$dev" 2>/dev/null | grep -q 'rgrotate-root\|Filesystem volume name' || die "$dev has no ext4 system"
+debugfs -R 'stat /usr/sbin/rotate-power' "$dev" 2>/dev/null | grep -q 'Type: regular' || die "$dev is not Rotate Linux"
+out=$here/out/bench/device/card-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$out"
+# Replays the journal first, so the copied logs are complete.
+rc=0; e2fsck -p "$dev" || rc=$?
+(( rc < 4 )) || die "filesystem check returned $rc"
+debugfs -R "rdump /var/lib/rotate-card/.userdata/rgrotate/logs $out" "$dev" 2>/dev/null || :
+debugfs -R "stat /etc/ssh/sshd_config.d/05-bench.conf" "$dev" 2>/dev/null | grep -q Inode ||
+    printf '%s\n' "cd /etc/ssh/sshd_config.d" "write $conf 05-bench.conf" "sif 05-bench.conf mode 0100644" "sif 05-bench.conf uid 0" "sif 05-bench.conf gid 0" |
+        debugfs -w -f /dev/stdin "$dev" >/dev/null 2>&1
+debugfs -R "cat /etc/ssh/sshd_config.d/05-bench.conf" "$dev" 2>/dev/null | cmp - "$conf" || die "login file differs"
+e2fsck -fn "$dev" >/dev/null 2>&1 || die "filesystem check failed after the change"
+[[ -z ${SUDO_UID:-} ]] || chown -R "$SUDO_UID:$SUDO_GID" "$out"
+sync
+echo "CARD READY. Logs: $out"; ls "$out" "$out/logs" 2>/dev/null

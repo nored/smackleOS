@@ -1,0 +1,50 @@
+Subject: [PATCH] ASoC: sprd: suspend the card before its DMA controller
+
+With a FAST stream playing, system suspend paused DMA channels whose
+controller had already been force-suspended. The kernel died with a
+synchronous external abort in sprd_dma_pause_resume(), seen on the RG
+Rotate in dmesg-ramoops-0. Link the card to the controller as a consumer.
+
+Upstream-Status: Inappropriate [vendor audio stack]
+
+--- a/sound/soc/sprd/vendor/sprd-dmaengine-pcm.c
++++ b/sound/soc/sprd/vendor/sprd-dmaengine-pcm.c
+@@ -858,6 +858,30 @@
+ 	return 0;
+ }
+ 
++/*
++ * snd_soc_suspend() pauses the running channels, so the DMA controller has to
++ * suspend after the card. Nothing else orders the two: channels are requested
++ * when a stream opens, long after both have probed. With the controller
++ * already off the register access is a synchronous external abort.
++ */
++static void sprd_pcm_order_suspend(struct snd_soc_card *card,
++				   struct dma_chan *chan)
++{
++	static DEFINE_MUTEX(lock);
++	static struct device *linked;
++	struct device *dma = chan->device->dev;
++
++	mutex_lock(&lock);
++	if (linked != dma) {
++		if (device_link_add(card->dev, dma, DL_FLAG_STATELESS))
++			linked = dma;
++		else
++			dev_err(card->dev, "no suspend order with %s\n",
++				dev_name(dma));
++	}
++	mutex_unlock(&lock);
++}
++
+ static int sprd_pcm_request_dma_channel(
+ 	struct snd_pcm_substream *substream, int ch_cnt)
+ {
+@@ -895,6 +919,7 @@
+ 			dma_chn_request = NULL;
+ 			break;
+ 		}
++		sprd_pcm_order_suspend(srtd->card, dma_chn_request);
+ 		normal_dma_protect_mutex_lock(substream);
+ 		normal_dma_protect_spin_lock(substream);
+ 		rtd->dma_chn[i] = dma_chn_request;

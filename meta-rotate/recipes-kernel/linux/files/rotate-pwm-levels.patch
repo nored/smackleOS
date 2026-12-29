@@ -1,0 +1,19 @@
+Make the PWM scale explicit for the board and its applications.
+Upstream-Status: Inappropriate [device-specific brightness policy]
+
+--- a/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dts
+@@ -181,8 +181,11 @@
+ 	backlight: backlight {
+ 		compatible = "pwm-backlight";
+ 		pwms = <&pwm 2 40000>;
+-		max-brightness = <4095>;
+-		default-brightness-level = <2650>;
++		/* Match the launcher's 12 brightness positions. pwm_bl parses
++		 * the default only in the presence of brightness-levels. */
++		brightness-levels = <0 4095>;
++		num-interpolated-steps = <4095>;
++		default-brightness-level = <737>;
+ 	};
+ 
+ 	lcd_avdd: regulator-lcd-avdd {

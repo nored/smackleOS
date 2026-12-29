@@ -1,0 +1,20 @@
+Publish a complete first Dreamcast VMU copy without overwriting an existing save.
+Upstream-Status: Inappropriate [RG Rotate ext4 save handoff]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -120,9 +120,11 @@
+ # in Bios/dc as ROGUE OS did, and the standalone Flycast in Saves/flycast. A
+ # card set up for Flycast first (a ROGUE VMU copied there) gets that VMU for
+ # flycast2021 too, once; the two go their own ways after that
+-[ -f "$SAVES_PATH/flycast/vmu_save_A1.bin" ] && [ -d "$BIOS_PATH/dc" ] &&
+-	[ ! -e "$BIOS_PATH/dc/vmu_save_A1.bin" ] &&
+-	cp -p "$SAVES_PATH/flycast/vmu_save_A1.bin" "$BIOS_PATH/dc/vmu_save_A1.bin"
++if [ -f "$SAVES_PATH/flycast/vmu_save_A1.bin" ] && [ -d "$BIOS_PATH/dc" ] &&
++   [ ! -e "$BIOS_PATH/dc/vmu_save_A1.bin" ] && [ ! -L "$BIOS_PATH/dc/vmu_save_A1.bin" ]; then
++	python3 -IB /usr/lib/zyperos/rotate-vmu.py "$SAVES_PATH/flycast/vmu_save_A1.bin" "$BIOS_PATH/dc" ||
++		echo "launch: Dreamcast VMU import failed" >&2
++fi
+ 
+ # ScummVM's engine data and GUI theme (mk/build-scummvm.sh) where its core
+ # looks, Bios/scummvm, copied from ZyperOS/scummvm again whenever a new

@@ -1,0 +1,89 @@
+Import the ZyperOS installer payload once, with retry on storage errors.
+Upstream-Status: Inappropriate [Rotate ext4 boot and recovery policy]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -91,12 +91,6 @@
+ 
+ device_card
+ 
+-# A card's first start: its device's folder in .userdata is made below, by
+-# this start (the payload has none). What ZyperOS Installer left in the boot
+-# partition for it is read then, and never again (pico8_from_boot)
+-FIRST_START=
+-[ -d "$USERDATA_PATH" ] || FIRST_START=1
+-
+ # Only on a fresh card are any of these missing
+ for d in "$BIOS_PATH" "$ROMS_PATH" "$SAVES_PATH" "$USERDATA_PATH" "$LOGS_PATH" \
+          "$SHARED_USERDATA_PATH"; do
+@@ -191,7 +185,13 @@
+ # line and its newest lines, so everything here appends (>>), never writes.
+ LOG=$LOGS_PATH/zyperos.log
+ [ -f "$LOG" ] && mv -f "$LOG" "$LOG.prev"
+-: > "$LOG"
++if ! : > "$LOG"; then
++	# /tmp is the session's private tmpfs. Even an unwritable log
++	# must not prevent Bash from executing the launcher or a game.
++	LOG=/tmp/zyperos.log
++	: > "$LOG" || LOG=/dev/null
++	: > /run/rotate-session.storage-error
++else
+ (
+ 	i=9
+ 	while [ $i -gt 1 ]; do
+@@ -200,6 +200,7 @@
+ 	done
+ 	[ -f "$LOG.prev" ] && mv -f "$LOG.prev" "$LOG.1"
+ ) &
++fi
+ device_log
+ # Work of the device's that can wait (device_late): once a boot, when the
+ # launcher says that the start is over: ten seconds after the home's first
+@@ -244,40 +245,13 @@
+ # and nothing else does: no zyperos.elf is ended by its name in this script.
+ "$ZYPEROS_DIR/zyperos.elf" --kernel-follow >> "$LOG" 2>&1 &
+ 
+-# What ZyperOS Installer left in the image's boot partition for a fresh
+-# install's first start, as a card that never started has no games partition
+-# yet. Read on that start only: no other boot mounts anything.
+-#
+-# Your PICO-8: the player's own pico8_64 and pico8.dat (and its license and
+-# version.txt) in pico8/ (installer/src-tauri/src/pico8.rs), copied into
+-# Bios/PICO-8, where the PICO-8 shelf looks (src/pico8.h), with no PICO-8
+-# there already. The files stay in the boot partition; ZyperOS never ships
+-# PICO-8, and these are this card's player's own.
+-#
+-# The home's systems: zyperos-home.txt, the tags the installer's Systems
+-# step turned off (installer/src-tauri/src/home.rs), copied beside the
+-# device database for the launcher, which sets MENU > Display > Home Systems
+-# from it once and takes the copy away (src/homesys.h, homesys_setup).
+-if [ -n "$FIRST_START" ] && device_boot_mount; then
+-	if [ ! -f "$BIOS_PATH/PICO-8/pico8_64" ] &&
+-	   [ -f "$BOOT_DIR/pico8/pico8_64" ] && [ -f "$BOOT_DIR/pico8/pico8.dat" ]; then
+-		mkdir -p "$BIOS_PATH/PICO-8" &&
+-			cp "$BOOT_DIR/pico8/"* "$BIOS_PATH/PICO-8/" &&
+-			chmod +x "$BIOS_PATH/PICO-8/pico8_64" 2> /dev/null
+-		if [ -f "$BIOS_PATH/PICO-8/pico8_64" ]; then
+-			echo "pico8: your PICO-8 copied from the boot partition into Bios/PICO-8" >> "$LOG"
+-		else
+-			echo "pico8: your PICO-8 is in the boot partition, and the copy into Bios/PICO-8 failed" >> "$LOG"
+-		fi
+-	fi
+-	if [ -f "$BOOT_DIR/zyperos-home.txt" ]; then
+-		if cp "$BOOT_DIR/zyperos-home.txt" "$USERDATA_PATH/home-setup.txt"; then
+-			echo "home: the installer's Home Systems copied for the launcher" >> "$LOG"
+-		else
+-			echo "home: the installer's Home Systems is in the boot partition, and the copy failed" >> "$LOG"
+-		fi
+-	fi
+-	device_boot_unmount
++# The Rotate root lives on ext4. Directory creation alone cannot
++# acknowledge a successful import after a full card or a power cut.
++if [ ! -f "$USERDATA_PATH/.rotate-imported-v1" ]; then
++	if ! rotate_import; then
++		echo "rotate: first boot import pending" >&2
++		: > /run/rotate-session.storage-error
++	fi
+ fi
+ 
+ # The settings this script needs before ZyperOS runs, which ZyperOS writes out

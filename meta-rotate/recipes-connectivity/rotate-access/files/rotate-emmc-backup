@@ -1,0 +1,461 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Local recovery evidence only. No eMMC write, network or restore operation."""
+import binascii
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import struct
+import subprocess
+import sys
+
+BLOCK = Path("/sys/class/block")
+DEST = Path("/run/rotate-install/backup")
+TABLE = Path("/usr/share/rotate/stock-emmc.tsv")
+UNIT = 512
+CHUNK = 4 * 1024**2
+AREAS = ("boot0", "boot1", "user")
+NON_STOCK = {
+    "a9c6ce93b2e1ddda48ccfd13898a8a0df983c9135127d4866163833a8d81fda8",
+    "8381af07d8f27df7561c3b05fc1718b0d408fccc620769872693384e72ca8aef",
+}
+
+
+class Refusal(ValueError):
+    """A fixed diagnostic safe for a local console."""
+
+
+def require(ok, message):
+    if not ok:
+        raise Refusal(message)
+
+
+def inventory(table):
+    rows = {}
+    labels = set()
+    for line in table.splitlines():
+        name, mib, role, number = line.split("\t")
+        index = int(number)
+        require(name not in labels and index not in rows and name.isascii() and
+                0 < len(name) <= 36 and name.replace("_", "").isalnum() and
+                (mib == "variable") == (name == "userdata"), "invalid stock inventory")
+        labels.add(name)
+        rows[index] = (name, None if mib == "variable" else int(mib)*2048, role)
+    require(set(rows) == set(range(1, 75)) and rows[74][0] == "userdata", "stock inventory incomplete")
+    return rows
+
+
+def exact(fd, offset, count):
+    data = os.pread(fd, count, offset)
+    require(len(data) == count, "short source read")
+    return data
+
+
+def partitions(fd, length, rows):
+    """Read both on-media GPT copies. PAC offsets never enter this calculation."""
+    sectors, rem = divmod(length, UNIT)
+    require(not rem and 68 < sectors <= 2**32, "unsupported disk geometry")
+    mbr = exact(fd, 0, UNIT)
+    require(mbr[510:] == b"\x55\xaa" and mbr[450] == 0xee and
+            struct.unpack_from("<II", mbr, 454) == (1, sectors-1) and not any(mbr[462:510]),
+            "unexpected protective MBR")
+
+    def header(here, other, entries):
+        buf = exact(fd, here*UNIT, UNIT)
+        magic, version, size, crc, reserved, current, alternate, first, last, guid, offset, count, width, check = (
+            struct.unpack_from("<8sIIIIQQQQ16sQIII", buf))
+        require((magic, version, size, reserved) == (b"EFI PART", 0x10000, 92, 0) and
+                (current, alternate, offset, count, width) == (here, other, entries, 128, 128) and
+                34 <= first <= last < sectors-33 and any(guid), "invalid GPT geometry")
+        require(binascii.crc32(buf[:16] + bytes(4) + buf[20:size]) == crc, "GPT header CRC")
+        data = exact(fd, entries*UNIT, count*width)
+        require(binascii.crc32(data) == check, "GPT entry CRC")
+        return first, last, guid, data
+
+    primary = header(1, sectors-1, 2)
+    require(primary == header(sectors-1, 1, sectors-33), "GPT copies differ")
+    first, last, _, data = primary
+    result = {}
+    previous = first-1
+    for i in range(1, 129):
+        item = data[(i-1)*128:i*128]
+        if i not in rows:
+            require(not any(item), "unlisted GPT entry")
+            continue
+        name, expected, role = rows[i]
+        # ASCII labels, stored as UTF-16LE. Vendor GUIDs can be fixed or derived
+        # from truncated labels, so they cannot identify a device or a slot.
+        encoded = b"".join(bytes((c, 0)) for c in name.encode("ascii")).ljust(72, b"\0")
+        require(any(item[:16]) and item[56:] == encoded, "wrong or misplaced GPT label")
+        start, end = struct.unpack_from("<QQ", item, 32)
+        require(previous < start <= end <= last, "overlap or partition outside usable GPT area")
+        count = end + 1 - start
+        require(expected is None or expected == count, "partition capacity mismatch")
+        result[name] = dict(number=i, category=role, start=start, sectors=count)
+        previous = end
+    return result
+
+
+def compare_sysfs(parts, block):
+    disk = block/"mmcblk3"
+    require({p.name for p in block.glob("mmcblk3p[0-9]*")} ==
+            {"mmcblk3p"+str(info["number"]) for info in parts.values()}, "unexpected eMMC partitions")
+    for name, info in parts.items():
+        part = block/(disk.name+"p"+str(info["number"]))
+        for filename, key in (("partition", "number"), ("start", "start"), ("size", "sectors")):
+            require((part/filename).read_text().strip() == str(info[key]), "sysfs and GPT disagree")
+        labels = [v for v in (part/"uevent").read_text().splitlines() if v.startswith("PARTNAME=")]
+        require(labels == ["PARTNAME="+name], "sysfs label differs")
+
+
+def boot_size(size):
+    require(0 < size <= 255 << 17 and size % (1 << 17) == 0, "invalid full boot area size")
+
+
+def scan(fd, length, out=None, parts=None):
+    """Hash every byte, including inter-partition gaps and the reserved tail."""
+    whole = hashlib.sha256()
+    per_part = {key:hashlib.sha256() for key in parts or {}}
+    report = 0
+    phase = "Copy" if out is not None else "Readback" if parts else "Source check"
+    for pos in range(0, length, CHUNK):
+        buf = exact(fd, pos, min(length-pos, CHUNK))
+        whole.update(buf)
+        if out is not None:
+            require(out.write(buf) == len(buf), "short backup write")
+        for key, digest in per_part.items():
+            entry = parts[key]
+            start = UNIT*entry["start"]
+            end = start + UNIT*entry["sectors"]
+            left, right = max(start, pos), min(end, pos+len(buf))
+            if left < right:
+                digest.update(memoryview(buf)[left-pos:right-pos])
+        completed = (pos+len(buf))*100//length
+        if length >= 128*1024**2 and completed >= report+5:
+            report = completed // 5 * 5
+            print(f"{phase} {report}%", file=sys.stderr, flush=True)
+    for key, digest in per_part.items():
+        parts[key]["sha256"] = digest.hexdigest()
+    return dict(bytes=length, sha256=whole.hexdigest())
+
+
+@contextlib.contextmanager
+def regular(path):
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, "expected independent regular file")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        require(os.path.samestat(before, os.fstat(fd)), "file changed during open")
+        yield fd, before.st_size
+        after = os.fstat(fd)
+        require((before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+                (after.st_size, after.st_mtime_ns, after.st_ctime_ns), "file changed during verification")
+    finally:
+        os.close(fd)
+
+
+def compare_originals(a, b, size):
+    """Two independent reads of each original, with separately observed capacity."""
+    boot_size(size)
+    seen = set()
+    for area in AREAS[:2]:
+        reads = []
+        for directory in (a, b):
+            with regular(directory/(area+".img")) as (fd, count):
+                st = os.fstat(fd)
+                identity = (st.st_dev, st.st_ino)
+                require(identity not in seen and count == size, "reused file or wrong boot extent")
+                seen.add(identity)
+                head = exact(fd, 0, 65536)
+                require(head not in (bytes(len(head)), b"\xff"*len(head)), "blank first stage")
+                reads.append(scan(fd, count))
+                require(reads[-1]["sha256"] not in NON_STOCK, "development SPL supplied as original")
+        require(reads[0] == reads[1], "first-stage reads differ")
+
+
+def manifest(parts, areas):
+    record = dict(schema=1, scope="current-sd-session", sector_bytes=UNIT,
+                  areas=areas, partitions=parts)
+    return (json.dumps(record, sort_keys=True, indent=2)+"\n").encode("ascii")
+
+
+def confirmed_slot(misc):
+    """Compare first choices only. Never repair BCB, consume retries or select a boot target."""
+    require(len(misc) == 1024**2, "wrong misc size")
+    control = misc[2048:2080]
+    require(binascii.crc32(control[:28]) == struct.unpack_from("<I", control, 28)[0],
+            "boot control CRC mismatch")
+    require(control[4:9] == b"BCAB\x01" and control[9] & 7 == 2, "unknown boot control format")
+    # Reject recovery tries, all packed merge bits and reserved0 (SPL adjustment).
+    require(control[9:12] == b"\x02\0\0" and not any(control[16:28]),
+            "recovery, merge, adjustment or unknown control flags")
+    require(not any(misc[:2048]) and not any(misc[16384:32768]),
+            "bootloader message or recovery package present")
+    virtual = misc[32768:32832]
+    require(struct.unpack_from("<BI", virtual) == (2, 0x56740AB0) and
+            virtual[6] in (0, 1) and not any(virtual[7:]), "unknown virtual A/B record")
+    require(virtual[5] == 0, "virtual A/B status requires review")
+
+    # chipram/nand_spl/emmc_boot.c and common/android_ab.c agree on
+    # priority, success, retries and stable tie order. Only cboot excludes
+    # a last unconfirmed attempt and checks the skipped slot for rollback.
+    ranks, spl, cboot, skipped = [], [], [], []
+    for index in range(2):
+        value, flags = control[12+2*index:14+2*index]
+        require(flags in (0, 1), "unknown slot flags")
+        priority, success, tries = value & 15, value >> 7, (value >> 4) & 7
+        ranks.append((priority, success, tries))
+        if not flags and tries:
+            spl.append(index)
+            if success or tries > 1:
+                cboot.append(index)
+                continue
+        skipped.append(index)
+    require(spl and cboot, "no common boot candidate")
+    first = max(spl, key=ranks.__getitem__)
+    second = max(cboot, key=ranks.__getitem__)
+    require(first == second, "SPL and cboot choices differ")
+    require(not skipped or ranks[skipped[-1]][0] <= ranks[second][0], "cboot rollback condition")
+    require(ranks[first][0] and ranks[first][1], "slot unconfirmed or zero priority")
+    require(control[:4] == (b"_a\0\0", b"_b\0\0")[first], "slot suffix differs")
+    return "ab"[first]
+
+
+def candidate_files(bundle, images):
+    """Compare the exported artifacts to a separately verified release bundle."""
+    images = images.resolve(strict=True)
+
+    def small(path):
+        with regular(path) as (fd, size):
+            require(0 < size <= 1024**2, "invalid reference size")
+            return exact(fd, 0, size)
+
+    def identity(data):
+        return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+    def manifest_copy(name):
+        data = small(bundle/name)
+        require(data == small(images/name), "different release manifests")
+        return data
+
+    review = json.loads(manifest_copy("rotate-internal-review.json"))
+    record = manifest_copy("rotate-internal-staging.json")
+    staged = json.loads(record)
+    require(review["schema"] == 2 and staged["schema"] == 3 and
+            review["machine"] == staged["machine"] == "rg-rotate" and
+            review["status"] == staged["status"] == "unsigned-staging" and
+            review["installable"] is False and review["staging_manifest"] == identity(record),
+            "unexpected staging format")
+    layout = staged["placement"]
+    require(review["placement"] == layout and layout["installed_loader_verified"] is False
+            and layout["reference_load"] == 0x80080000 and layout["image_entry"] == 0x80200000
+            and layout["image_file_offset"] == 0x181000 and layout["image_text_offset"] == 0
+            and layout["required_base_alignment"] == 0x200000,
+            "unexpected cboot placement")
+    references = {}
+    for name in ("usr/sbin/rotate-emmc-backup", "usr/share/rotate/stock-emmc.tsv",
+                 "usr/share/rotate/stock-recovery.sha256"):
+        references[name] = small(bundle/Path(name).name)
+        require(identity(references[name]) == review["sd_recovery"][name],
+                "recovery input mismatch")
+    sizes = {}
+    for kind in ("boot", "vendor_boot", "dtbo", "userdata"):
+        name = ("rotate-internal-rootfs-rg-rotate.rootfs.ext4" if kind == "userdata"
+                else "rotate-internal-" + kind + ".staging")
+        file = (images/name).resolve(strict=True)
+        require(file.parent == images, "unexpected artifact location")
+        with regular(file) as (fd, size):
+            require(0 < size == staged[kind]["bytes"], "candidate size mismatch")
+            require(scan(fd, size)["sha256"] == staged[kind]["sha256"], "candidate digest mismatch")
+            if kind == "boot":
+                # Check the embedded entry independently of the packaging tool.
+                hdr = exact(fd, 0, 4096)
+                prefix = exact(fd, 4096, 0x180000)
+                require(prefix[:4] == b"\x00\x00\x06\x14" and not any(memoryview(prefix)[4:])
+                        and identity(prefix) == staged["inputs"]["cboot_entry"], "wrong cboot entry")
+                image = staged["inputs"]["Image"]
+                initrd = staged["inputs"]["initramfs"]
+                require(64 <= image["bytes"] <= size <= 64 * 1024**2 and 0 < initrd["bytes"] <= size
+                        and struct.unpack_from("<8s4I", hdr) ==
+                        (b"ANDROID!", len(prefix) + image["bytes"], initrd["bytes"], 0, 1584)
+                        and struct.unpack_from("<I", hdr, 40)[0] == 4, "wrong boot dimensions")
+                rd = 0x181000 + ((image["bytes"] + 4095) & -4096)
+                require(rd == layout["ramdisk_file_offset"] and
+                        rd + ((initrd["bytes"] + 4095) & -4096) == size, "wrong ramdisk layout")
+                head = exact(fd, 0x181000, 64)
+                offset, extent, flags = struct.unpack_from("<QQQ", head, 8)
+                require(head[56:60] == b"ARM\x64" and offset == 0 and flags == 10 and
+                        image["bytes"] <= extent <= 0x87400000 - 0x80200000 and
+                        layout["image_end_exclusive"] == 0x80200000 + extent,
+                        "wrong embedded Linux header")
+        sizes[kind] = size
+    return inventory(references["usr/share/rotate/stock-emmc.tsv"].decode("ascii")), sizes
+
+
+def verify(directory, rows, check_slots=False, candidate=None):
+    require(directory.is_dir() and not directory.is_symlink(), "invalid snapshot directory")
+    with regular(directory/"inventory.json") as (fd, size):
+        require(0 < size <= 65536, "invalid inventory size")
+        saved = exact(fd, 0, size)
+    areas = {}
+    for area in AREAS:
+        with regular(directory/(area+".img")) as (fd, size):
+            if area == "user":
+                parts = partitions(fd, size, rows)
+                areas[area] = scan(fd, size, parts=parts)
+                if check_slots:
+                    entry = parts["misc"]
+                    require(entry["sectors"] == 2048, "wrong misc extent")
+                    misc = exact(fd, UNIT*entry["start"], UNIT*entry["sectors"])
+                    require(hashlib.sha256(misc).hexdigest() == entry["sha256"], "misc changed")
+            else:
+                boot_size(size)
+                areas[area] = scan(fd, size)
+    require(areas["boot0"]["bytes"] == areas["boot1"]["bytes"], "unequal boot areas")
+    require(manifest(parts, areas) == saved, "backup does not match inventory")
+    if candidate is not None:
+        for kind in ("boot", "vendor_boot", "dtbo", "userdata"):
+            for suffix in (("",) if kind == "userdata" else ("_a", "_b")):
+                require(0 < candidate[kind] <= parts[kind+suffix]["sectors"]*UNIT,
+                        "raw candidate exceeds saved partition capacity")
+    if check_slots:
+        return confirmed_slot(misc)
+
+
+def device_id(number):
+    return str(os.major(number))+":"+str(os.minor(number))
+
+
+def destination(mounts, pair, resolved):
+    matches = [line.split() for line in mounts.splitlines() if line.split()[4] == str(DEST)]
+    require(len(matches) == 1, "mount a separate recovery drive")
+    m = matches[0]
+    require(m[2] == pair and m[3] == "/" and "rw" in m[5].split(",") and m[-3] == "ext4" and
+            "block" in resolved.parts and any(p.startswith("usb") and p[3:].isdigit()
+                                               for p in resolved.parts),
+            "expected USB-backed ext4 recovery volume")
+
+
+def source(area, stack):
+    name = "mmcblk3" + ("" if area == "user" else area)
+    node = BLOCK/name
+    fd = os.open("/dev/"+name, os.O_RDONLY | os.O_EXCL | os.O_NOFOLLOW)
+    stack.callback(os.close, fd)
+    st = os.fstat(fd)
+    require(stat.S_ISBLK(st.st_mode) and device_id(st.st_rdev) == (node/"dev").read_text().strip(),
+            "eMMC node mismatch")
+    size, = struct.unpack("=Q", fcntl.ioctl(fd, 0x80081272, bytes(8)))  # AArch64 BLKGETSIZE64
+    require(size == int((node/"size").read_text())*UNIT, "eMMC capacity mismatch")
+    if area != "user":
+        boot_size(size)
+        require((node/"ro").read_text().strip() == "1", "boot area write protection is off")
+    return fd, size
+
+
+def save(directory, inputs, parts, rows):
+    """Publish a manifest only after both source reread and output readback."""
+    require(inputs["boot0"][1] == inputs["boot1"][1], "unequal boot areas")
+    info = os.statvfs(directory.parent)
+    require(info.f_bavail*info.f_frsize >= sum(n for fd, n in inputs.values()) + 64*1024**2,
+            "insufficient backup space")
+    directory.mkdir(mode=0o700)
+    areas = {}
+    for area in AREAS:
+        fd, size = inputs[area]
+        path = directory/(area+".img")
+        with path.open("xb", buffering=0) as out:
+            areas[area] = scan(fd, size, out, parts if area == "user" else None)
+            os.fsync(out.fileno())
+            if hasattr(os, "posix_fadvise"):
+                for handle in (fd, out.fileno()):
+                    os.posix_fadvise(handle, 0, 0, os.POSIX_FADV_DONTNEED)
+    for area in AREAS:
+        fd, size = inputs[area]
+        require(scan(fd, size) == areas[area], "source changed during backup")
+        with regular(directory/(area+".img")) as (copy, length):
+            layout = partitions(copy, length, rows) if area == "user" else None
+            require(length == size and scan(copy, length, parts=layout) == areas[area],
+                    "backup readback failed")
+            if layout is not None:
+                require(layout == parts, "partition map changed during capture")
+    sync_dir(directory)
+    sync_dir(directory.parent)
+    with (directory/"inventory.partial").open("xb", buffering=0) as out:
+        data = manifest(parts, areas)
+        require(out.write(data) == len(data), "short manifest write")
+        os.fsync(out.fileno())
+    (directory/"inventory.partial").rename(directory/"inventory.json")
+    sync_dir(directory)
+
+
+def sync_dir(directory):
+    dfd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def sleep_guard(stack):
+    fd = os.open("/run/rotate-recovery.lock", os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW, 0o600)
+    stack.callback(os.close, fd)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def capture(rows):
+    require(os.geteuid() == 0, "recovery SD root required")
+    os.umask(0o077)
+    for command in (["/usr/bin/rotate-storage-check", "sd"], ["/usr/bin/rotate-layout-check"]):
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    require((BLOCK/"mmcblk3/queue/logical_block_size").read_text().strip() == "512",
+            "unsupported logical sector size")
+    # Pin the working directory on this mount, even on unplug or lazy unmount.
+    os.chdir(DEST)
+    st = os.stat(".")
+    pair = device_id(st.st_dev)
+    require(st.st_uid == 0 and not st.st_mode & 0o077, "private recovery volume required")
+    destination(Path("/proc/self/mountinfo").read_text(), pair,
+                (Path("/sys/dev/block")/pair).resolve(strict=True))
+    with contextlib.ExitStack() as stack:
+        sleep_guard(stack)
+        inputs = {area:source(area, stack) for area in AREAS}
+        parts = partitions(*inputs["user"], rows)
+        compare_sysfs(parts, BLOCK)
+        save(Path("emmc-current"), inputs, parts, rows)
+
+
+def main(args):
+    if len(args) == 4 and args[0] == "--compare-originals":
+        compare_originals(Path(args[1]), Path(args[2]), int(args[3]))
+        print("PASS matching first-stage reads only. Device provenance and restoration unverified.")
+    elif len(args) == 2 and args[0] in ("--verify", "--check-slots"):
+        table = Path(__file__).with_name("stock-emmc.tsv")
+        slot = verify(Path(args[1]), inventory((table if table.exists() else TABLE).read_text()),
+                      check_slots=args[0] == "--check-slots")
+        print("PASS current snapshot integrity. No proof of original firmware or restoration.")
+        if slot:
+            print("Pinned selectors agree on candidate _" + slot + ". Live update and boot state unverified.")
+    elif len(args) == 3 and args[0] == "--check-fit":
+        rows, sizes = candidate_files(Path(__file__).resolve().parent, Path(args[2]))
+        verify(Path(args[1]), rows, check_slots=True, candidate=sizes)
+        print("PASS raw staging sizes and snapshot slot comparison only. Installation remains disabled.")
+    elif args == ["--capture"]:
+        capture(inventory(TABLE.read_text()))
+        print("PASS current SD-session backup readback. Verify again after remount.")
+    else:
+        raise Refusal("use --compare-originals DIR1 DIR2 BYTES, --verify DIR, --check-slots DIR, "
+                      "--check-fit DIR IMAGES or --capture")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, subprocess.CalledProcessError, IndexError, KeyError, TypeError,
+            RuntimeError) as error:
+        # Never include paths, device IDs or partition contents in console logs.
+        print("Backup check failed.", error if isinstance(error, Refusal) else "I/O or device check.", file=sys.stderr)
+        sys.exit(1)

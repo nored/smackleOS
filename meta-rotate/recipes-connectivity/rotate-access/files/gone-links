@@ -1,0 +1,8 @@
+#!/bin/sh
+# The phone's name servers go with the phone. The launcher runs this
+# (src/phoneclient.c). Wi-Fi's client then writes its own again.
+grep -q ' # phone0$' /etc/resolv.conf 2>/dev/null || exit 0
+kept=$(grep -v ' # phone0$' /etc/resolv.conf)
+printf '%s\n' "$kept" > /etc/resolv.conf
+pkill -USR1 -f 'udhcpc.*wlan0' || :
+exit 0

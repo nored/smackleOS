@@ -1,0 +1,35 @@
+From 06072e153c597831033abba85ef9118dbeb6947a Mon Sep 17 00:00:00 2001
+From: Noxwell <beebono@yahoo.com>
+Date: Sun, 25 Oct 2026 13:25:15 -0500
+Subject: [PATCH] power: supply: sc27xx: fix the SC2730's global register
+ offsets
+
+The SC2730 keeps its global control registers at 0x1800, like the SC2731
+(Unisoc's __regs_ana_sc2730_glb.h: MODULE_EN0 0x1808, RTC_CLK_EN0 0x1810;
+sc27xx-efuse already uses 0x1808). 0xc08 and 0xc18 lie inside the FGU
+block, so the gauge was never enabled or clocked: every register read 0,
+which came out as -6 A, 0 V and 0% capacity.
+
+Fixes: 9a6c40be4f77 ("power: supply: sc27xx: add support for SC2730")
+Upstream-Status: Backport [https://github.com/beebono/linux-mainline-sprd/commit/06072e153c597831033abba85ef9118dbeb6947a]
+
+---
+--- a/drivers/power/supply/sc27xx_fuel_gauge.c
++++ b/drivers/power/supply/sc27xx_fuel_gauge.c
+@@ -15,8 +15,14 @@
+ #include <linux/slab.h>
+ 
+ /* PMIC global control registers definition */
+-#define SC2730_MODULE_EN0		0xc08
+-#define SC2730_CLK_EN0			0xc18
++/*
++ * The SC2730's global registers sit at 0x1800 like the SC2731's (vendor
++ * __regs_ana_sc2730_glb.h; sc27xx-efuse uses 0x1808 too). 0xc08/0xc18 are
++ * inside the FGU block itself, so the gauge was never enabled or clocked
++ * and every register read back 0.
++ */
++#define SC2730_MODULE_EN0		0x1808
++#define SC2730_CLK_EN0			0x1810
+ #define SC2731_MODULE_EN0		0x1808
+ #define SC2731_CLK_EN0			0x1810
+ #define SC27XX_FGU_EN			BIT(7)

@@ -1,0 +1,20 @@
+#!/bin/bash
+# Make the owner copy of the built bench image: add only the public bench key to
+# its FAT partition. The built image stays without any key.
+# Usage: enroll [public key] [older SD image whose U-Boot partition to use]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+pub=${1:-$HOME/.ssh/rotate_bench_ed25519.pub}
+out=$PWD/out/bench
+grep -qE '^ssh-ed25519 [A-Za-z0-9+/=]+( |$)' "$pub" && [[ $(wc -l < "$pub") -eq 1 ]] || { echo "not one public key: $pub" >&2; exit 1; }
+[[ $(shasum -a 256 "$out/rotate-bench-sd.img" | cut -d' ' -f1) == "$(cut -d' ' -f1 "$out/rotate-bench-sd.img.sha256")" ]] || { echo "image checksum differs" >&2; exit 1; }
+rm -f "$out/rotate-bench-owner.img" "$out/rotate-bench-owner.img.sha256"
+cp -c "$out/rotate-bench-sd.img" "$out/rotate-bench-owner.img" 2>/dev/null || cp "$out/rotate-bench-sd.img" "$out/rotate-bench-owner.img"
+python3 -I bench/fatkey.py "$out/rotate-bench-owner.img" "$pub"
+if [[ $# -ge 2 ]]; then
+    # The loader partition is 16 MiB at 1 MiB in every image of this project.
+    [[ $(dd if="$2" bs=1m skip=1 count=1 2>/dev/null | head -c 4) == DHTB ]] || { echo "no loader in $2" >&2; exit 1; }
+    dd if="$2" of="$out/rotate-bench-owner.img" bs=1m skip=1 seek=1 count=16 conv=notrunc 2>/dev/null
+    echo "U-Boot taken from $2"
+fi
+(cd "$out" && shasum -a 256 rotate-bench-owner.img > rotate-bench-owner.img.sha256 && cat rotate-bench-owner.img.sha256)

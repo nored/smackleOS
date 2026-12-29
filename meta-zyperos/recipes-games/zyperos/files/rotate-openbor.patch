@@ -1,0 +1,419 @@
+Subject: [PATCH] Use target flags, onboard player order and per-device rumble
+
+Upstream-Status: Inappropriate [RG Rotate platform]
+
+--- a/engine/Makefile
++++ b/engine/Makefile
+@@ -281,7 +281,7 @@
+ 
+ 
+ ifdef BUILD_LINUX
+-INCS           += 'libpng-config --prefix'/include/libpng
++ROTATE_OBJS     = sdl/rotate-openbor-pad.o
+ endif
+ 
+ 
+@@ -472,7 +472,7 @@
+ MAIN            = openbor.o					                                                \
+                   openborscript.o
+ 
+-OBJS            = $(MAIN)                                                                           \
++OBJS            = $(ROTATE_OBJS) $(MAIN)                                                                           \
+                   $(GAME_CONSOLE)                                                                   \
+                   $(ADPCM)                                                                          \
+                   $(GFX)                                                                            \
+@@ -491,12 +491,12 @@
+ #----------------------------------------------------------------------------------------------------
+ 
+ CFLAGS 	       += $(addprefix -I", $(addsuffix ", $(INCS))) $(ARCHFLAGS) -D$(TARGET_PLATFORM)
+-CFLAGS 	       += -g -Wall -Werror -Wno-format-truncation -Wno-stringop-truncation -fsigned-char -std=gnu99
++CFLAGS         += -g -Wall -Wno-format-truncation -Wno-stringop-truncation -fsigned-char -std=gnu99
+ 
+ 
+ ifndef BUILD_DARWIN
+ ifdef BUILD_LINUX
+-CFLAGS         += -Wno-unused-result `pkg-config sdl2 --cflags`
++CFLAGS         += -Wno-unused-result `pkg-config --cflags sdl2 libpng`
+ endif
+ endif
+ 
+@@ -714,7 +714,7 @@
+ $(TARGET) : $(OBJS) $(RES)
+ 	@echo
+ 	@echo Linking $(TARGET_PLATFORM) Port: $(TARGET)...
+-	@$(CC) $(CFLAGS) -o $(TARGET) $(OBJS) $(TARGET_RESOURCE) $(LIBS)
++	@$(CC) $(CFLAGS) $(LDFLAGS) -o $(TARGET) $(OBJS) $(TARGET_RESOURCE) $(LIBS)
+ $(TARGET_FINAL) : $(TARGET)
+ 	@echo Stripping $(TARGET_PLATFORM) Port: $(TARGET_FINAL)...
+ 	@$(STRIP)
+--- a/engine/sdl/control.c
++++ b/engine/sdl/control.c
+@@ -29,7 +29,7 @@
+     DeviceType deviceType;
+     char name[CONTROL_DEVICE_NAME_SIZE];
+     int mappings[SDID_COUNT];
+-    SDL_Haptic *haptic;
++    bool onboard;
+     union {
+         // no extra structure needed for keyboard
+         SDL_GameController *controller;
+@@ -161,12 +161,17 @@
+     snprintf(devices[deviceID].name, sizeof(devices[deviceID].name), "%s", fullName);
+ }
+ 
+-static void setup_joystick(int deviceID, int sdlDeviceID)
++extern int rotate_openbor_pad(const char *path);
++extern void rotate_openbor_pulse(int msec);
++extern void rotate_openbor_stop(void);
++
++static bool setup_joystick(int deviceID, int sdlDeviceID)
+ {
+     if (SDL_IsGameController(sdlDeviceID))
+     {
++        devices[deviceID].controller = SDL_GameControllerOpen(sdlDeviceID);
++        if (!devices[deviceID].controller) return false;
+         devices[deviceID].deviceType = DEVICE_TYPE_CONTROLLER;
+-        devices[deviceID].controller = SDL_GameControllerOpen(sdlDeviceID);
+         const char *name = SDL_GameControllerNameForIndex(sdlDeviceID);
+         if (name == NULL)
+         {
+@@ -183,8 +188,9 @@
+     }
+     else
+     {
++        devices[deviceID].joystick = SDL_JoystickOpen(sdlDeviceID);
++        if (!devices[deviceID].joystick) return false;
+         devices[deviceID].deviceType = DEVICE_TYPE_JOYSTICK;
+-        devices[deviceID].joystick = SDL_JoystickOpen(sdlDeviceID);
+         const char *name = SDL_JoystickNameForIndex(sdlDeviceID);
+         if (name == NULL)
+         {
+@@ -196,15 +202,8 @@
+         printf("%s (device #%i, SDL ID %i) is not a game controller.\n", devices[deviceID].name, deviceID, sdlDeviceID);
+     }
+ 
+-    devices[deviceID].haptic = SDL_HapticOpen(sdlDeviceID);
+-    if (devices[deviceID].haptic != NULL)
+-    {
+-        // initialize rumble
+-        if (SDL_HapticRumbleInit(devices[deviceID].haptic) < 0)
+-        {
+-            printf("Warning: Unable to initialize rumble for %s! %s\n", devices[deviceID].name, SDL_GetError());
+-        }
+-    }
++    devices[deviceID].onboard = rotate_openbor_pad(SDL_JoystickPathForIndex(sdlDeviceID));
++    return true;
+ }
+ 
+ void control_init()
+@@ -222,23 +221,15 @@
+ 
+     int numJoysticks = SDL_NumJoysticks();
+ 
+-    if (numJoysticks >= MAX_DEVICES)
+-    {
+-        // subtract 1 so we have room for the keyboard later
+-        numJoysticks = MAX_DEVICES - 1;
+-    }
+-
++    // Reserve room for the keyboard and enumerate the built-in pad first.
+     int joystickCount = 0;
+-    for (int i = 0; i < numJoysticks; i++)
+-    {
+-        // blacklist the Android accelerometer that SDL counts as a "joystick"
+-        if (0 == stricmp("Android Accelerometer", SDL_JoystickNameForIndex(i)))
+-        {
+-            continue;
+-        }
+-
+-        setup_joystick(joystickCount, i);
+-        joystickCount++;
++    for (int onboard = 1; onboard >= 0; --onboard)
++    {
++        for (int i = 0; i < numJoysticks && joystickCount < MAX_DEVICES - 1; i++)
++        {
++            if (rotate_openbor_pad(SDL_JoystickPathForIndex(i)) != onboard) continue;
++            if (setup_joystick(joystickCount, i)) joystickCount++;
++        }
+     }
+ 
+     keyboardDeviceID = joystickCount;
+@@ -279,11 +270,7 @@
+             SDL_JoystickClose(device->joystick);
+             device->joystick = NULL;
+         }
+-        if (device->haptic)
+-        {
+-            SDL_HapticClose(device->haptic);
+-            device->haptic = NULL;
+-        }
++        if (device->onboard) rotate_openbor_stop();
+         device->deviceType = DEVICE_TYPE_NONE;
+     }
+ 
+@@ -368,9 +355,12 @@
+     }
+ }
+ 
++void rotate_openbor_audio(void);
++
+ static void handle_events()
+ {
+     SDL_Event ev;
++    rotate_openbor_audio();
+     while (SDL_PollEvent(&ev))
+     {
+         switch (ev.type)
+@@ -392,6 +379,7 @@
+                 if (SDL_IsGameController(ev.jdevice.which))
+                 {
+                     SDL_GameController *controller = SDL_GameControllerOpen(ev.jdevice.which);
++                    if (!controller) break;
+                     for (int i = 0; i < MAX_DEVICES; i++)
+                     {
+                         if (devices[i].deviceType == DEVICE_TYPE_CONTROLLER &&
+@@ -407,6 +395,7 @@
+                 else
+                 {
+                     SDL_Joystick *joystick = SDL_JoystickOpen(ev.jdevice.which);
++                    if (!joystick) break;
+                     for (int i = 0; i < MAX_DEVICES; i++)
+                     {
+                         if (devices[i].deviceType == DEVICE_TYPE_JOYSTICK &&
+@@ -431,7 +420,7 @@
+                 {
+                     if (devices[i].deviceType == DEVICE_TYPE_NONE)
+                     {
+-                        setup_joystick(i, ev.jdevice.which);
++                        if (!setup_joystick(i, ev.jdevice.which)) break;
+                         printf("Hotplugged %s set as device #%i\n",
+                                devices[i].deviceType == DEVICE_TYPE_CONTROLLER ? "controller" : "joystick",
+                                i);
+@@ -450,7 +439,9 @@
+                     if (devices[i].deviceType == DEVICE_TYPE_CONTROLLER &&
+                         devices[i].controller == SDL_GameControllerFromInstanceID(ev.jdevice.which))
+                     {
++                        if (devices[i].onboard) rotate_openbor_stop();
+                         SDL_GameControllerClose(devices[i].controller);
++                        devices[i].controller = NULL;
+                         devices[i].deviceType = DEVICE_TYPE_NONE;
+                         printf("Controller removed: device #%i (SDL instance ID=%i)\n", i, ev.jdevice.which);
+                         break;
+@@ -458,7 +449,9 @@
+                     else if (devices[i].deviceType == DEVICE_TYPE_JOYSTICK &&
+                              devices[i].joystick == SDL_JoystickFromInstanceID(ev.jdevice.which))
+                     {
++                        if (devices[i].onboard) rotate_openbor_stop();
+                         SDL_JoystickClose(devices[i].joystick);
++                        devices[i].joystick = NULL;
+                         devices[i].deviceType = DEVICE_TYPE_NONE;
+                         printf("Joystick removed: device #%i (SDL instance ID=%i)\n", i, ev.jdevice.which);
+                     }
+@@ -858,13 +851,18 @@
+ 
+ void control_rumble(int deviceID, int ratio, int msec)
+ {
+-    if (msec > 0 && devices[deviceID].haptic)
+-    {
+-        if (SDL_HapticRumblePlay(devices[deviceID].haptic, ratio, msec) != 0)
+-        {
+-            printf("Warning: Unable to play rumble! %s\n", SDL_GetError());
+-        }
+-    }
++    if (deviceID < 0 || deviceID >= MAX_DEVICES || msec <= 0 || ratio <= 0) return;
++    InputDevice *device = &devices[deviceID];
++    if (device->deviceType != DEVICE_TYPE_CONTROLLER && device->deviceType != DEVICE_TYPE_JOYSTICK) return;
++    if (msec > 2000) msec = 2000;
++    if (device->onboard)
++    {
++        rotate_openbor_pulse(msec);
++        return;
++    }
++    SDL_Joystick *joy = device->deviceType == DEVICE_TYPE_CONTROLLER ?
++        SDL_GameControllerGetJoystick(device->controller) : device->joystick;
++    if (joy) SDL_JoystickRumble(joy, 0xffff, 0xffff, msec);
+ }
+ 
+ #ifdef ANDROID
+--- a/engine/openbor.c
++++ b/engine/openbor.c
+@@ -20858,11 +20858,11 @@
+                             }
+                             if(self->modeldata.type & TYPE_PLAYER)
+                             {
+-                                if (savedata.joyrumble[self->playerindex]) control_rumble(self->playerindex, 1, 100 * (int)self->velocity.y / 2);
++                                if (savedata.joyrumble[self->playerindex]) control_rumble(playercontrolpointers[self->playerindex]->deviceID, 1, 100 * (int)self->velocity.y / 2);
+                             }
+                             for(i = 0; i < MAX_PLAYERS; i++)
+                             {
+-                                if (savedata.joyrumble[i]) control_rumble(i, 1, 75 * (int)self->velocity.y / 2);
++                                if (savedata.joyrumble[i]) control_rumble(playercontrolpointers[i]->deviceID, 1, 75 * (int)self->velocity.y / 2);
+                             }
+                         }
+                         else if((!self->animation->move[self->animpos]->base || self->animation->move[self->animpos]->base < 0) &&
+@@ -25100,7 +25100,7 @@
+     {
+         // Added obstacle so explosions can hurt enemies
+         addscore(opp->playerindex, attack->attack_force * self->modeldata.multiple);  // New multiple variable
+-        if (savedata.joyrumble[opp->playerindex]) control_rumble(opp->playerindex, 1, attack->attack_force * 2);
++        if (savedata.joyrumble[opp->playerindex]) control_rumble(playercontrolpointers[opp->playerindex]->deviceID, 1, attack->attack_force * 2);
+     }
+     // Don't animate or fall if hurt by self, since
+     // it means self fell to the ground already. :)
+@@ -25426,7 +25426,7 @@
+ 
+     if(self->modeldata.type & TYPE_PLAYER)
+     {
+-        if (savedata.joyrumble[self->playerindex]) control_rumble(self->playerindex, 1, attack->attack_force * 3);
++        if (savedata.joyrumble[self->playerindex]) control_rumble(playercontrolpointers[self->playerindex]->deviceID, 1, attack->attack_force * 3);
+     }
+     if(self->position.y <= PIT_DEPTH && self->dead)
+     {
+@@ -25529,7 +25529,7 @@
+         }
+         if(self->modeldata.type & TYPE_PLAYER)
+         {
+-            if (savedata.joyrumble[self->playerindex]) control_rumble(self->playerindex, 1, attack->attack_force * 3);
++            if (savedata.joyrumble[self->playerindex]) control_rumble(playercontrolpointers[self->playerindex]->deviceID, 1, attack->attack_force * 3);
+         }
+     }
+     else if(attack->grab && !attack->no_pain)
+@@ -29745,7 +29745,7 @@
+         execute_respawn_script(playerindex);
+         if(!nodropen)
+         {
+-            if (savedata.joyrumble[playerindex]) control_rumble(playerindex, 1, 125);
++            if (savedata.joyrumble[playerindex]) control_rumble(playercontrolpointers[playerindex]->deviceID, 1, 125);
+             drop_all_enemies();
+         }
+     }
+@@ -32909,7 +32909,7 @@
+     }
+     for(i = 0; i < levelsets[current_set].maxplayers; i++)
+     {
+-        if (savedata.joyrumble[i]) control_rumble(i, 1, 100);
++        if (savedata.joyrumble[i]) control_rumble(playercontrolpointers[i]->deviceID, 1, 100);
+     }
+     //if(self->position.x < advancex-100 || self->position.x > advancex+(videomodes.hRes+100)) kill_entity(self);
+ }
+@@ -33017,7 +33017,7 @@
+     set_opponent(other, self);
+     if(self->opponent && (self->opponent->modeldata.type & TYPE_PLAYER))
+     {
+-        if (savedata.joyrumble[self->opponent->playerindex]) control_rumble(self->opponent->playerindex, 1, 75);
++        if (savedata.joyrumble[self->opponent->playerindex]) control_rumble(playercontrolpointers[self->opponent->playerindex]->deviceID, 1, 75);
+     }
+     checkdamage(other, attack);
+     self->playerindex = other->playerindex;    // Added so points go to the correct player
+--- a/engine/sdl/sblaster.c
++++ b/engine/sdl/sblaster.c
+@@ -24,34 +24,90 @@
+ 	//writeToLogFile("sb call back\n");
+ }
+ 
++#include "rotate-dac.h"
++#include <time.h>
++
+ static int started;
++static SDL_AudioSpec saved;
++static char selected[ROTATE_DAC_NAME];
++static uint64_t next_scan, retry_at, last_wake;
++
++static void stop_device(void)
++{
++	if (!audio_dev) return;
++	SDL_PauseAudioDevice(audio_dev, 1);
++	SDL_CloseAudioDevice(audio_dev);
++	audio_dev = 0;
++}
++
++static int open_device(const char *pcm)
++{
++	const char *mode = SDL_getenv("ROTATE_PORT_AUDIO");
++	int eq = mode && !strcmp(mode,"eq");
++	if (eq && SDL_setenv("ROTATE_OPENBOR_PCM",pcm,1) < 0) return 0;
++	if (SDL_setenv("AUDIODEV",eq ? "default" : pcm,1) < 0) return 0;
++	audio_dev = SDL_OpenAudioDevice(NULL, 0, &saved, &cspec, 0);
++	if (!audio_dev) return 0;
++	SDL_PauseAudioDevice(audio_dev, 0);
++	return 1;
++}
++
++// Only the main thread may change device ownership. Keep the existing
++// mixer state and join the previous callback before starting a new one.
++void rotate_openbor_audio(void)
++{
++	if (!started) return;
++	struct timespec ts;
++	if (clock_gettime(CLOCK_BOOTTIME, &ts)) return;
++	uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++	if (now < next_scan) return;
++	next_scan = now + 500;
++	struct stat st;
++	uint64_t wake = 0;
++	if (!stat("/run/rotate-resume",&st))
++		wake = (uint64_t)st.st_ctim.tv_sec * 1000000000 + st.st_ctim.tv_nsec;
++	const char *mode = SDL_getenv("ROTATE_PORT_AUDIO");
++	const char *speaker = "plug:rotatevol";
++	char name[ROTATE_DAC_NAME];
++	const char *want = rotate_dac_find(name) ? name :
++	                   mode && !strcmp(mode,"bt") ? "default" : speaker;
++	if (!strcmp(want,selected) && last_wake == wake) {
++		if (retry_at && now < retry_at) return;
++		if (!retry_at && audio_dev && SDL_GetAudioDeviceStatus(audio_dev) == SDL_AUDIO_PLAYING) return;
++	}
++	last_wake = wake;
++	snprintf(selected,sizeof selected,"%s",want);
++	stop_device();
++	if (open_device(want)) {
++		retry_at = 0;
++		return;
++	}
++	retry_at = now + 5000;
++	if (strcmp(want,speaker)) open_device(speaker);
++}
+ 
+ int SB_playstart(int bits, int samplerate)
+ {
+-	SDL_AudioSpec spec;
+-	spec.channels = 2;
+-	spec.format = bits==16?AUDIO_S16SYS:AUDIO_U8;
+-	spec.freq = samplerate;
+-	sample_per_byte = 16/bits*spec.channels;
+-	spec.samples = buffsize/sample_per_byte/2;
+-	spec.userdata = NULL;
+-	spec.callback = callback;
+-
+-	//SDL_PauseAudio(1);
+-	SDL_PauseAudioDevice(audio_dev, 1);
+-	//if (SDL_OpenAudio(&spec,&cspec)<0) return 0;
+-	if (!(audio_dev = SDL_OpenAudioDevice(NULL, 0, &spec, &cspec, 0))) return 0; //SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE
+-	//SDL_PauseAudio(0);
+-	SDL_PauseAudioDevice(audio_dev, 0);
+-
++	stop_device();
++	SDL_zero(saved);
++	saved.channels = 2;
++	saved.format = bits==16 ? AUDIO_S16SYS : AUDIO_U8;
++	saved.freq = samplerate;
++	sample_per_byte = 16/bits*saved.channels;
++	saved.samples = buffsize/sample_per_byte/2;
++	saved.callback = callback;
+ 	started = 1;
+-	return 1;
++	selected[0] = 0;
++	retry_at = next_scan = 0;
++	rotate_openbor_audio();
++	started = audio_dev != 0;
++	return started;
+ }
+ 
+ void SB_playstop()
+ {
+-	//SDL_CloseAudio();
+-    SDL_CloseAudioDevice(audio_dev);
++	started = 0;
++	stop_device();
+ }
+ 
+ void SB_setvolume(char dev, char volume)

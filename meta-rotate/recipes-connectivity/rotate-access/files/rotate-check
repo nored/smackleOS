@@ -1,0 +1,136 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+test "$(uname -m)" = aarch64
+# Pair this with the boot log and the kernel, DTB and initramfs hashes.
+# Never collect command lines, environment variables or a process listing.
+case "$(readlink -f /sbin/init)" in /sbin/init.sysvinit|/usr/sbin/init.sysvinit) ;; *) exit 1 ;; esac
+grep -Eq '^(init|init\.sysvinit)$' /proc/1/comm
+test -s /dev/.rotate-boot
+awk '$5 == "/" {roots++; if ($4 == "/" && $(NF-2) == "ext4") native++}
+     END {exit !(roots == 1 && native == 1)}' /proc/self/mountinfo
+diatom_count=0
+diatom_pid=
+for file in /proc/[0-9]*/comm; do
+    if ! IFS= read -r name 2>/dev/null < "$file"; then
+        [ ! -e "$file" ] || exit 1
+        continue
+    fi
+    case "$name" in
+        diatom)
+            diatom_count=$((diatom_count + 1))
+            diatom_pid=${file%/comm}
+            diatom_pid=${diatom_pid##*/}
+            ;;
+        zygote|zygote32|zygote64|system_server|servicemanager|hwservicemanage*|surfaceflinger|vold|android.hardwar*|adbd)
+            exit 1 ;;
+    esac
+done
+echo 'PASS native Linux userspace'
+rotate-wireless-report
+/usr/bin/python3 -IB /usr/lib/zyperos/rotate-memory.py
+ip -4 addr show dev wlan0 | grep -q 'inet '
+# The UI confirmed its actual GLES renderer. The render node number varies.
+test -s /run/rotate-ui-gpu
+test ! -e /run/rotate-session.storage-error
+test -c /dev/uinput
+test -c /dev/rtc0
+rotate-peripherals
+/usr/libexec/rotate/input-check
+# Inspect the onboard PCM without opening the mixer or claiming the device.
+pcm=/proc/asound/sprdphonesc2730/pcm3p/info
+grep -Fxq 'id: FE_ST_FAST (*)' "$pcm"
+grep -Fxq 'device: 3' "$pcm"
+index=$(awk '/^card: / {print $2}' "$pcm")
+case "$index" in ''|*[!0-9]*) exit 1 ;; esac
+test -c /run/rotate-sound-control
+test "$(readlink /run/rotate-sound-control)" = "/dev/snd/controlC$index"
+test -c "/dev/snd/pcmC${index}D3p"
+echo 'PASS onboard FAST playback endpoint'
+test -c /dev/watchdog0
+test -c /dev/watchdog1
+/etc/init.d/rotate-watchdogs status
+if [ "$(cat /proc/sys/kernel/panic)" != 5 ]; then
+    echo 'FAIL kernel panic timeout' >&2
+    exit 1
+fi
+echo 'PASS five-second kernel panic timeout'
+test -S /run/diatom.sock
+test ! -L /run/diatom.sock
+test "$(stat -c '%u:%a' /run/diatom.sock)" = 0:600
+# Inspect the shelf without displacing its live IPC connection.
+test "$diatom_count" -eq 1
+lock=/run/rotate-resident.lock
+test -f "$lock" && test ! -L "$lock" || exit 1
+test "$(stat -c '%u:%a' "$lock")" = 0:600
+inode=$(stat -c '%i' "$lock")
+device=$(awk '$5 == "/run" { split($3, d, ":"); n++ }
+    END { if (n != 1) exit 1; printf "%02x:%02x", d[1], d[2] }' /proc/self/mountinfo)
+awk -v key="$device:$inode" -v pid="$diatom_pid" '
+    $2 == "FLOCK" && $6 == key {
+        n++
+        if ($3 == "ADVISORY" && $4 == "WRITE" && $5 == pid && $7 == 0 && $8 == "EOF") ok++
+    }
+    END { exit !(n == 1 && ok == 1) }' /proc/locks
+grep -qx diatom "/proc/$diatom_pid/comm"
+echo 'PASS exclusive Diatom resident'
+test -x /mnt/SDCARD/ZyperOS/zyperos.elf
+test -x /mnt/SDCARD/ZyperOS/diatom
+test -s /run/rotate-first-present
+read -r power_pid < /run/rotate-power.pid
+case "$power_pid" in ''|*[!0-9]*) exit 1 ;; esac
+grep -qx rotate-power "/proc/$power_pid/comm"
+test ! -e /run/rotate-session.save-error
+grep -qx '0' /sys/fs/cgroup/rotate-port/cgroup.freeze
+grep -qx 'frozen 0' /sys/fs/cgroup/rotate-port/cgroup.events
+echo 'PASS standalone freezer released'
+if [ "$(id -u)" -ne 0 ]; then rotate-sleep-check; fi
+ip -4 route show default | grep -q 'dev wlan0'
+test -p /run/gauge
+read -r gauge_pid < /run/rotate-gauge.pid
+case "$gauge_pid" in ''|*[!0-9]*) exit 1 ;; esac
+grep -qx gauge "/proc/$gauge_pid/comm"
+/usr/libexec/rotate/gauge-check
+for label in green yellow; do
+    test -r "/sys/class/leds/sc27xx:$label/brightness"
+done
+test -r /sys/class/power_supply/sc27xx-fgu/capacity
+test -r /sys/class/power_supply/aw32257-0/online
+rotate-power-check
+rotate-idle-check
+# The tester must be able to collect all G7 fields without elevated access.
+rotate-sample 1 | awk -F, '
+    NR == 2 && NF == 15 && $1 == "none" && $2 ~ /^[0-9]+[.][0-9]+$/ {
+        for (i=3; i<=NF; i++) if ($i !~ /^-?[0-9]+$/) exit 1
+        good = 1
+    }
+    END { if (NR != 2 || !good) exit 1 }
+'
+grep -qw deep /sys/power/mem_sleep
+# Run again after wake. A policy rebuilt without CPU7 can look healthy
+# in a frequency sample from CPU6 alone.
+cpus=/sys/devices/system/cpu
+grep -qx '0-7' "$cpus/online"
+for cpu in 0 1 2 3 4 5 6 7; do
+    case "$cpu" in 6|7) cluster="6 7" ;; *) cluster="0 1 2 3 4 5" ;; esac
+    for mask in related_cpus affected_cpus; do
+        grep -qx "$cluster" "$cpus/cpu$cpu/cpufreq/$mask"
+    done
+done
+app=/mnt/SDCARD/ZyperOS
+routes=$(mktemp /tmp/rotate-routes.XXXXXXXX)
+trap 'rm -f "$routes"' EXIT
+"$app/zyperos.elf" --rotate-routes "$app/systems.cfg" > "$routes"
+test "$(wc -l < "$routes")" -eq 54
+cmp "$routes" /usr/share/rotate/routes.tsv
+echo "PASS 54 launcher choices"
+set -- /mnt/SDCARD/ZyperOS/cores/*_libretro.so
+test "$#" -eq 38
+for core do
+    rotate-core-check "$core"
+done
+rotate-picodrive-check "$app/cores/picodrive_libretro.so" || {
+    echo 'FAIL PicoDrive options' >&2
+    exit 1
+}
+echo "Rotate device checks passed"

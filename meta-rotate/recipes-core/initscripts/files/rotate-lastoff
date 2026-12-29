@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# S40umountfs calls this only in runlevel 0. No direct reboot or PMIC
+# access here. launch.sh has already honored /tmp/zyperos_stay_off.
+set -eu
+[ "$1" = prepare ] && [ "$runlevel" = 0 ] || exit 1
+run=/run/rotate-session
+[ ! -e "$run.failed" ] && [ ! -e "$run.save-error" ] &&
+    [ ! -e "$run.storage-error" ] && [ -e "$run.stop" ] || exit 1
+read -r request < "$run.poweroff"
+case "$request" in ''|*[!0-9]*|0|1) exit 1 ;; esac
+for flag in ready drained; do
+    read -r seen < "$run.$flag"
+    [ "$seen" = "$request" ] || exit 1
+done
+
+# The AW32257 reports online on faults too. Avoid restarting on a weak
+# cable, an empty pack or a charge that already ended. All units are
+# those of power_supply. Recheck status after taking the gauge samples.
+charger=/sys/class/power_supply/aw32257-0
+gauge=/sys/class/power_supply/sc27xx-fgu
+read -r online < "$charger/online"
+[ "$online" = 1 ] || exit 1
+read -r pct < "$gauge/capacity"
+read -r uv < "$gauge/voltage_now"
+read -r ua < "$gauge/current_now"
+for value in "$pct" "$uv" "$ua"; do
+    case "$value" in ''|*[!0-9]*) exit 1 ;; esac
+done
+[ "$pct" -gt 2 ] && [ "$pct" -le 100 ] && [ "$uv" -ge 3410000 ] &&
+    [ "$ua" -gt 0 ] || exit 1
+read -r status < "$gauge/status"
+[ "$status" = Charging ] || exit 1
+
+# The launcher consumes this once and requires fresh cable detection.
+# Never replace an existing path or follow a redirected card directory.
+for dir in /mnt /mnt/SDCARD /mnt/SDCARD/.userdata /mnt/SDCARD/.userdata/rgrotate; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+done
+pending=$dir/off-pending
+[ ! -e "$pending" ] && [ ! -L "$pending" ] || exit 1
+umask 077
+set -C
+: > "$pending"

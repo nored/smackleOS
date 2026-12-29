@@ -1,0 +1,26 @@
+#!/bin/bash
+set -eo pipefail
+dir=/work/sd-probe
+mkdir -p "$dir/conf"
+cp /config/*.conf "$dir/conf/"
+cat >>"$dir/conf/local.conf" <<'END'
+DL_DIR = "/work/build/downloads"
+SSTATE_DIR = "/work/build/sstate-cache"
+BB_NO_NETWORK = "1"
+BBFILES += "/probe/rotate-sd-probe.bb"
+END
+if test -f /probe/reference.bin; then
+    echo 'PROBE_REFERENCE = "1"' >>"$dir/conf/local.conf"
+fi
+source /work/poky/oe-init-build-env "$dir" >/dev/null
+bitbake -c deploy rotate-sd-probe
+cd tmp/deploy/images/rg-rotate/sd-probe
+sha256sum -c SHA256SUMS
+dest=$(mktemp -d /out/payload.XXXXXXXX)
+cp -R boot probe.fat SHA256SUMS "$dest/"
+if test -f /probe/reference.bin; then
+    cp probe-reference.staging "$dest/"
+fi
+cd "$dest"
+sha256sum -c SHA256SUMS
+echo "Verified $(basename "$dest")"

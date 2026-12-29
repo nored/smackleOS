@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+"""Read only anonymous boottime observations. Does not initiate a test."""
+import json
+import os
+import sys
+import time
+
+
+def values(path, count):
+    with open(path, encoding='ascii') as f:
+        line = f.read(257)
+    fields = line.split()
+    if len(line) > 256 or len(fields) != count or line.count('\n') != 1 or not line.endswith('\n'):
+        raise ValueError('incomplete timing record')
+    return fields
+
+
+def timestamp(text, precision):
+    seconds, sep, fraction = text.partition('.')
+    if not sep or not seconds.isdigit() or not fraction.isdigit() or len(fraction) != precision:
+        raise ValueError('invalid boottime stamp')
+    return int(seconds)*1000000 + int(fraction.ljust(9, '0'))//1000
+
+
+def startup(root, now_us, interactive):
+    run = root + '/run/rotate-'
+    if os.path.exists(run+'launch-restarted'):
+        raise ValueError('launcher restarted, repeat from a fresh boot')
+    stages = ['init', 'root_mounted', 'sysv_handoff', 'session', 'launch', 'present']
+    marks = [timestamp(t, 2) for t in values(root+'/dev/.rotate-boot', 3)
+             + values(run+'launch-time', 2)]
+    if interactive:
+        stages += ['input', 'response']
+    marks += [timestamp(values(run+'first-'+s, 1)[0], 9) for s in stages[5:]]
+    if marks[0] <= 0 or marks[-1] > now_us or marks != sorted(marks):
+        raise ValueError('invalid startup ordering')
+    out = dict(zip(stages, marks))
+    result = {'boottime_us': out, 'uptime_resolution_us': 10000}
+    if interactive:
+        result['input_to_submit_us'] = out['response'] - out['input']
+    return result
+
+
+def resume(root, now_us, previous):
+    reason, game, *numbers = values(root+'/run/rotate-resume', 7)
+    if reason not in ('swivel', 'power') or game not in ('0','1','2') or not all(n.isdigit() for n in numbers):
+        raise ValueError('invalid suspend data')
+    checkpoint, sync, entered, returned, asleep = map(int, numbers)
+    if not 0 <= previous < entered < returned <= now_us//1000 or not 0 < asleep <= returned-entered:
+        raise ValueError('stale or empty suspend interval')
+    if checkpoint + sync > entered:
+        raise ValueError('invalid preparation time')
+    if game == '2':
+        group = root+'/sys/fs/cgroup/rotate-port/'
+        with open(group+'cgroup.events', encoding='ascii') as f:
+            if f.read(128) != 'populated 1\nfrozen 0\n':
+                raise ValueError('standalone process group missing or frozen')
+        if values(group+'cgroup.freeze', 1) != ['0']:
+            raise ValueError('standalone freeze still requested')
+    return {'request': reason, 'diatom': game == '1', 'standalone': game == '2',
+            'checkpoint_ms': checkpoint,
+            'sync_and_check_ms': sync, 'enter_boot_ms': entered, 'return_boot_ms': returned,
+            'suspended_ms': asleep, 'active_transition_ms': returned-entered-asleep}
+
+
+def main(args):
+    now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)//1000
+    if args in (['startup'], ['input']):
+        return startup('', now, args == ['input'])
+    if len(args) in (1, 2) and args[0] == 'resume':
+        return resume('', now, int(args[1]) if len(args) == 2 else 0)
+    raise ValueError('usage: rotate-timing startup | input | resume [previous_return_boot_ms]')
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps(main(sys.argv[1:]), sort_keys=True))
+    except OSError:
+        sys.exit('timing record not available')
+    except ValueError as exc:
+        sys.exit(str(exc))

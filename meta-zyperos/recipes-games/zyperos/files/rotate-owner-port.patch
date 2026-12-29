@@ -1,0 +1,96 @@
+Subject: [PATCH] Serialize Diatom startup, restart and standalone port handoff
+
+Upstream-Status: Inappropriate [RG Rotate Linux session]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -328,9 +328,13 @@
+ # The launcher asks the same (src/diatompid.h).
+ diatom_running() {
+ 	local pid comm self state parent rest
+-	[ -f /tmp/diatom.pid ] && read pid < /tmp/diatom.pid || return 1
++	[ -f /tmp/diatom.pid ] && read -r pid < /tmp/diatom.pid || return 1
++	case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+ 	[ -r "/proc/$pid/comm" ] && read comm < "/proc/$pid/comm" || return 1
+-	[ "$comm" = diatom ] && return 0
++	if [ "$comm" = diatom ]; then
++		[ "/proc/$pid/exe" -ef "$ZYPEROS_DIR/diatom" ]
++		return
++	fi
+ 	read self < "/proc/$$/comm" && [ "$comm" = "$self" ] || return 1
+ 	read rest self state parent rest < "/proc/$pid/stat" || return 1
+ 	[ "$parent" = $$ ] && [ "$state" != Z ]
+@@ -340,7 +344,9 @@
+ 	[ -z "$ROTATE_STOP" ] || return 0
+ 	local lang=en
+ 	diatom_running && return
+-	[ -e "$ZYPEROS_DIATOM_SOCKET" ] && rm -f "$ZYPEROS_DIATOM_SOCKET"
++	# Only Diatom under the lifetime lock may remove its own stale socket.
++	# Avoid replacing the PID if a previous owner lost its PID file.
++	(umask 077; flock -n 9 9>>/run/rotate-resident.lock) || return 0
+ 	# MENU > Language's code (src/i18n.h LANG_FILE), for intl core-option labels
+ 	if [ -f "$USERDATA_PATH/language" ]; then
+ 		read -r lang < "$USERDATA_PATH/language" || lang=en
+@@ -351,7 +357,7 @@
+ 		--cores "$CORES_PATH" \
+ 		--save "$SAVES_PATH" --system "$BIOS_PATH" \
+ 		--language "$lang" >> "$LOG" 2>&1 &
+-	echo $! > /tmp/diatom.pid
++	echo $! > /tmp/diatom.pid.new && mv -f /tmp/diatom.pid.new /tmp/diatom.pid
+ }
+ 
+ # A port from the Ports shelf. The launcher names its script in PORT_REQUEST
+@@ -564,7 +570,7 @@
+ 	python3 -I "$ZYPEROS_DIR/portmaster/pm-fix.py" "$PORTMASTER" >> "$LOG" 2>&1
+ }
+ run_port() {
+-	local pid i rc
++	local pid i
+ 	if [ ! -x "$PORT_ROOT" ]; then
+ 		echo "port: storage helper unavailable" >> "$LOG"
+ 		return 1
+@@ -579,8 +585,19 @@
+ 			sleep 0.1
+ 			i=$((i + 1))
+ 		done
+-		diatom_running && kill -9 "$pid"
+-	fi
++	fi
++	# Wait for teardown instead of forcing a save writer out of the way.
++	# The supervisor owns fd 9 through cleanup. Close the duplicate in
++	# the port body so background helpers cannot prolong the lock.
++	if ! flock -w 2 9 || diatom_running || [ -n "$ROTATE_STOP" ]; then
++		echo "port: Diatom did not release the session" >> "$LOG"
++		return 1
++	fi
++	rotate_port_body "$@" 9>&-
++} 9>>/run/rotate-resident.lock
++
++rotate_port_body() {
++	local pid i rc
+ 	# MP4 too, for every program but one that keeps it playing (the
+ 	# request's fifth field, "mp4": your PICO-8, src/portmenu.h's
+ 	# port_keeps_mp4), as a Diatom game keeps it: it plays on, its sound in
+@@ -814,6 +831,14 @@
+ 				i=$((i + 1))
+ 			done
+ 			kill -KILL -"$PORT_PID" 2> /dev/null
++			# Signal delivery is asynchronous. A group that still has
++			# access to KMS must not race a restarted port or Diatom.
++			if ! rotate_port_gone "$PORT_PID"; then
++				echo "port: process group did not drain" >> "$LOG"
++				ROTATE_FAILED=1
++				ROTATE_PORT_STUCK=1
++				break
++			fi
+ 		fi
+ 		[ -z "$ROTATE_STOP" ] && [ -n "$PORT_AGAIN" ] && [ ! -e /tmp/zyperos_poweroff ] || break
+ 		disp=$PORT_AGAIN
+@@ -1075,6 +1100,7 @@
+ 		# below too, so the game is on Recents with its time however it
+ 		# ended. A start of the launcher with nothing on the screen.
+ 		"$ZYPEROS_DIR/zyperos.elf" --port-played >> "$LOG" 2>&1
++		[ -z "$ROTATE_PORT_STUCK" ] || break
+ 		[ -z "$ROTATE_STOP" ] || break
+ 		# POWER, or the battery run flat, over the port (port_power)
+ 		[ -f /tmp/zyperos_poweroff ] && break

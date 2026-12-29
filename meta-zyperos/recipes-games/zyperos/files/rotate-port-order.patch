@@ -1,0 +1,244 @@
+Order the handheld and PICO-8 proxy before external SDL devices.
+Upstream-Status: Inappropriate [Rotate evdev ownership]
+
+--- a/tools/portkeys.c
++++ b/tools/portkeys.c
+@@ -192,6 +192,7 @@
+ #include "portmenu.h"
+ #include "ctl.h"
+ #include "rotate-home.h"
++#include "rotate-port-order.h"
+ #include "../src/device/rotate-sleep-notice.h"
+ #include "sidelights.h"
+ #include "status.h"
+@@ -2940,6 +2941,8 @@
+  * POWER. idle_c.seconds is 0 over every other program (keys_load). */
+ static idle_clock idle_c;
+ static bool idle_input, idle_charging, idle_fired;
++static int order_dir = -1;
++static bool vpad_confirmed;
+ static void vpad_update(void);
+ 
+ /* The shutter of every voice, read now so a shot reads no card
+@@ -2992,7 +2995,7 @@
+ 	 * (src/main.c's auto_off_load) */
+ 	idle_c.seconds = pk_db_get(db, "autooff", 120);
+ 	fprintf(stderr, "portkeys: hotkeys %s, Auto Off %d s\n", HOT.on ? run : "none", idle_c.seconds);
+-	/* The pad PICO-8 reads, for as long as a hotkey has a key (vpad_update) */
++	/* Only the grab changes when the player edits hotkeys. */
+ 	vpad_update();
+ }
+ 
+@@ -3446,18 +3449,14 @@
+ 
+ static void vpad_update(void)
+ {
+-	const bool want = menu_tag && port_hotkeys(menu_tag) && HOT.on && HOT.live;
+-
+-	if (want && vpad_fd < 0) {
++	if (!HOT.on || !HOT.live) vpad_let_go();
++	/* Keep the proxy at the same SDL index even with hotkeys disabled.
++	 * Opening one later could displace a controller already in use. */
++	if (order_dir >= 0 && menu_tag && port_hotkeys(menu_tag) && vpad_fd < 0) {
+ 		vpad_stick = DEV.input.stick[DEV_STICK_L].present;
+ 		vpad_fd = pkvpad_open("/dev/uinput", vpad_node, sizeof vpad_node, vpad_stick);
+ 		vpad_since = now_ms();
+ 		vpad_reader = 0;
+-	} else if (!want && vpad_fd >= 0) {
+-		vpad_let_go();
+-		pkvpad_close(vpad_fd);
+-		vpad_fd = -1;
+-		vpad_node[0] = '\0';
+ 	}
+ }
+ 
+@@ -3583,7 +3582,19 @@
+ {
+ 	int wait = -1, w, every;
+ 
+-	if (vpad_fd < 0) return -1;
++	if (vpad_fd < 0 || !HOT.on || !HOT.live) return -1;
++	if (!vpad_confirmed) {
++		if (order_dir < 0) return -1;
++		if (!rotate_pair_accepted(order_dir)) {
++			if (now - vpad_since < 2000) return 100;
++			close(order_dir);
++			order_dir = -1;
++			return -1;
++		}
++		vpad_confirmed = true;
++		close(order_dir);
++		order_dir = -1;
++	}
+ 	if (vpad_held) {
+ 		pkhot_tick(&HOT, (uint64_t)chord_ms);
+ 		vpad_forward();
+@@ -4137,6 +4148,11 @@
+ {
+ 	int i, clk_err = 0;
+ 	int shutdown_fd = rotate_watch();
++	struct rotate_order order = {0};
++	const char *order_path = getenv("ROTATE_ORDER_DIR");
++	if (order_path && *order_path)
++		order_dir = open(order_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++	unsetenv("ROTATE_ORDER_DIR");
+ 	DIR *d = opendir("/dev/input");
+ 	struct dirent *e;
+ 	/* The handheld's MENU and brightness key, by its table, and its
+@@ -4302,7 +4318,9 @@
+ 		ioctl(fd, EVIOCGBIT(EV_SW, sizeof sw), sw);
+ 		if (!buzz_node[0] && rotate_motor(fd))
+ 			snprintf(buzz_node, sizeof buzz_node, "%s", path);
+-		if (rotate_node(fd) < 0) {
++		int kind = rotate_node(fd);
++		rotate_order_offer(&order, kind, path);
++		if (kind < 0) {
+ 			close(fd);
+ 			continue;
+ 		}
+@@ -4324,6 +4342,11 @@
+ 	/* Do not take a key held across a standalone launch from zyhome. */
+ 	bool initial_plugged = false;
+ 	resync_devices(&initial_plugged);
++	if (order_dir >= 0 && !rotate_order_publish(order_dir, &order,
++	                                           vpad_fd >= 0 ? vpad_node : NULL)) {
++		close(order_dir);
++		order_dir = -1;
++	}
+ 	/* The plug as the port starts: a plug in or out from here on is a
+ 	 * change of output (plug_changed) */
+ 	jack_was = jack_in();
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -575,6 +575,66 @@
+ 		       "$PORTMASTER/pylibs/harbourmaster/info.py" && return 0
+ 	python3 -I "$ZYPEROS_DIR/portmaster/pm-fix.py" "$PORTMASTER" >> "$LOG" 2>&1
+ }
++rotate_pad_node() {
++	case "$1" in
++		/dev/input/event*) ;;
++		*) return 1 ;;
++	esac
++	local number=${1#/dev/input/event}
++	case "$number" in
++		''|*[!0-9]*|0?*) return 1 ;;
++	esac
++	[ "${#number}" -le 10 ] && [ -c "$1" ]
++}
++rotate_pad_wait() {
++	local n=0 first= second= line=
++	[ -n "$order_dir" ] && [ -n "$keys" ] || return 1
++	# portkeys publishes once after opening the physical event nodes.
++	while [ ! -f "$order_dir/ready" ]; do
++		[ "$n" -lt 100 ] && kill -0 "$keys" 2>/dev/null || return 1
++		sleep 0.01
++		n=$((n + 1))
++	done
++	IFS= read -r line < "$order_dir/ready" || return 1
++	first=${line%%:*}
++	rotate_pad_node "$first" || return 1
++	pad_order=$first
++	if [ "$1" = PICO8 ] && [ "$line" != "$first" ]; then
++		second=${line#*:}
++		if [ "$first" != "$second" ] && rotate_pad_node "$second" &&
++		   mv "$order_dir/ready" "$order_dir/paired"; then
++			pad_order=$line
++			pad_pair=1
++		fi
++	fi
++	return 0
++}
++rotate_pad_export() {
++	case "$1:$2" in
++		PRT:*|PICO8:mp4)
++			# Linux evdev honors the priority list before normal discovery.
++			# The HIDAPI driver would enumerate ahead of all Linux devices.
++			export SDL_JOYSTICK_HIDAPI=0 SDL_LINUX_JOYSTICK_CLASSIC=0
++			# A Display change starts another process. Check again in its
++			# subshell, including whether the proxy owner is still alive.
++			export ROTATE_PICO_PAIR=0
++			unset SDL_JOYSTICK_DEVICE
++			if rotate_pad_node "${pad_order%%:*}"; then
++				export SDL_JOYSTICK_DEVICE=${pad_order%%:*}
++				if [ "$1" = PICO8 ] && [ "$pad_pair" = 1 ] &&
++				   kill -0 "$keys" 2>/dev/null && rotate_pad_node "${pad_order#*:}"; then
++					export SDL_JOYSTICK_DEVICE=$pad_order ROTATE_PICO_PAIR=1
++				fi
++			fi
++			;;
++	esac
++}
++rotate_pad_cleanup() {
++	[ -n "${order_dir:-}" ] || return 0
++	rm -f "$order_dir/pending" "$order_dir/ready" "$order_dir/paired"
++	rmdir "$order_dir" 2>/dev/null || :
++}
++
+ # Run only in the Bash subshell that will exec setsid. Writing zero
+ # moves this process, including the later execs and their descendants.
+ # The shared lock serializes new membership with the power service.
+@@ -749,9 +809,15 @@
+ 	# stopping the program and starting the launcher for the menu alone
+ 	# (--menu: the launcher, the tag and the game; src/portmenu.h). A port's
+ 	# game is its script, which its Controls pages are read beside
++	local order_dir= pad_order= pad_pair=0
+ 	if [ "$HAS_PORTKEYS" = 1 ] && [ -x "$ZYPEROS_DIR/portkeys" ]; then
++		case "$3:$5" in
++			PRT:*|PICO8:mp4)
++				order_dir=$(mktemp -d /run/rotate-port-pad.XXXXXXXX) || order_dir=
++				;;
++		esac
+ 		if [ -n "$3" ]; then
+-			ZYPEROS_PORT_HEADSET=$headset "$ZYPEROS_DIR/portkeys" ${follow:+--follow "$follow"} \
++			ROTATE_ORDER_DIR=$order_dir ZYPEROS_PORT_HEADSET=$headset "$ZYPEROS_DIR/portkeys" ${follow:+--follow "$follow"} \
+ 				--menu "$ZYPEROS_DIR/zyperos.elf" "$3" "${2:-$1}" \
+ 				"$USERDATA_PATH/zyperos.db" \
+ 				"$SHARED_USERDATA_PATH/.zyperos/library.db" 2>> "$LOG" &
+@@ -842,6 +908,9 @@
+ 	# with the one the in-game menu picked, for as long as it asks
+ 	# (port_quit), unless POWER came meanwhile; portkeys, the follower and
+ 	# MP4 go on through it
++	if [ -n "$order_dir" ] && ! rotate_pad_wait "$3"; then
++		echo "port: no confirmed pad order, leaving input to SDL" >> "$LOG"
++	fi
+ 	while :; do
+ 		( cd "${1%/*}" &&
+ 		  if [ -n "$turn" ]; then export SDL_KMSDRM_ROTATION=$turn; fi &&
+@@ -862,6 +931,7 @@
+ 		  else
+ 			export ROTATE_PORT_AUDIO=mix
+ 		  fi &&
++		  rotate_pad_export "$3" "$5" &&
+ 		  rotate_join_port &&
+ 		  ZYPEROS_DISPLAY=$disp SDL_RENDER_DRIVER=opengles2 exec setsid $root /bin/bash "$1" ${2:+"$2"} ) >> "$LOG" 2>&1 &
+ 		PORT_PID=$!
+@@ -936,6 +1006,7 @@
+ 	# above has that name too, and a killall by it after each port with the
+ 	# menu ended the follower, so the log had no kernel lines from the
+ 	# session's first such port on.
++	if [ -n "${order_dir:-}" ]; then rotate_pad_cleanup; fi
+ 	trap - USR1 USR2
+ 	if [ -n "$follow_dir" ]; then
+ 		rm -f "$follow_dir/port.conf" "$follow_dir/after.conf"
+--- a/sd/zyperos/PICO-8.sh
++++ b/sd/zyperos/PICO-8.sh
+@@ -217,14 +217,12 @@
+ else
+ 	export SDL_GAMECONTROLLERCONFIG="$VPADLINE"
+ fi
+-# PICO-8's first two controllers as one player 1 (its merge_joysticks, a
+-# setting of config.txt with no flag): the joypad, and portkeys's pad when
+-# there is one, which PICO-8 may count first or second. Silent while
+-# portkeys holds the joypad, the joypad takes over from its pad if portkeys
+-# ends, so the player has a pad either way. With the one joypad it changes
+-# nothing. Every other line of config.txt as PICO-8 left it
++# Only merge the assigned pair. If portkeys has no proxy, merging two
++# would put an external player's presses on player one as well.
++MERGE=1
++[ "${ROTATE_PICO_PAIR:-0}" = 1 ] && MERGE=2
+ CFG="$HOME_DIR/config.txt"
+-{ grep -v '^merge_joysticks ' "$CFG" 2> /dev/null; echo "merge_joysticks 2"; } > "$CFG.tmp" &&
++{ grep -v '^merge_joysticks ' "$CFG" 2> /dev/null; echo "merge_joysticks $MERGE"; } > "$CFG.tmp" &&
+ 	mv -f "$CFG.tmp" "$CFG"
+ # Splore's downloads: pico8_64 runs `wget` for every list and cart, and the
+ # system's wget (busybox's) has no HTTPS, which every cart is. Ours, in bin/

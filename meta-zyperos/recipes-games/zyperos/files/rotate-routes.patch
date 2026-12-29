@@ -1,0 +1,95 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -7712,8 +7712,67 @@
+ 	return false;
+ }
+ 
++static void rotate_bios_sizes(const unsigned sizes[CFG_BIOS_NAMES][CFG_BIOS_SIZES])
++{
++	for (int k = 0; k < CFG_BIOS_NAMES && sizes[k][0]; k++) {
++		if (k) putchar('/');
++		for (int j = 0; j < CFG_BIOS_SIZES && sizes[k][j]; j++)
++			printf("%s%u", j ? "," : "", sizes[k][j]);
++	}
++}
++
++/* Read the shipped shelf configuration through the launcher itself.
++ * This mode is independent of video, hardware, player state and ROMs. */
++static int rotate_routes(const char *path)
++{
++	systems_cfg *cfg = calloc(1, sizeof *cfg);
++	if (!cfg || !cfg_load_systems(path, cfg)) {
++		free(cfg);
++		return 1;
++	}
++	for (int k = 0; k < cfg->count; k++) {
++		const system_cfg *s = &cfg->systems[k];
++		for (int n = 0; n < cfg_core_count(s); n++) {
++			char core[CFG_STR], exts[CFG_STR];
++			if (!cfg_core_at(s, n, core, sizeof core)) {
++				free(cfg);
++				return 1;
++			}
++			printf("%s\t%d\t%s\t%s\t%s\t", s->tag, n + 1, s->folder, core, s->exts);
++			char needed[CFG_STR] = "", *next;
++			size_t used = 0;
++			snprintf(exts, sizeof exts, "%s", s->exts);
++			const char *sep = "";
++			for (char *ext = strtok_r(exts, ",", &next); ext; ext = strtok_r(NULL, ",", &next)) {
++				char name[CFG_STR + 2];
++				if (!cfg_core_takes(s, core, ext)) continue;
++				printf("%s%s", sep, ext);
++				sep = ",";
++				snprintf(name, sizeof name, "x.%s", ext);
++				if (bios_needs(s, name, lib_is_disc(name))) {
++					/* A subset of the original comma-separated extensions. */
++					if (used) needed[used++] = ',';
++					size_t len = strlen(ext);
++					memcpy(needed + used, ext, len + 1);
++					used += len;
++				}
++			}
++			printf("\t%s\t%d\t%s\t%s\t%s\t", s->disc_bios, !!s->bios_every,
++			       s->type_bios, s->type_exts, needed);
++			rotate_bios_sizes(s->bios_bytes);
++			putchar('\t');
++			rotate_bios_sizes(s->type_bios_bytes);
++			printf("\t%s\n", !strcmp(core, s->brings_core) ? s->brings : "");
++		}
++	}
++	free(cfg);
++	return fflush(stdout) || ferror(stdout);
++}
++
+ int main(int argc, char *argv[])
+ {
++	if (argc == 3 && !strcmp(argv[1], "--rotate-routes"))
++		return rotate_routes(argv[2]);
+ 	app a = { 0 };
+ 	char path[CFG_STR * 2];
+ 	char startup[CFG_STR];
+--- a/src/library.c
++++ b/src/library.c
+@@ -24,7 +24,7 @@
+  * .cso is the PSP's compressed .iso, so a PSP game in a folder of its own is
+  * one entry whichever of the two it is. */
+ static const char *DISC_EXTS[] = {
+-	"m3u", "chd", "cue", "ccd", "toc", "iso", "cso", "img", "pbp", "mdf", "cbn", "bin", "mds", NULL
++	"m3u", "chd", "cue", "gdi", "cdi", "ccd", "toc", "iso", "cso", "img", "pbp", "mdf", "cbn", "bin", "mds", NULL
+ };
+ 
+ static const char *ext_of(const char *name)
+@@ -67,11 +67,8 @@
+ 	return false;
+ }
+ 
+-/* A folder's disc images, in launch preference: DISC_EXTS's order, with the
+- * Dreamcast's .gdi and .cdi after .cue. A .gdi set is a sheet and tracks, and
+- * launching its track01.bin, as DISC_EXTS alone picked, was never the game.
+- * Only for which file of a set folder starts it: whether a file is a disc
+- * (lib_is_disc, the disc BIOS) is DISC_EXTS's alone, as before. */
++/* Keep the folder ranking independent of the firmware check. In a GDI
++ * set, the descriptor wins over any individual track. */
+ static const char *SET_EXTS[] = {
+ 	"m3u", "chd", "cue", "gdi", "cdi", "ccd", "toc", "iso", "img", "pbp", "mdf", "cbn", "bin", "mds", NULL
+ };

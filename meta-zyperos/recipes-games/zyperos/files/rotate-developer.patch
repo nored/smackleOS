@@ -1,0 +1,75 @@
+Subject: [PATCH] Let Developer Mode switch the system's own access
+
+The launcher's switch calls rotate-developer, which owns SSH, the serial
+login and SysRq. The control socket opens only with the switch on.
+
+Upstream-Status: Inappropriate [Rotate SysV and CDC ACM]
+
+--- a/src/ctl_channel.c
++++ b/src/ctl_channel.c
+@@ -11,6 +11,7 @@
+ #include "platform.h"
+ #include "shelfbuild.h"
+ #include "launch_screen.h"
++#include "rotate-ssh.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -49,6 +50,7 @@
+ void ctl_start(app *a)
+ {
+ 	g_ctl_app = a;
++	if (rotate_system_ssh() && !rotate_developer_on()) return;
+ 	g_ctl_fd = ctl_listen(ctl_dir());
+ 	if (g_ctl_fd < 0) return;
+ 	/* A port that ran has ended: a launcher is up to answer for itself */
+--- a/src/devmode_screen.c
++++ b/src/devmode_screen.c
+@@ -2,6 +2,7 @@
+ #include "devmode_screen.h"
+ #include "about_screen.h"
+ #include "rotate-ssh.h"
++#include "ctl_channel.h"
+ #include "link.h"
+ 
+ #include "aout_route.h"
+@@ -161,11 +162,38 @@
+ 	snprintf(g_dimg.ip, sizeof g_dimg.ip, "%s", wip);
+ 	g_dimg.run = mdns_start(ifn, wip, true);
+ 	g_dimg.started = now ? now : 1;
++}
++
++/* The flag outlasts the card and the launcher's database, so it decides at
++ * the start. After that the switch on About does. */
++static void rotate_developer_follow(void)
++{
++	static int last = -1;
++	int want = devmode_unlocked(db_dev());
++
++	if (last < 0) {
++		last = rotate_developer_on();
++		if (want != last) devmode_set(db_dev(), last);
++		return;
++	}
++	if (want == last) return;
++	last = want;
++	/* From the system's mount view, which outlives this launcher */
++	char *argv[] = { (char *)"/usr/bin/nsenter", (char *)"-t", (char *)"1", (char *)"-m",
++	                 (char *)"/etc/init.d/rotate-developer", (char *)(want ? "on" : "off"), NULL };
++	if (!plat_spawn_detached(argv, NULL, "/"))
++		fprintf(stderr, "devmode: the system's switch did not start\n");
++	/* The control socket ends at once. It opens with the next start. */
++	if (!want && g_ctl_app) {
++		app *a = g_ctl_app;
++		ctl_stop();
++		g_ctl_app = a;
++	}
+ }
+ 
+ void dev_ssh_tick(void)
+ {
+-	if (rotate_system_ssh()) return;
++	if (rotate_system_ssh()) { rotate_developer_follow(); return; }
+ 	unsigned now = plat_now_ms();
+ 	char keydir[CFG_STR * 2], ifn[16], wip[64];
+ 	sshlink_facts f;

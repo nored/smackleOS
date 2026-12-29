@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# On-device test. Two real port namespaces, no game or personal save.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+[ "$(id -u)" -eq 0 ] || { echo "Run on the local root console" >&2; exit 2; }
+helper=/usr/lib/zyperos/portroot
+card=/mnt/SDCARD
+[ -x "$helper" ] && [ -d "$card/Saves" ] || exit 2
+cd "$card/ZyperOS"
+probe=$(mktemp -d "$card/Saves/.rotate-port.XXXXXXXX")
+mark=/${probe##*/}
+cleanup() {
+    rm -f "$probe/from-launcher" "$probe/from-port" "$probe/from-relaunch"
+    rmdir "$probe"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+[ ! -e "$mark" ] && [ ! -L "$mark" ] || exit 2
+printf '%s\n' launcher > "$probe/from-launcher"
+# An overlay-only marker must vanish. A card write must survive.
+for attempt in first second; do
+    "$helper" /bin/sh -eu -c '
+        probe=$1 mark=$2 attempt=$3
+        test "$PWD" = /mnt/SDCARD/ZyperOS
+        awk '\''$5=="/" && / - overlay / {root=1}
+             $5=="/mnt/SDCARD" && / - (ext4|exfat) / {card=1}
+             END {exit !(root && card)}'\'' /proc/self/mountinfo
+        test "$(cat "$probe/from-launcher")" = launcher
+        test ! -e "$mark"
+        test ! -L "$mark"
+        (set -C; echo ephemeral > "$mark")
+        if [ "$attempt" = first ]; then
+            python3 -IB /usr/lib/zyperos/rotate-port-libs.py
+            printf "%s\n" progress > "$probe/from-port"
+        else
+            test "$(cat "$probe/from-port")" = progress
+            printf "%s\n" resumed > "$probe/from-relaunch"
+        fi
+    ' rotate-probe "$probe" "$mark" "$attempt"
+    test ! -e "$mark"
+    test "$(cat "$probe/from-port")" = progress
+done
+test "$(cat "$probe/from-relaunch")" = resumed
+cleanup
+trap - EXIT
+echo "PASS port storage and overlay isolation"

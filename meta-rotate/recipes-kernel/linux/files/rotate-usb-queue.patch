@@ -1,0 +1,61 @@
+Subject: [PATCH] usb: musb: refuse gadget requests during system suspend
+
+With the cable in a computer, the NCM transmit timer queued a packet after
+the controller had suspended. musb_ep_restart() then read a register with
+the clock off and the kernel died with a synchronous external abort in
+softirq context, seen on the RG Rotate in dmesg-ramoops-0. The host
+enumerates the gadget again after resume, so the packet is not needed.
+
+Upstream-Status: Pending
+
+--- a/drivers/usb/musb/musb_core.c
++++ b/drivers/usb/musb/musb_core.c
+@@ -2841,6 +2841,7 @@
+ 	}
+ 
+ 	musb_save_context(musb);
++	musb->is_system_suspended = true;
+ 
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 
+@@ -2877,6 +2878,10 @@
+ 
+ 	musb_restore_context(musb);
+ 
++	spin_lock_irqsave(&musb->lock, flags);
++	musb->is_system_suspended = false;
++	spin_unlock_irqrestore(&musb->lock, flags);
++
+ 	devctl = musb_readb(musb->mregs, MUSB_DEVCTL);
+ 	mask = MUSB_DEVCTL_BDEVICE | MUSB_DEVCTL_FSDEV | MUSB_DEVCTL_LSDEV;
+ 	if ((devctl & mask) != (musb->context.devctl & mask))
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -365,6 +365,7 @@
+ 
+ 	unsigned		is_initialized:1;
+ 	unsigned		is_runtime_suspended:1;
++	bool			is_system_suspended; /* registers off, under lock */
+ 
+ 	/* active means connected and not suspended */
+ 	unsigned		is_active:1;
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -1354,6 +1354,17 @@
+ 		goto unlock;
+ 	}
+ 
++	/*
++	 * System suspend does not stop function drivers: the NCM transmit timer
++	 * still fires until the timers stop. The controller clock may be off
++	 * by then, and any register access is a synchronous external abort.
++	 */
++	if (musb->is_system_suspended) {
++		status = -ESHUTDOWN;
++		unmap_dma_buffer(request, musb);
++		goto unlock;
++	}
++
+ 	/* add request to the list */
+ 	list_add_tail(&request->list, &musb_ep->req_list);
+ 

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")"
+for name in oe-arm64-build oe-arm64-validate; do
+    if ! docker inspect --format='{{.State.Running}}' "$name" 2>/dev/null | grep -q true; then continue; fi
+    docker inspect --format='{{.Name}} {{.State.Status}} {{join .Args " "}}' "$name"
+    docker exec "$name" bash -c '
+        df -h /work | tail -1
+        grep -E "oom_kill|^max " /sys/fs/cgroup/memory.events
+        ps -eo comm= | sort | uniq -c | grep -E " (cc1plus|cc1|ld|as|make|Parser-[0-9]+|wget|git|Worker)$" || :
+        for log in /work/{build,validate}/tmp/work/*/*/*/temp/log.do_{compile,configure,fetch,rootfs,image_complete}; do
+            [[ -f $log ]] || continue
+            age=$(($(date +%s) - $(stat -Lc %Y "$log")))
+            if (( age < 75 )); then
+                printf "%s (%ss ago) " "$log" "$age"
+                tail -c 100 "$log" | tail -1
+                echo
+            fi
+        done | head -24
+        for log in /work/build/tmp/work-shared/rg-rotate/kernel-build-artifacts /work/build/tmp/work/*/linux-rotate/*/build /work/build/tmp/work/*/gcc-cross-aarch64/*/gcc-*/build.*; do
+            [[ -d $log ]] || continue
+            printf "%s objects " "$log"
+            find "$log" -name "*.o" | wc -l
+        done
+    '
+done
+for log in out/kernel.log out/fetch.log out/build.log; do
+    [[ -s $log ]] || continue
+    echo "$log"
+    grep -E "^ERROR:|^NOTE: Running task|^NOTE: Tasks Summary|^Summary:" "$log" | tail -3 || :
+done

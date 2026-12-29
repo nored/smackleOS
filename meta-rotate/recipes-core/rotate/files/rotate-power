@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+pid=/run/rotate-power.pid
+# S96 runs before the launcher creates a private mount namespace.
+prepare_freezer() (
+    umask 022
+    cg=/sys/fs/cgroup
+    if [ ! -e "$cg/cgroup.controllers" ]; then
+        mount -t cgroup2 -o nosuid,nodev,noexec none "$cg" || exit 1
+    fi
+    test -f "$cg/cgroup.controllers" || exit 1
+    mkdir -p "$cg/rotate-port" || exit 1
+    test -w "$cg/rotate-port/cgroup.procs" || exit 1
+    test -w "$cg/rotate-port/cgroup.freeze" || exit 1
+    test -r "$cg/rotate-port/cgroup.events" || exit 1
+    # Recover an interrupted previous service only under the
+    # launch lock. An active worker also holds this lock.
+    if grep -qx 1 "$cg/rotate-port/cgroup.freeze"; then
+        umask 077
+        { flock -n 8 && printf '0\n' > "$cg/rotate-port/cgroup.freeze"; } 8>>/run/rotate-diatom.lock || exit 1
+    fi
+)
+case "$1" in
+    start)
+        # Keep the long-press shutdown path even if suspend is unavailable.
+        if ! prepare_freezer; then echo "rotate-power: standalone freezer unavailable" >&2; fi
+        start-stop-daemon -S -b -m -p "$pid" -x /usr/sbin/rotate-power ;;
+    stop) start-stop-daemon -K -p "$pid" -x /usr/sbin/rotate-power || :
+          rm -f "$pid" ;;
+    *) exit 2 ;;
+esac

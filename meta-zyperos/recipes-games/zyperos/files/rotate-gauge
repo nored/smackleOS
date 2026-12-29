@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+pid=/run/rotate-gauge.pid
+case "$1" in
+    start)
+        for label in green yellow; do
+            led=/sys/class/leds/sc27xx:$label
+            [ -w "$led/brightness" ] && [ "$(cat "$led/max_brightness")" -ge 80 ] || exit 1
+        done
+        for label in green yellow; do
+            led=/sys/class/leds/sc27xx:$label
+            if [ -e "$led/trigger" ]; then echo none > "$led/trigger"; fi
+            echo 0 > "$led/brightness"
+        done
+        start-stop-daemon -S -b -m -p "$pid" -x /usr/sbin/gauge ;;
+    stop)
+        start-stop-daemon -K -p "$pid" -x /usr/sbin/gauge || :
+        rm -f "$pid" ;;
+    *) exit 2 ;;
+esac

@@ -1,0 +1,1 @@
+| `gambatte_libretro.so` | Game Boy and Game Boy Color | GPL-2.0 | https://github.com/libretro/gambatte-libretro at 77f2567, its libretro core, with its network Game Link and ZyperOS's `mk/patches/gambatte-link.patch` (GPL-2.0, as the code it changes); built by `mk/build-small-cores.sh`, not the buildbot |

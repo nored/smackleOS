@@ -1,0 +1,26 @@
+Preserve OE compile and link flags. Use the supplied archive revision.
+
+Upstream-Status: Inappropriate [Yocto cross build]
+
+--- a/Makefile
++++ b/Makefile
+@@ -45,14 +45,14 @@
+ 
+ MFLAGS   := 
+ ASFLAGS  := 
+-LDFLAGS  :=
++LDFLAGS  ?=
+ LDFLAGS_END :=
+ INCFLAGS :=
+ LIBS     :=
+-CFLAGS   := 
+-CXXFLAGS :=
+-
+-GIT_VERSION := " $(shell git rev-parse --short HEAD || echo unknown)"
++CFLAGS   ?=
++CXXFLAGS ?=
++
++GIT_VERSION ?= unknown
+ ifneq ($(GIT_VERSION)," unknown")
+ 	CXXFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
+ endif

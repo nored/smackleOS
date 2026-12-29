@@ -1,0 +1,15 @@
+#!/bin/sh
+# Bench card only. deepcount <label> <seconds> <rounds>: RTC-timed suspends with the PMU sleep counters before and after.
+D=/sys/kernel/debug/regmap; o=/root/bench/deepcount.txt; r=/sys/class/rtc/rtc0
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+snap() {
+    grep -E '^(07[4-9][0-9a-f]|00b8|010c|00d4):' "$D/dummy-syscon@0x00000000327e0000/registers" | tr -d ' ' | tr '\n' ' '
+    grep -E '^0040:' "$D/dummy-syscon@0x00000000327d0000/registers" | sed 's/^/aon/' | tr -d ' ' | tr '\n' ' '
+    grep -E '^1b7[04]:' $D/spi0.0/registers | sed 's/^/pmic/' | tr -d ' ' | tr '\n' ' '; }
+echo "## $1 $(date) usb=$(cat /sys/class/udc/*/state)" >> $o; echo "start $(snap)" >> $o
+i=0; while [ $i -lt ${3:-1} ]; do i=$((i+1))
+    c=$(cat /sys/class/power_supply/sc27xx-fgu/charge_now); a=$(cat $r/since_epoch)
+    echo 0 > $r/wakealarm; echo "+$2" > $r/wakealarm; sync; echo mem > /sys/power/state; rc=$?
+    b=$(cat $r/since_epoch); echo "round $i rc=$rc slept=$((b-a))s charge $c -> $(cat /sys/class/power_supply/sc27xx-fgu/charge_now) cap=$(cat /sys/class/power_supply/sc27xx-fgu/capacity)" >> $o
+    echo "after $(snap)" >> $o; sync; sleep 4
+done; echo "END $1" >> $o; sync

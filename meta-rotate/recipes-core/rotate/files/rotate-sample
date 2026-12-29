@@ -1,0 +1,49 @@
+#!/bin/sh
+# Stream anonymous numeric samples to the SSH client. No local log writes.
+set -eu
+game=0
+if [ "${1:-}" = --game ]; then game=1; shift; fi
+count=${1:-362}
+case "$count" in ''|*[!0-9]*) exit 2 ;; esac
+[ "$#" -le 1 ] && [ "$count" -gt 0 ] && [ "$count" -le 10000 ] || exit 2
+battery=/sys/class/power_supply/sc27xx-fgu
+[ -r "$battery/capacity" ] || { echo "No SC27xx gauge" >&2; exit 1; }
+id=none
+if [ "$game" = 1 ]; then
+    read -r id < /run/rotate-game.id || exit 1
+    case "$id" in *[!0-9a-f]*) exit 1 ;; esac
+    [ "${#id}" -eq 16 ] || exit 1
+fi
+# Match thermal zones by type. Probe order can change across boots.
+zone() {
+    for z in /sys/class/thermal/thermal_zone*; do
+        [ -r "$z/type" ] || continue
+        read -r name < "$z/type" || continue
+        if [ "$name" = "$1" ]; then printf '%s/temp' "$z"; return; fi
+    done
+    printf '/dev/null'
+}
+set -- "$battery/capacity" "$battery/voltage_now" "$battery/current_now" \
+    "$battery/charge_now" "$battery/temp" /sys/class/power_supply/aw32257-0/online \
+    /sys/class/backlight/backlight/actual_brightness \
+    /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq \
+    /sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq \
+    /sys/class/devfreq/60000000.gpu/cur_freq \
+    "$(zone cputop0-thermal)" "$(zone cputop1-thermal)" "$(zone gpu-thermal)"
+printf '%s\n' 'session,boottime_s,capacity_pct,voltage_uv,current_ua,charge_uah,battery_decic,online,brightness,little_khz,big_khz,gpu_hz,little_mc,big_mc,gpu_mc'
+while [ "$count" -gt 0 ]; do
+    if [ "$game" = 1 ]; then
+        read -r current < /run/rotate-game.id && [ "$id" = "$current" ] || exit 1
+    fi
+    read -r up rest < /proc/uptime
+    printf '%s,%s' "$id" "$up"
+    for path do
+        value=
+        read -r value 2>/dev/null < "$path" || value=
+        case "${value#-}" in ''|*[!0-9]*) value= ;; esac
+        printf ',%s' "$value"
+    done
+    printf '\n'
+    count=$((count-1))
+    [ "$count" -eq 0 ] || sleep 5
+done

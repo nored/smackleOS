@@ -1,0 +1,14 @@
+#!/bin/bash
+# Root command or shell on the bench handheld over the USB serial cable, or over
+# the cable network with BENCH_NET=<address>.   Usage: login [command...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+opts=(-F /dev/null -i "$HOME/.ssh/rotate_bench_ed25519" -o IdentitiesOnly=yes -o IdentityAgent=none
+      -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR
+      -o "UserKnownHostsFile=$PWD/out/bench/known_hosts" -o HostKeyAlias=rotate-bench
+      -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ConnectTimeout=15)
+if [[ -n ${BENCH_NET:-} ]]; then exec ssh "${opts[@]}" "root@$BENCH_NET" "$@"; fi
+port=${BENCH_PORT:-$(ls /dev/cu.usbmodem* 2>/dev/null | head -n 1)}
+[[ -n $port ]] || { echo "no handheld on USB" >&2; exit 1; }
+export SERIAL_PORT=$port SERIAL_PYTHON=$(command -v python3) SERIAL_CLIENT=$PWD/quality/serial_ssh.py SHELL=/bin/sh
+exec ssh "${opts[@]}" -o 'ProxyCommand="$SERIAL_PYTHON" -I -B "$SERIAL_CLIENT" --proxy' root@127.0.0.1 "$@"

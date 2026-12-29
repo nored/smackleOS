@@ -1,0 +1,18 @@
+Subject: [PATCH] Accept a dtc version with a leading v
+
+dtc 1.7.0 built from its release prints "Version: DTC v1.7.0". The v made
+printf fail and the version check then rejected the compiler.
+
+Upstream-Status: Inappropriate [Yocto build integration for vendor fork]
+
+--- a/scripts/dtc-version.sh
++++ b/scripts/dtc-version.sh
+@@ -14,7 +14,7 @@
+ 	exit 1
+ fi
+ 
+-MAJOR=$($dtc -v | head -1 | awk '{print $NF}' | cut -d . -f 1)
++MAJOR=$($dtc -v | head -1 | awk '{print $NF}' | cut -d . -f 1 | tr -d v)
+ MINOR=$($dtc -v | head -1 | awk '{print $NF}' | cut -d . -f 2)
+ 
+ printf "%02d%02d\\n" $MAJOR $MINOR

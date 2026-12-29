@@ -1,0 +1,18 @@
+#!/bin/bash
+# Install packages from the build Mac on the bench handheld, with everything
+# they need that is not there yet.   install <package...>
+# BENCH_BUILD=<user@host>, BENCH_BUILD_KEY=<ssh key>, BENCH_NET as for login.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${BENCH_BUILD:?the build Mac, as user@host}"
+remote=(ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "${BENCH_BUILD_KEY:-$HOME/.ssh/id_ed25519}" ${BENCH_BUILD_ALIAS:+-o "HostKeyAlias=$BENCH_BUILD_ALIAS"} "$BENCH_BUILD")
+feed=rg-rotate-build/yocto/out/bench/ipk
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+"${remote[@]}" "cd $feed && for a in all armv8a armv8a-crc rg_rotate; do [ -f \$a/Packages ] && sed \"s|^Filename: |Filename: \$a/|\" \$a/Packages; done; true" > "$work/index"
+bench/login 'cat /var/lib/opkg/status' > "$work/status"
+python3 -I bench/closure.py "$work/index" "$work/status" "$@" > "$work/list"
+[[ -s $work/list ]] || { echo "already installed"; exit; }
+echo "$(wc -l < "$work/list" | tr -d ' ') packages"
+"${remote[@]}" "cd $feed && tar cf - $(tr '\n' ' ' < "$work/list")" > "$work/feed.tar"
+bench/login 'rm -rf /root/bench/feed; mkdir -p /root/bench/feed; tar xf - -C /root/bench/feed' < "$work/feed.tar"
+bench/login 'cd /root/bench/feed && opkg install --force-reinstall --force-downgrade $(find . -name "*.ipk") 2>&1 | grep -vE "^(Installing|Configuring|Removing|Upgrading|Downgrading)" | tail -25; rm -rf /root/bench/feed; sync; df -h / | tail -1'

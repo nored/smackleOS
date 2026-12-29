@@ -1,0 +1,183 @@
+Keep frame pacing and late-frame skipping local to the selected game.
+Upstream-Status: Inappropriate [Rotate performance policy]
+
+--- a/src/config.h
++++ b/src/config.h
+@@ -233,6 +233,10 @@
+ void cfg_run_keys_at(const system_cfg *s, bool dual, const char *pace, int rumble,
+                      char *out, int cap);
+ 
++/* Diatom at normal speed. Dual screens are independent of frame skipping. */
++void cfg_game_keys_at(const system_cfg *s, bool dual, const char *pace, int rumble,
++                      bool skip_late, char *out, int cap);
++
+ /* How many cores `s` lists, and the i-th of them into `out` (false past the
+  * end). A system with one core lists one. */
+ int  cfg_core_count(const system_cfg *s);
+--- a/src/config.c
++++ b/src/config.c
+@@ -330,11 +330,18 @@
+ void cfg_run_keys_at(const system_cfg *s, bool dual, const char *pace, int rumble,
+                      char *out, int cap)
+ {
++	cfg_game_keys_at(s, dual, pace, rumble, true, out, cap);
++}
++
++void cfg_game_keys_at(const system_cfg *s, bool dual, const char *pace, int rumble,
++                      bool skip_late, char *out, int cap)
++{
+ 	int n = 0;
+ 
+ 	out[0] = '\0';
+-	if (dual) n += snprintf(out + n, (size_t)(cap - n), "screens=2\tframeskip=late");
+-	else if (s->late_skip) n += snprintf(out + n, (size_t)(cap - n), "frameskip=late");
++	if (dual) n += snprintf(out + n, (size_t)(cap - n), "screens=2");
++	if ((dual || s->late_skip) && skip_late && n < cap)
++		n += snprintf(out + n, (size_t)(cap - n), "%sframeskip=late", n ? "\t" : "");
+ 	if (s->power[0] && n < cap)
+ 		n += snprintf(out + n, (size_t)(cap - n), "%spower=%s", n ? "\t" : "", s->power);
+ 	if (s->controller && n < cap)
+--- a/src/launch_screen.c
++++ b/src/launch_screen.c
+@@ -1093,6 +1093,8 @@
+ 	return r;
+ }
+ 
++#include "rotate-timing.h"
++
+ /* What a game's start hands Diatom of the player's, for the RUN that follows:
+  * RUN's keys beyond the usual, the button map and the one option of the
+  * game's own. The only place that says so: each start calls it, a second one
+@@ -1114,8 +1116,10 @@
+ 
+ 	/* The motor at the player's Rumble level (the game's own, its
+ 	 * system's or MENU's) times the system's share (src/rumble.h) */
+-	cfg_run_keys_at(s, g_game_dual, pacing_id(pacing_load(s)),
+-	                rumble_run_pct(s->rumble, rumble_scope(s->tag, romfile)), keys, (int)sizeof keys);
++	cfg_game_keys_at(s, g_game_dual, rotate_game_pace(s, romfile),
++	                 rumble_run_pct(s->rumble, rumble_scope(s->tag, romfile)),
++	                 (g_game_dual || s->late_skip) && rotate_game_option(s, romfile, true, 0),
++	                 keys, (int)sizeof keys);
+ 	/* The whole table, whatever the card holds for the game or its
+ 	 * system (rms_sent): Diatom is sent no turbo of its own */
+ 	rms_sent(s, romfile, stick_on, &sent);
+--- a/src/game_menu.h
++++ b/src/game_menu.h
+@@ -96,7 +96,7 @@
+ const char *gm_pak_name(const char *value);            /* "Rumble Pak" ... */
+ void gm_pak_key(const char *tag, const char *file, char *out, size_t n);
+ 
+-#define GI_MAX 14         /* eight facts at most, Favorite, Add to Collection, Buttons and three actions;
++#define GI_MAX 16         /* two timing choices, eight facts at most, Favorite, Add to Collection, Buttons and three actions;
+                            * PortMaster's page, with no scraped fact, has its own two in their room */
+ 
+ /* The genre line, from the scrape. Sized from the card rather than guessed:
+@@ -164,6 +164,8 @@
+ 	/* The core the game starts on, while its shelf has more than one (the
+ 	 * Game Boys', the N64's, the Dreamcast's): a fact, so a person asking
+ 	 * for help can say which ran; "" for a shelf of one core */
++	char  pace_value[128], late_value[64], shelf_timing[128];
++	int   pace_choice, late_choice;
+ 	char  core[64];
+ 	/* ...and steppable (core_game_step): its shelf offers more than one
+ 	 * core here, so the game can have one of its own (2026-11-27) */
+--- a/src/game_menu.c
++++ b/src/game_menu.c
+@@ -47,6 +47,10 @@
+ 	 * 2026-11-27 (Left, Right or A: the shelf's, then each core) */
+ 	if (gi->core[0])
+ 		out[n++] = (menu_row){ T(S_SYSMENU_CORE), gi->core, gi->core_live };
++	if (gi->pace_value[0])
++		out[n++] = (menu_row){ T(S_SYSMENU_PACE), gi->pace_value, true };
++	if (gi->late_value[0])
++		out[n++] = (menu_row){ T(S_ROTATE_SKIP_LATE), gi->late_value, true };
+ 	/* The file, brackets and all, the last fact (DESIGN.md 11.69): the
+ 	 * shelf's title stops at the first bracket, and the brackets are how
+ 	 * one copy is told from another - "(USA)" from "(Europe)", "(Rev 1)",
+--- a/src/gameinfo_screen.c
++++ b/src/gameinfo_screen.c
+@@ -17,6 +17,7 @@
+ #include "launch_screen.h"
+ #include "media_screen.h"
+ #include "panel.h"
++#include "rotate-timing.h"
+ #include "rabadge.h"
+ #include "rafetch.h"
+ #include "remap.h"
+@@ -57,6 +58,19 @@
+ 	char p[LIB_PATH * 3];
+ 
+ 	memset(gi, 0, sizeof *gi);
++	if (pacing_row_shown(a, owner)) {
++		gi->pace_choice = rotate_game_option(s, g->file, false, 0);
++		snprintf(gi->shelf_timing, sizeof gi->shelf_timing, T(S_GAMEMENU_CORE_SHELF),
++		         T(pacing_label_id(pacing_load(s))));
++		snprintf(gi->pace_value, sizeof gi->pace_value, "%s",
++		         gi->pace_choice == 1 ? T(S_SYSMENU_PACE_SMOOTH) :
++		         gi->pace_choice == 2 ? T(S_SYSMENU_PACE_EXACT) : gi->shelf_timing);
++	}
++	if (two_screens(s) || s->late_skip) {
++		gi->late_choice = rotate_game_option(s, g->file, true, 0);
++		snprintf(gi->late_value, sizeof gi->late_value, "%s",
++		         gi->late_choice ? T(S_TOUR_CHOICE_ON) : T(S_TOUR_CHOICE_OFF));
++	}
+ 	gi->can_delete = gd_shelf_deletes(s->core);
+ 	gi->can_rename = !is_mp4(s) && gr_renames(s->core, g->file, g->dir);
+ 	gi->can_favorite = !is_mp4(s);
+@@ -232,6 +246,7 @@
+ 	 * order Left and Right step them (core_game_choices, core_game_step);
+ 	 * A opens their list (DESIGN.md 11.3) */
+ 	menu_choice choice[GI_MAX];
++	const char *timing_lab[3], *late_lab[2];
+ 	const char *core_lab[GAME_CORES];
+ 	char        core_txt[GAME_CORES][64];
+ } info_ctx;
+@@ -246,6 +261,19 @@
+ 	int i, k, on = 0, k_n;
+ 
+ 	memset(c->choice, 0, sizeof c->choice);
++	c->timing_lab[0] = c->gi.shelf_timing;
++	c->timing_lab[1] = T(S_SYSMENU_PACE_SMOOTH);
++	c->timing_lab[2] = T(S_SYSMENU_PACE_EXACT);
++	c->late_lab[0] = T(S_TOUR_CHOICE_OFF);
++	c->late_lab[1] = T(S_TOUR_CHOICE_ON);
++	for (i = 0; i < n; i++) {
++		if (rows[i].value == c->gi.pace_value)
++			c->choice[i] = (menu_choice){ .n = 3, .cur = (unsigned char)c->gi.pace_choice,
++			                              .labels = c->timing_lab };
++		if (rows[i].value == c->gi.late_value)
++			c->choice[i] = (menu_choice){ .n = 2, .cur = (unsigned char)c->gi.late_choice,
++			                              .labels = c->late_lab };
++	}
+ 	if (!c->gi.core_live) return;
+ 	k_n = core_game_choices(s, c->g->file, ch, GAME_CORES, &on);
+ 	if (k_n < 2) return;
+@@ -355,6 +383,13 @@
+ 		fav_save();
+ 		c->gi.favorite = fav_is(tag, c->g->file);
+ 		c->fav_changed = true;
++		return MENU_STAY;
++	}
++	if ((key == IN_LEFT || key == IN_RIGHT) && sel >= 0 && sel < n &&
++	    (rows[sel].value == c->gi.pace_value || rows[sel].value == c->gi.late_value)) {
++		rotate_game_option(&a->sys.systems[c->owner], c->g->file,
++		                   rows[sel].value == c->gi.late_value, key == IN_LEFT ? -1 : 1);
++		gi_gather(a, c->owner, c->g, &c->gi);
+ 		return MENU_STAY;
+ 	}
+ 	/* The Core row: Left and Right step the game's own core, the shelf's
+--- a/src/main.c
++++ b/src/main.c
+@@ -7787,8 +7787,12 @@
+ 	return status;
+ }
+ 
++#include "rotate-timing-check.h"
++
+ int main(int argc, char *argv[])
+ {
++	if (argc == 3 && !strcmp(argv[1], "--rotate-timing-check"))
++		return rotate_timing_check(argv[2]);
+ 	if (argc == 3 && !strcmp(argv[1], "--rotate-sega-check"))
+ 		return rotate_sega_check(argv[2]);
+ 	if (argc == 3 && !strcmp(argv[1], "--rotate-routes"))

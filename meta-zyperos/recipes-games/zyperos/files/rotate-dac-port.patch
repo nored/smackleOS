@@ -1,0 +1,157 @@
+Route USB audio by playback endpoint and devtmpfs lifetime.
+Upstream-Status: Inappropriate [Rotate specific ALSA routing]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -35,9 +35,7 @@
+ #                    started for (plastron's lastoff, the power-off's last step)
+ #
+ # EQ_SLAVE, the dmix a port mixes into, for the equalizer over a port's
+-# sound (eq-port.sh): unset, a port plays as it always did. EQ_SLAVE_USB,
+-# the PCM in /etc/asound.conf your PICO-8 plays into instead while a USB-C
+-# DAC is in (run_port): unset, the DAC is not followed.
++# sound (eq-port.sh). Rotate checks a connected USB endpoint at launch.
+ #
+ # BACKLIGHT, the system's tool that lights the panel at each start of the
+ # launcher, where the launcher does not light it itself; WIFI_DOWN, what the
+@@ -551,9 +549,17 @@
+ }
+ # The port's ALSA config (eq-port.sh): its PCMs into $1, and the hook file
+ # $2 for its ALSA_CONFIG_PATH that loads them
++rotate_port_chain() {
++	if [ -n "$3" ]; then
++		port_chain "$1" "$2"
++	else
++		printf 'pcm.!default "%s"\n' "$1" > "$audio_dir/port.conf" &&
++			sh "$ZYPEROS_DIR/eq-port.sh" --after "$audio_dir/port.conf" > "$2"
++	fi
++}
+ port_chain() {
+-	sh "$ZYPEROS_DIR/eq-port.sh" "$1" > /tmp/zyperos_port_eq.conf &&
+-		sh "$ZYPEROS_DIR/eq-port.sh" --after /tmp/zyperos_port_eq.conf > "$2"
++	sh "$ZYPEROS_DIR/eq-port.sh" "$1" > "$audio_dir/port.conf" &&
++		sh "$ZYPEROS_DIR/eq-port.sh" --after "$audio_dir/port.conf" > "$2"
+ }
+ # PortMaster's stable release ends as it starts over a port.json that leaves
+ # out what it expects, one bad port keeping it shut. Its team's own fix, in
+@@ -772,38 +778,35 @@
+ 	# nowhere in its chain. Two files:
+ 	# its PCMs, and the one in its ALSA_CONFIG_PATH that loads them after
+ 	# /etc/asound.conf, whose default would replace them (eq-port.sh)
+-	# A USB-C DAC in (card 1 with a USB id, as the launcher tells one,
+-	# plat_usb_audio_present): your PICO-8's sound into it, as Diatom's and
+-	# MP4's go, a cable winning in every Audio Output policy (src/audioout.c);
+-	# through the system's own chain for it (EQ_SLAVE_USB, device.sh's), so
+-	# its volume is "USB Playback Volume", which portkeys writes with every
+-	# step. That chain has a softvol stage, and rc.4 showed PICO-8 failing to
+-	# open one where 44100 Hz stereo opened it: so it is opened first as
+-	# PICO-8 opens it (zyperos.elf --alsa-try, src/alsatry.h), and PICO-8
+-	# stays in the mix, as before, when it does not open, or when
+-	# /etc/asound.conf has no such PCM. Your PICO-8 alone: what other ports
+-	# ask of ALSA is not known, so they stay in the mix. Chosen as it
+-	# starts: a DAC plugged in or out while it plays is heard at the next
+-	# start. A Bluetooth headset stays MP4's over your PICO-8, as bluealsa gives a headset to
+-	# one program at a time
+-	local into=${EQ_SLAVE:-}
+-	if [ "$5" = mp4 ] && [ -n "${EQ_SLAVE_USB:-}" ] && [ -e /proc/asound/card1/usbid ] &&
+-	   grep -q "^pcm\.$EQ_SLAVE_USB[ {]" /etc/asound.conf 2> /dev/null; then
+-		into=$EQ_SLAVE_USB
+-	fi
+-	if [ -z "$headset" ] && [ -n "${EQ_SLAVE:-}" ] && [ -s /usr/lib/ladspa/zyperos_eq.so ] &&
+-	   sh "$ZYPEROS_DIR/eq-port.sh" --on; then
+-		eqcfg=/tmp/zyperos_port_eq.hook
+-		if [ "$into" != "$EQ_SLAVE" ] && ! { port_chain "$into" "$eqcfg" &&
+-		     ALSA_CONFIG_PATH=${ALSA_CONFIG_PATH:-/usr/share/alsa/alsa.conf}:$eqcfg \
+-		       "$ZYPEROS_DIR/zyperos.elf" --alsa-try >> "$LOG" 2>&1; }; then
+-			echo "port: its sound would not open into $into as PICO-8 opens it; into $EQ_SLAVE, as before" >> "$LOG"
+-			into=$EQ_SLAVE
++	# Select the playback PCM once per standalone launch. PICO-8 uses
++	# the same probes as upstream, including its 22.05 kHz mono format.
++	local into=${EQ_SLAVE:-} dac= use_eq= audio_dir=
++	if [ -z "$headset" ] && [ -n "$into" ]; then
++		dac=$(/usr/libexec/rotate/dac --name 2>/dev/null) || dac=
++		if [ -s /usr/lib/ladspa/zyperos_eq.so ] && sh "$ZYPEROS_DIR/eq-port.sh" --on; then
++			use_eq=1
+ 		fi
+-		if port_chain "$into" "$eqcfg"; then
+-			echo "port: the equalizer over its sound (into $into)" >> "$LOG"
+-		else
+-			eqcfg=
++		if [ -n "$dac$use_eq" ]; then
++			audio_dir=$(mktemp -d /run/rotate-port-audio.XXXXXXXX) || {
++				dac=
++				use_eq=
++				audio_dir=
++			}
++		fi
++		if [ -n "$dac" ]; then
++			eqcfg="$audio_dir/after.conf"
++			if rotate_port_chain "$dac" "$eqcfg" "$use_eq" &&
++			   ALSA_CONFIG_PATH=${ALSA_CONFIG_PATH:-/usr/share/alsa/alsa.conf}:$eqcfg \
++			     "$ZYPEROS_DIR/zyperos.elf" --alsa-try >> "$LOG" 2>&1; then
++				into=$dac
++			else
++				eqcfg=
++				echo "port: USB playback probe failed, using onboard audio" >> "$LOG"
++			fi
++		fi
++		if [ -n "$use_eq" ] && [ -z "$eqcfg" ]; then
++			eqcfg="$audio_dir/after.conf"
++			port_chain "$into" "$eqcfg" || eqcfg=
+ 		fi
+ 	fi
+ 	# And the system's Display row ("integer" for Sharp Pixels, its
+@@ -820,6 +823,14 @@
+ 		  fi &&
+ 		  if [ -n "$eqcfg" ]; then
+ 			export ALSA_CONFIG_PATH=${ALSA_CONFIG_PATH:-/usr/share/alsa/alsa.conf}:$eqcfg
++		  fi &&
++		  unset ROTATE_OPENBOR_PCM &&
++		  if [ -n "$headset" ]; then
++			export ROTATE_PORT_AUDIO=bt
++		  elif [ -n "$use_eq" ] && [ -n "$eqcfg" ]; then
++			export ROTATE_PORT_AUDIO=eq
++		  else
++			export ROTATE_PORT_AUDIO=mix
+ 		  fi &&
+ 		  rotate_join_port &&
+ 		  ZYPEROS_DISPLAY=$disp SDL_RENDER_DRIVER=opengles2 exec setsid $root /bin/bash "$1" ${2:+"$2"} ) >> "$LOG" 2>&1 &
+@@ -896,6 +907,10 @@
+ 	# menu ended the follower, so the log had no kernel lines from the
+ 	# session's first such port on.
+ 	trap - USR1 USR2
++	if [ -n "$audio_dir" ]; then
++		rm -f "$audio_dir/port.conf" "$audio_dir/after.conf"
++		rmdir "$audio_dir" 2>/dev/null || :
++	fi
+ 	[ -n "$still" ] && kill "$still" 2> /dev/null
+ 	rm -f /tmp/zyperos_loading.raw /tmp/zyperos_loading_out /tmp/zyperos_menu_up "$PORT_RESTART_FILE"
+ 	# A helper left behind would keep the buttons typing keys under the
+--- a/sd/zyperos/eq-port.sh
++++ b/sd/zyperos/eq-port.sh
+@@ -73,6 +73,12 @@
+ else
+ 	path=/usr/lib/ladspa:/usr/lib32/ladspa
+ fi
++# The USB PCM already contains a plug. A nested plug: prefix would
++# parse its card, device and generation as separate plugin parameters.
++case "$slave" in
++	usb:*) ;;
++	*) slave=plug:$slave ;;
++esac
+ cat <<CONF
+ # The equalizer over this port's sound (ZyperOS's sd/zyperos/eq-port.sh),
+ # the program's rate and channels made the mix's first
+@@ -87,7 +93,11 @@
+ 
+ pcm.zyperos_eq {
+ 	type ladspa
+-	slave.pcm "plug:$slave"
++	slave.pcm {
++		@func getenv
++		vars [ ROTATE_OPENBOR_PCM ]
++		default "$slave"
++	}
+ 	path "$path"
+ 	plugins [ {
+ 		label zyperos_eq

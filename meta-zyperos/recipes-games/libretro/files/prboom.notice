@@ -1,0 +1,1 @@
+| `prboom_libretro.so` | Doom | GPL-2.0-or-later | https://github.com/libretro/libretro-prboom at 4849268 (ROCKNIX's prboom-lr pin), with the engine's prboom.wad compiled in and ZyperOS's `mk/patches/prboom-turn-speed.patch` (the d-pad's turn at the original game's speed); built by `mk/build-small-cores.sh`, not the buildbot |

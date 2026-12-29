@@ -1,0 +1,117 @@
+Adapt the port overlay to the Rotate PWM and ALSA controls.
+Only rotate-power consumes physical power events.
+Upstream-Status: Inappropriate [board-specific integration]
+
+--- a/sd/zyperos/PICO-8.sh
++++ b/sd/zyperos/PICO-8.sh
+@@ -160,6 +160,13 @@ export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-kmsdrm}"
+ # buttons SDL numbers as the joypad's. Only a line for one of these pads, of
+ # the characters a mapping has, is taken; with none, the lines of nothing
+ # changed
++if [ -r /run/rotate-sdl-pad ]; then
++	{
++		IFS= read -r ZYPEROS_SDL_PAD
++		IFS= read -r ZYPEROS_SDL_PAD_CRC
++		IFS= read -r ZYPEROS_SDL_PAD_DPAD
++	} < /run/rotate-sdl-pad
++fi
+ JOY=${ZYPEROS_SDL_PAD:-}
+ VPAD="06000000595a00000900000001000000,ZyperOS pad for PICO-8,"
+ case ${ZYPEROS_SDL_PAD_A:-0} in 1) PAD_A=1 ;; *) PAD_A=0 ;; esac
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -81,7 +81,7 @@ export CORES_PATH=$ZYPEROS_DIR/cores
+ export SHARED_USERDATA_PATH=$SDCARD/.userdata/shared
+ export LOGS_PATH=$USERDATA_PATH/logs
+ export HOME=$USERDATA_PATH
+-export ZYPEROS_DIATOM_SOCKET=/tmp/diatom.sock
++export ZYPEROS_DIATOM_SOCKET=/run/diatom.sock
+ 
+ # Everything up to the launcher is on the boot's critical path, so it is done
+ # with the shell's own built-ins wherever one will do: every helper program
+--- a/tools/pkdev.h
++++ b/tools/pkdev.h
+@@ -25,7 +25,7 @@
+ /* The backlight's rungs as its driver takes them, PK_BRIGHT_MAX + 1 of
+  * them, darkest first: the launcher's ladder, from the device's levels
+  * header */
+-extern const unsigned char *const pkdev_ladder;
++extern const unsigned short *const pkdev_ladder;
+ 
+ /* A file that holds the backlight's value now, for the rung nearest it
+  * when the launcher never saved one (pk_levels_load); NULL where the
+--- a/tools/pkdev_pixel2.c
++++ b/tools/pkdev_pixel2.c
+@@ -48,7 +48,7 @@
+ _Static_assert(VOL_MAX == PK_VOL_MAX && BRIGHT_MAX == PK_BRIGHT_MAX,
+                "the levels header's scale is the launcher's (pkkeys.h)");
+ 
+-const unsigned char *const pkdev_ladder = bright_ladder;
++const unsigned short *const pkdev_ladder = bright_ladder;
+ 
+ const char *const pkdev_backlight_file = BACKLIGHT;
+ 
+@@ -110,7 +110,6 @@ void pkdev_volume(int mixer, int vol, bool jack)
+ {
+ 	if (pkdev_muted()) vol = 0;
+ 	pkdev_ctl_write(mixer, GAIN_CTL, px2_gain_raw(vol, PKDEV_JACK && jack));
+-	pkdev_ctl_write(mixer, USB_CTL, px2_usb_raw(vol));
+ }
+ 
+ void pkdev_brightness(int level)
+@@ -122,6 +121,7 @@ void pkdev_brightness(int level)
+ 	fclose(f);
+ }
+ 
++#ifndef PKDEV_ROTATE_BATTERY
+ /* As the launcher reads it (plat_battery, src/device/pixel2.c): the level
+  * from the fuel gauge, and for the charger the cable, not the battery's
+  * status, which says Discharging on the cable too; the status only when the
+@@ -167,3 +167,4 @@ int pkdev_battery_mv(void)
+ 
+ 	return uv > 0 ? uv / 1000 : 0;
+ }
++#endif
+--- a/tools/pkkeys.c
++++ b/tools/pkkeys.c
+@@ -410,7 +410,7 @@ void pk_db_set(sqlite3 *db, const char *key, int v)
+ 	sqlite3_finalize(st);
+ }
+ 
+-void pk_levels_load(sqlite3 *db, const char *backlight, const unsigned char *ladder, pk_levels *l)
++void pk_levels_load(sqlite3 *db, const char *backlight, const unsigned short *ladder, pk_levels *l)
+ {
+ 	FILE *f;
+ 	int raw, i;
+--- a/tools/pkkeys.h
++++ b/tools/pkkeys.h
+@@ -223,7 +223,7 @@ void pk_db_set(sqlite3 *db, const char *key, int v);
+  * of `ladder` (the handheld's, PK_BRIGHT_MAX + 1 of them, tools/pkdev.h)
+  * nearest what the panel is at (the sysfs file at `backlight`, NULL for a
+  * backlight with none), or the middle. */
+-void pk_levels_load(sqlite3 *db, const char *backlight, const unsigned char *ladder, pk_levels *l);
++void pk_levels_load(sqlite3 *db, const char *backlight, const unsigned short *ladder, pk_levels *l);
+ 
+ /* One step on the levels, saved when it moved the level; a volume never saved
+  * starts from the middle. Writes the log line for it into `line`, as
+--- a/tools/portkeys.c
++++ b/tools/portkeys.c
+@@ -4406,8 +4406,8 @@ int main(int argc, char **argv)
+ 				snprintf(buzz_node, sizeof buzz_node, "%s", path);
+ 		}
+ 		/* The power key, on a file of its own (power_read) */
+-		if (powfd < 0 && HAS(keys, KEY_POWER))
+-			powfd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++		/* rotate-power forwards only a completed shutdown request.
++		 * Keep the power fd closed while a port is running. */
+ 		if (HAS(keys, KEY_VOLUMEUP) || (menu_code >= 0 && HAS(keys, menu_code)) ||
+ 		    (bright_code >= 0 && HAS(keys, bright_code)) ||
+ 		    (jack < 0 && HAS(sw, SW_HEADPHONE_INSERT))) {
+@@ -4536,6 +4536,7 @@ int main(int argc, char **argv)
+ 			fds[m++].events = POLLIN;
+ 		}
+ 		if (poll(fds, (nfds_t)m, wait) < 0) continue;
++		if (unlink("/run/rotate-shutdown") == 0) end_port();
+ 		if (pi >= 0 && (fds[pi].revents & (POLLIN | POLLHUP | POLLERR))) release(true);
+ 		if (pw >= 0 && fds[pw].revents) power_read();
+ 		if (vi >= 0 && fds[vi].revents) over_vblank();

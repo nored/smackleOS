@@ -1,0 +1,13 @@
+Extinguish status LEDs while the handheld sleeps and restore them on wake.
+Upstream-Status: Inappropriate [Rotate power policy]
+
+--- a/drivers/leds/leds-sc27xx-bltc.c
++++ b/drivers/leds/leds-sc27xx-bltc.c
+@@ -256,6 +256,7 @@
+ 		led->line = i;
+ 		led->priv = priv;
+ 		led->ldev.brightness_set_blocking = sc27xx_led_set;
++		led->ldev.flags |= LED_CORE_SUSPENDRESUME;
+ 		led->ldev.pattern_set = sc27xx_led_pattern_set;
+ 		led->ldev.pattern_clear = sc27xx_led_pattern_clear;
+ 		led->ldev.default_trigger = "pattern";

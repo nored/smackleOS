@@ -1,0 +1,22 @@
+Use the provisioned system SSH service and show its public host key locally.
+Upstream-Status: Inappropriate [Rotate SysV and CDC ACM]
+
+--- a/tools/pkssh.c
++++ b/tools/pkssh.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-only */
+ /* See pkssh.h. */
+ #include "pkssh.h"
++#include "rotate-ssh.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -41,6 +42,8 @@
+ 
+ void pkssh_init(sqlite3 *db, const char *db_path)
+ {
++	/* A port inherits the system service. No network polling or second daemon. */
++	if (rotate_system_ssh()) return;
+ 	const char *slash = db_path ? strrchr(db_path, '/') : NULL;
+ 
+ 	g_db = db;

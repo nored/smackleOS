@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+CUR_TTY=/dev/tty0
+PM_PARAM_DEVICE="rg-rotate"
+PM_BOARD="rg-rotate"
+PM_DESKTOP_GL=1
+export SDL_KMSDRM_REQUIRE_DRM_MASTER=0
+export SEATD_VTBOUND=0
+export WRAPPED_PRELOAD_MALI=/usr/lib/libgbm.so.1
+export CRUSTY_GLES=2
+pm_device() {
+    DEVICE_NAME="RG Rotate"
+    DEVICE_CPU="UMS512"
+    DEVICE_RAM=$(awk '/^MemTotal:/ {print int(($2 + 524288) / 1048576)}' /proc/meminfo)
+    DISPLAY_WIDTH=720
+    DISPLAY_HEIGHT=720
+    ASPECT_X=1
+    ASPECT_Y=1
+    DISPLAY_ORIENTATION=0
+}

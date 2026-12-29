@@ -1,0 +1,66 @@
+Subject: [PATCH] usb: typec: sc27xx: leave a role that is no longer allowed
+
+Upstream-Status: Pending
+
+--- a/drivers/usb/typec/tcpm/sc27xx_pd.c
++++ b/drivers/usb/typec/tcpm/sc27xx_pd.c
+@@ -152,6 +152,8 @@
+ /* Bit definitions for SC27XX_TYPEC_SW_CFG register */
+ #define SC27XX_TYPEC_SW_SWITCH_MASK	GENMASK(11, 10)
+ #define SC27XX_TYPEC_SW_SWITCH(x)	(((x) << 10) & GENMASK(11, 10))
++#define SC27XX_TYPEC_SW_CC_MASK		GENMASK(15, 12)
++#define SC27XX_TYPEC_SW_CC_OPEN		(BIT(12) | BIT(14))
+ 
+ /* Bit definitions for SC27XX_INT_FLG register */
+ #define SC27XX_PD_HARD_RST_FLAG		BIT(0)
+@@ -389,6 +391,41 @@
+ 				  cfg);
+ }
+ 
++/*
++ * The controller keeps an attached role when its mode no longer allows it.
++ * Open both CC pins, as an unplugged cable would, so both ends start again.
++ * Caller holds pd->lock.
++ */
++static int sc27xx_pd_drop_role(struct sc27xx_pd *pd, enum sc27xx_typec_mode mode)
++{
++	enum sc27xx_state state;
++	u32 val;
++	int ret;
++
++	if (mode == SC27XX_MODE_DRP)
++		return 0;
++
++	ret = regmap_read(pd->regmap, pd->typec_base + SC27XX_TYPEC_STATUS, &val);
++	if (ret)
++		return ret;
++
++	state = val & SC27XX_TYPEC_CURRENT_STATUS;
++	if (!(mode == SC27XX_MODE_SRC && state == SC27XX_ATTACHED_SNK) &&
++	    !(mode == SC27XX_MODE_SNK && state == SC27XX_ATTACHED_SRC))
++		return 0;
++
++	ret = regmap_update_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_SW_CFG,
++				 SC27XX_TYPEC_SW_CC_MASK, SC27XX_TYPEC_SW_CC_OPEN);
++	if (ret)
++		return ret;
++
++	/* Longer than tCCDebounce, so the partner sees a detach */
++	msleep(250);
++
++	return regmap_update_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_SW_CFG,
++				  SC27XX_TYPEC_SW_CC_MASK, 0);
++}
++
+ static int sc27xx_pd_start_drp_toggling(struct tcpc_dev *tcpc,
+ 					enum typec_port_type port_type,
+ 					enum typec_cc_status cc)
+@@ -423,6 +460,8 @@
+ 	 */
+ 	if (!ret)
+ 		ret = sc27xx_pd_apply_cc(pd, cc);
++	if (!ret)
++		ret = sc27xx_pd_drop_role(pd, mode);
+ 
+ 	/* make sure already connected cables are detected */
+ 	if (!pd->detect_pending) {

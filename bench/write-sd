@@ -1,0 +1,32 @@
+#!/bin/bash
+# Write the owner copy of the bench image (see enroll) to the checked SD card and
+# read it back. Nothing is mounted: macOS 27 has no working mount_msdos. Usage: sudo write-sd diskN     (add --check to stop before writing)
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+disk=${1:?usage: write-sd diskN [--check]}
+out=$(cd "$(dirname "$0")/.." && pwd)/out/bench
+img=$out/rotate-bench-owner.img
+card=31914983424
+die() { echo "STOPPED: $*. Nothing was written." >&2; exit 1; }
+[[ $disk =~ ^disk[0-9]+$ ]] || die "give the whole disk, such as disk8"
+[[ -s $img && -s $img.sha256 ]] || die "no owner image, run bench/enroll first"
+want=$(cut -d' ' -f1 "$img.sha256")
+[[ $(shasum -a 256 "$img" | cut -d' ' -f1) == "$want" ]] || die "image checksum differs"
+bytes=$(stat -f %z "$img")
+(( bytes % 1048576 == 0 && bytes < card )) || die "unexpected image size"
+info=$(mktemp); trap 'rm -f "$info"' EXIT
+diskutil info -plist "$disk" > "$info" || die "no such disk"
+get() { plutil -extract "$1" raw -o - "$info"; }
+[[ $(get WholeDisk) == true && $(get Internal) == false && $(get BusProtocol) == USB ]] || die "$disk is not an external USB disk"
+[[ $(get RemovableMedia) == true ]] || die "$disk is not removable"
+[[ $(get Size) == "$card" ]] || die "$disk is not the 31.9 GB card that was checked"
+echo "Card OK: $disk, $card bytes. Image OK, $((bytes / 1048576)) MiB."
+[[ ${2:-} != --check ]] || exit 0
+[[ $EUID == 0 ]] || die "run it with sudo"
+diskutil unmountDisk "$disk" || die "could not unmount"
+dd if="$img" of="/dev/r$disk" bs=1m
+sync
+got=$(dd if="/dev/r$disk" bs=1m count=$((bytes / 1048576)) 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+[[ $got == "$want" ]] || { echo "READBACK DIFFERS, do not use this card" >&2; exit 1; }
+diskutil eject "$disk" || true
+echo "SD CARD VERIFIED"

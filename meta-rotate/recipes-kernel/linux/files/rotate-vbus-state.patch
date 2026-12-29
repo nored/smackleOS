@@ -1,0 +1,28 @@
+Subject: [PATCH] usb: typec: sc27xx: publish VBUS state after regulator success
+
+Source detection reports the last command because the PMIC comparator
+only sees incoming VBUS. A failed operation must not satisfy the equality
+check on the next call or become the reported source state.
+
+Upstream-Status: Pending
+
+--- a/drivers/usb/typec/tcpm/sc27xx_pd.c
++++ b/drivers/usb/typec/tcpm/sc27xx_pd.c
+@@ -456,8 +456,6 @@
+ 	if (!pd->vbus || pd->vbus_on == on)
+ 		goto out;
+ 
+-	pd->vbus_on = on;
+-
+ 	if (on)
+ 		ret = regulator_enable(pd->vbus);
+ 	else
+@@ -465,6 +463,8 @@
+ 
+ 	if (ret < 0)
+ 		goto out;
++
++	pd->vbus_on = on;
+ 
+ 	/* no VBUS interrupts are sent, so polling is needed */
+ 	if (!pd->detect_pending) {

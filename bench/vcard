@@ -1,0 +1,49 @@
+#!/bin/sh
+# A virtual SD card on the handheld: the real service, tools and kernel, never the real card's partitions.
+T=/root/bench/vcard; C=$T/linux/card; D=$T/disk.img; G="sh /root/bench/rotate-games"; export ROTATE_GAMES_CONF=$T/conf
+ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fi; }
+for m in $(grep -o "$T[^ ]*" /proc/mounts | sort -r); do umount $m; done; [ "$(grep -c $T /proc/mounts)" = 0 ] || { echo 'old mounts left'; exit 1; }; for l in $(losetup -j $D | cut -d: -f1); do losetup -d $l; done; rm -rf $T; mkdir -p $T/linux $T/state
+truncate -s 900M $D
+printf 'label: gpt\nstart=2048,size=32768,name=uboot\nstart=34816,size=262144,name=RGROTATE_BT\nstart=296960,size=1024000,name=rgrotate-root\n' | sfdisk -q $D
+truncate -s 8G $D   # the image written to a bigger card
+L=$(losetup -fP --show $D); N=${L#/dev/}; echo "disk $L"
+mkfs.ext4 -q ${L}p3
+cat > $T/conf <<C
+root=${N}p3
+medium=SD
+card=$C
+own=$T/own
+making=$T/state/new
+filled=$T/state/id
+kmsg=/dev/kmsg
+C
+mount ${L}p3 $T/linux && mkdir -p $C || exit 1; cd $C; mkdir -p ZyperOS .userdata/rgrotate "Roms/Game Boy" Bios/prboom Saves; echo app > ZyperOS/launch.sh; echo db > .userdata/rgrotate/zyperos.db; echo cfg > Bios/prboom/prboom.cfg; echo old > "Roms/Game Boy/a b.gb"; cd /
+t0=$(cut -d. -f1 /proc/uptime); $G start; echo "first start $(( $(cut -d. -f1 /proc/uptime)-t0 )) s"
+ok "partition 4 made" "[ -b ${L}p4 ]"
+ok "table valid" "sfdisk -V $L >/dev/null 2>&1"
+ok "partitions 1 to 3 unchanged" "[ \"\$(sfdisk -d $L | grep -c -E 'start= *(2048, size= *32768|34816, size= *262144|296960, size= *1024000)')\" = 3 ]"
+ok "exFAT mounted" "grep -q ' $C exfat ' /proc/mounts"
+ok "label" "[ \"\$(blkid -p -s LABEL -o value ${L}p4)\" = ZYPEROS ]"
+ok "packaged BIOS copied" "[ \"\$(cat $C/Bios/prboom/prboom.cfg)\" = cfg ]"
+ok "file name with blank copied" "[ \"\$(cat \"$C/Roms/Game Boy/a b.gb\")\" = old ]"
+ok "app from Linux side" "[ \"\$(stat -c %d $C/ZyperOS)\" = \"\$(stat -c %d $T/own)\" ] && [ \"\$(cat $C/ZyperOS/launch.sh)\" = app ]"
+ok "settings from Linux side" "[ \"\$(cat $C/.userdata/rgrotate/zyperos.db)\" = db ]"
+echo mine > $C/Saves/x.srm; rm "$C/Roms/Game Boy/a b.gb"
+ok "stop" "$G stop && ! grep -q '$C exfat' /proc/mounts && [ -f $C/ZyperOS/launch.sh ]"
+ok "clean after stop" "[ \$(( \$(od -An -tu1 -j106 -N1 ${L}p4) & 2 )) = 0 ]"
+$G start
+ok "second start keeps the save" "[ \"\$(cat $C/Saves/x.srm)\" = mine ]"
+ok "deleted game stays deleted" "[ ! -e \"$C/Roms/Game Boy/a b.gb\" ]"
+$G stop
+printf '\002' | dd of=${L}p4 bs=1 seek=106 conv=notrunc 2>/dev/null; $G start
+ok "dirty volume checked" "grep -q 'not unmounted cleanly' $C/.userdata/rgrotate/logs/card-check.txt"
+ok "save survives the check" "[ \"\$(cat $C/Saves/x.srm)\" = mine ]"
+sleep 30 < $C/Saves/x.srm & P=$!
+ok "busy card refused" "! $G stop"
+kill $P; sleep 1; $G stop
+ok "stop after the holder left" "! grep -q '$C exfat' /proc/mounts"
+: > $T/state/new; dd if=/dev/zero of=${L}p4 bs=1M count=4 conv=notrunc 2>/dev/null; $G start
+ok "interrupted format repeated" "grep -q ' $C exfat ' /proc/mounts && [ ! -e $T/state/new ] && [ -f $C/Bios/prboom/prboom.cfg ]"
+$G stop; mkfs.ext4 -qF ${L}p4; $G start
+ok "foreign partition left alone" "! grep -q '$C exfat' /proc/mounts && [ \"\$(blkid -p -s TYPE -o value ${L}p4)\" = ext4 ] && [ -f $C/ZyperOS/launch.sh ]"
+dmesg | grep rotate-games | tail -8; cd /; umount $T/linux && losetup -d $L && [ "$(grep -c vcard /proc/mounts)" = 0 ] && rm -rf $T; ls -d $T 2>&1; losetup; echo VDONE

@@ -1,0 +1,48 @@
+#!/bin/sh
+# One switch for every way in that a player does not need: the SSH server,
+# SSH over the USB serial port, the launcher's control socket and SysRq.
+# A new image has no flag, so all of them are off. Developer Mode in the
+# launcher calls on and off. The flag outlasts a restart.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+flag=/etc/rotate-developer
+key=/etc/ssh/rotate_authorized_keys
+card=/mnt/SDCARD/Developer
+sysrq=/proc/sys/kernel/sysrq
+
+# The first public key in the card's Developer folder, unless one is there.
+import() {
+    [ ! -s "$key" ] || return 0
+    for file in "$card/authorized_keys" "$card"/*.pub; do
+        [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le 16384 ] || continue
+        (umask 077; awk '($1=="ssh-ed25519" || $1=="ssh-rsa" || $1=="ecdsa-sha2-nistp256") && NF>=2 { print $1, $2; exit }' \
+            "$file" > "$key.new")
+        if ssh-keygen -lf "$key.new" >/dev/null 2>&1; then
+            chmod 0644 "$key.new" && mv "$key.new" "$key" && sync
+            return 0
+        fi
+        rm -f "$key.new"
+    done
+    return 1
+}
+start() {
+    echo 1 > "$sysrq"
+    # Only a key signs in. Without one there is nothing to listen for.
+    if import; then /etc/init.d/sshd start; else echo "No SSH key in $card" >&2; fi
+}
+stop() {
+    /etc/init.d/sshd stop
+    # Open sessions outlive the server.
+    killall -q sshd
+    echo 0 > "$sysrq"
+}
+
+case "${1:-}" in
+start) if [ -s "$flag" ]; then start; else echo 0 > "$sysrq"; fi ;;
+stop) ;; # Shutdown ends the server with everything else.
+on) echo on > "$flag.new" && chmod 0644 "$flag.new" && mv "$flag.new" "$flag" && sync && start ;;
+off) rm -f "$flag" && sync; stop ;;
+status) if [ -s "$flag" ]; then echo on; else echo off; fi ;;
+*) echo "Use start, stop, on, off or status" >&2; exit 2 ;;
+esac
+exit 0

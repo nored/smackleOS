@@ -1,0 +1,22 @@
+From 8485192285a42e8c4d68c0d372ef9c1b6008d80a Mon Sep 17 00:00:00 2001
+From: Vicki Pfau <vi@endrift.com>
+Date: Sun, 27 Sep 2026 02:18:39 -0700
+Subject: [PATCH] Core: Fix mRTCGenericSource custom deserialization data
+ offset
+
+
+Upstream-Status: Backport [https://github.com/mgba-emu/mgba/commit/8485192285a42e8c4d68c0d372ef9c1b6008d80a only src/core/interface.c]
+
+diff --git a/src/core/interface.c b/src/core/interface.c
+index 5771d80e1c7..6a065c16758 100644
+--- a/src/core/interface.c
++++ b/src/core/interface.c
+@@ -84,7 +84,7 @@ static bool _rtcGenericDeserialize(struct mRTCSource* source, const struct mStat
+ 		}
+ 		if (rtc->custom->deserialize) {
+ 			uint8_t* oldData = item->data;
+-			oldData += sizeof(state);
++			oldData += sizeof(*state);
+ 			struct mStateExtdataItem fakeItem = {
+ 				.size = item->size - sizeof(*state),
+ 				.data = oldData,

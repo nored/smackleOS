@@ -1,0 +1,538 @@
+Separate Bluetooth controller bonds and headset routing on Rotate.
+Upstream-Status: Inappropriate [Rotate SDIO radio and BlueALSA 4]
+
+--- a/src/bt.h
++++ b/src/bt.h
+@@ -108,8 +108,8 @@
+ void bt_down(void);
+ 
+ bool bt_disconnect(const char *mac);
+-/* Disconnect every connected bonded device but `keep`, and return how many.
+- * For the Bluetooth screen, where connecting a headset means choosing it. */
++/* Only switch dedicated audio sinks. Keep HID and mixed devices attached. */
++bool bt_headset(const char *mac);
+ int  bt_disconnect_others(const char *keep);
+ bool bt_forget(const char *mac);
+ 
+--- a/src/bt.c
++++ b/src/bt.c
+@@ -19,7 +19,12 @@
+ #include "spawn.h"
+ 
+ #define BLUETOOTHCTL "/usr/bin/bluetoothctl"
+-#define BONDS        "/var/lib/bluetooth"   /* bluetoothd's own default */
++#ifndef BONDS
++#define BONDS "/var/lib/bluetooth"
++#endif
++#ifndef BT_PASS
++#define BT_PASS "/tmp/zyperos_btpass"
++#endif
+ #define BT_SCRIPT    "/etc/init.d/bluetooth"
+ 
+ /* AA:BB:CC:DD:EE:FF and nothing else. Everything that reaches bluetoothctl as
+@@ -132,16 +137,17 @@
+ 		const char *eol = strchr(p, '\n');
+ 		size_t len = eol ? (size_t)(eol - p) : strlen(p);
+ 		char line[256];
+-		const char *acl;
++		const char *address;
+ 
+ 		snprintf(line, sizeof line, "%.*s",
+ 		         (int)(len < sizeof line ? len : sizeof line - 1), p);
+ 		p = eol ? eol + 1 : NULL;
+ 
+-		/* ACL only. A SCO link is the headset's microphone channel and says
+-		 * nothing about whether audio is going out to it. */
+-		if (!(acl = strstr(line, "ACL "))) continue;
+-		if (!mac_ok_prefix(acl + 4)) continue;
++		/* HCI lists classic pads and headsets as ACL, LE pads as LE. */
++		if ((address = strstr(line, "ACL "))) address += 4;
++		else if ((address = strstr(line, "LE "))) address += 3;
++		else continue;
++		if (!mac_ok_prefix(address) || address[17] != ' ') continue;
+ 
+ 		/* AND ESTABLISHED. A link being set up is listed too, and reads
+ 		 * exactly like a working one to anything that only looks for the
+@@ -160,10 +166,11 @@
+ 			/* The NUMBER, not a substring. Matching "state 1 " with a
+ 			 * trailing space looked fine and broke on a line where state was
+ 			 * the last field - which the check caught immediately. */
+-			if (!st || atoi(st + 6) != 1) continue;
++			if (!st || st[6] != '1' || (st[7] && st[7] != ' ')) continue;
+ 		}
+ 		for (i = 0; i < n; i++)
+-			if (!strncasecmp(list[i].mac, acl + 4, 17)) {
++			if (!strncasecmp(list[i].mac, address, 17)) {
++				if (list[i].connected) break;
+ 				list[i].connected = true;
+ 				marked++;
+ 				break;
+@@ -262,9 +269,8 @@
+ #include <sys/wait.h>
+ #include <unistd.h>
+ 
+-/* bluetoothctl with the agent always supplied. A headset will not pair without
+- * one, and bluetoothctl registers a default agent only in interactive mode -
+- * which is the single fact that made pairing work at all. */
++/* The Rotate BlueZ patch registers the requested capability during
++ * the noninteractive pair command. All other queries need no agent. */
+ /* Asking something costs a second or two; pairing legitimately takes longer,
+  * because the headset has to answer. Neither may take forever. */
+ #define BT_ASK_S   6
+@@ -303,41 +309,84 @@
+ 	char out[512];
+ 
+ 	if (access("/sys/class/bluetooth/hci0", F_OK) != 0) return BT_NO_ADAPTER;
++	if (access("/run/rotate-bt.ready", F_OK) != 0) return BT_POWERED_OFF;
+ 	if (btctl(out, sizeof out, BT_ASK_S, "show", NULL) != 0) return BT_NO_ADAPTER;
+ 	return strstr(out, "Powered: yes") ? BT_READY : BT_POWERED_OFF;
+ }
+ 
+-/* Read Name= out of a bond's info file. */
+-static bool bond_name(const char *dir, const char *mac, char *out, size_t n)
+-{
+-	char path[600], line[256];
++/* BlueZ 5.72 saves controller and headset bonds in the same store.
++ * A key group alone can be left behind by a short write. Never log keys. */
++struct bond {
++	bool trusted, blocked, classic, le, audio, input;
++	char name[BT_NAME_MAX];
++};
++
++static bool read_bond(const char *dir, const char *mac, struct bond *b)
++{
++	char path[600], *line = NULL;
++	size_t size = 0;
++	bool general = false, classic = false, le = false;
+ 	FILE *f;
+-	bool trusted = false, named = false, keyed = false;
+-
++
++	if (!bt_mac_valid(mac)) return false;
+ 	snprintf(path, sizeof path, "%s/%s/info", dir, mac);
+ 	if (!(f = fopen(path, "r"))) return false;
+-	snprintf(out, n, "%s", mac);
+-	while (fgets(line, sizeof line, f)) {
++	memset(b, 0, sizeof *b);
++	while (getline(&line, &size, f) >= 0) {
+ 		line[strcspn(line, "\r\n")] = '\0';
+-		if (!strncmp(line, "Name=", 5) && line[5]) {
+-			/* Truncated on purpose: a headset can advertise a name far
+-			 * longer than a menu row, and a short one is what the screen
+-			 * wants anyway. Bounded explicitly so it is not a warning. */
+-			snprintf(out, n, "%.*s", (int)n - 1, line + 5);
+-			named = true;
+-		} else if (!strcmp(line, "Trusted=true")) {
+-			trusted = true;
+-		} else if (!strcmp(line, "[LinkKey]")) {
+-			keyed = true;
+-		}
+-	}
++		if (*line == '[') {
++			general = !strcmp(line, "[General]");
++			classic = !strcmp(line, "[LinkKey]");
++			le = !strcmp(line, "[LongTermKey]") ||
++			     !strcmp(line, "[PeripheralLongTermKey]") ||
++			     !strcmp(line, "[SlaveLongTermKey]");
++		} else if (general && !strncmp(line, "Name=", 5)) {
++			snprintf(b->name, sizeof b->name, "%.*s", BT_NAME_MAX - 1, line + 5);
++		} else if (general && !strcmp(line, "Trusted=true")) {
++			b->trusted = true;
++		} else if (general && !strcmp(line, "Blocked=true")) {
++			b->blocked = true;
++		} else if (general && !strncmp(line, "Services=", 9)) {
++			char *rest = line + 9, *id;
++			while ((id = strsep(&rest, ";"))) {
++				if (!strcasecmp(id, "0000110b-0000-1000-8000-00805f9b34fb"))
++					b->audio = true;
++				if (!strcasecmp(id, "00001124-0000-1000-8000-00805f9b34fb") ||
++				    !strcasecmp(id, "00001812-0000-1000-8000-00805f9b34fb"))
++					b->input = true;
++			}
++		} else if ((classic || le) && !strncmp(line, "Key=", 4) &&
++		           strlen(line+4) == 32 && strspn(line+4, "0123456789abcdefABCDEF") == 32) {
++			if (classic) b->classic = true;
++			if (le) b->le = true;
++		}
++	}
++	bool good = feof(f) && !ferror(f);
++	free(line);
+ 	fclose(f);
+-	(void)named;
+-	/* Trusted AND keyed. Trust alone is what a memory-only pairing leaves on
+-	 * the card after bluetoothd restarts: a record that connects and drops
+-	 * every 25 seconds, which this listed as paired and bt_reconnect kept
+-	 * dialing. Without the key it is a device to pair, not one that is. */
+-	return trusted && keyed;
++	return good && !b->blocked && (b->classic || b->le);
++}
++
++static bool find_bond(const char *mac, struct bond *b)
++{
++	DIR *ad = opendir(BONDS);
++	struct dirent *a;
++	bool found = false;
++	if (!ad) return false;
++	while (!found && (a = readdir(ad))) {
++		char dir[512];
++		if (!bt_mac_valid(a->d_name)) continue;
++		snprintf(dir, sizeof dir, "%s/%s", BONDS, a->d_name);
++		found = read_bond(dir, mac, b);
++	}
++	closedir(ad);
++	return found;
++}
++
++bool bt_headset(const char *mac)
++{
++	struct bond b;
++	return find_bond(mac, &b) && b.trusted && b.classic && b.audio && !b.input;
+ }
+ 
+ int bt_bonded(bt_device *out, int max)
+@@ -353,14 +402,15 @@
+ 		DIR *dd;
+ 		struct dirent *d;
+ 
+-		if (a->d_name[0] == '.') continue;
++		if (!bt_mac_valid(a->d_name)) continue;
+ 		snprintf(adapter, sizeof adapter, "%s/%s", BONDS, a->d_name);
+ 		if (!(dd = opendir(adapter))) continue;
+ 		while ((d = readdir(dd)) && n < max) {
+-			if (!bt_mac_valid(d->d_name)) continue;
+-			if (!bond_name(adapter, d->d_name, out[n].name, BT_NAME_MAX))
+-				continue;                     /* bonded but not trusted */
+-			snprintf(out[n].mac, BT_MAC_MAX, "%s", d->d_name);
++			struct bond b;
++			if (!read_bond(adapter, d->d_name, &b) || !b.trusted) continue;
++			snprintf(out[n].name, BT_NAME_MAX, "%.*s", BT_NAME_MAX-1,
++			         b.name[0] ? b.name : d->d_name);
++			snprintf(out[n].mac, BT_MAC_MAX, "%.17s", d->d_name);
+ 			out[n].bonded = true;
+ 			out[n].connected = false;
+ 			n++;
+@@ -437,52 +487,27 @@
+  * expensive thing anyone learned about this stack. */
+ static bool info_says(const char *mac, const char *needle)
+ {
+-	char out[1024];
++	char out[4096], *line, *rest = out;
+ 
+ 	if (!bt_mac_valid(mac)) return false;
+-	if (btctl(out, sizeof out, BT_ASK_S, "info", mac) < 0) return false;
+-	return strstr(out, needle) != NULL;
+-}
+-
+-/* Whether BlueZ wrote a link key for this device, which is the only thing
+- * that makes a bond survive bluetoothd restarting. `Paired: yes` does not say
+- * so: it is true of a key held in memory too. */
+-static bool bond_has_key(const char *mac)
+-{
+-	DIR *ad;
+-	struct dirent *a;
+-	bool found = false;
+-
+-	if (!(ad = opendir(BONDS))) return false;
+-	while (!found && (a = readdir(ad))) {
+-		char path[700], line[64];
+-		FILE *f;
+-
+-		if (a->d_name[0] == '.') continue;
+-		snprintf(path, sizeof path, "%s/%s/%.17s/info", BONDS, a->d_name, mac);
+-		if (!(f = fopen(path, "r"))) continue;
+-		while (fgets(line, sizeof line, f))
+-			if (!strncmp(line, "[LinkKey]", 9)) { found = true; break; }
+-		fclose(f);
+-	}
+-	closedir(ad);
+-	return found;
+-}
+-
+-/* What bluetoothctl said when a pair or a connect failed, into the
+- * launcher's log: BlueZ's error (org.bluez.Error.*) or its "Failed" line,
+- * the first one found, so a report says why a pad or a headset stayed
+- * paired and never connected (a tester's Brick, 2026-11-21, said nothing).
+- * The address goes in as it is: the logs pack masks it (src/logpack.h). */
+-static void log_failed(const char *what, const char *mac, const char *out)
+-{
+-	const char *p = out ? strstr(out, "org.bluez.Error.") : NULL;
+-	int n;
+-
+-	if (!p && out) p = strstr(out, "Failed");
+-	if (!p) p = "no answer";
+-	n = (int)strcspn(p, "\r\n\033");
+-	fprintf(stderr, "bt: %s %s failed: %.*s\n", what, mac, n > 120 ? 120 : n, p);
++	if (btctl(out, sizeof out, BT_ASK_S, "info", mac) != 0) return false;
++	while ((line = strsep(&rest, "\r\n"))) {
++		line += strspn(line, " \t");
++		if (!strcmp(line, needle)) return true;
++	}
++	return false;
++}
++
++/* BlueZ queues the General section on its idle loop. Allow a short
++ * settling interval for the on-disk key and the later trust update. */
++static bool bond_saved(const char *mac, bool trust)
++{
++	struct bond b;
++	for (int i = 0; i <= 10; ++i) {
++		if (find_bond(mac, &b) && (!trust || b.trusted)) return true;
++		if (i < 10) usleep(100000);
++	}
++	return false;
+ }
+ 
+ bool bt_pair(const char *mac, char *err, size_t n)
+@@ -492,38 +517,35 @@
+ 	if (err && n) err[0] = '\0';
+ 	if (!bt_mac_valid(mac)) { if (err) snprintf(err, n, "%s", T(S_BTLINK_NOT_ADDRESS)); return false; }
+ 
+-	/* Bondable for the pairing and no longer. The adapter comes up
+-	 * non-bondable, and then the kernel negotiates no-bonding: the pairing
+-	 * succeeds, the link encrypts, `Paired: yes`, and the key arrives with
+-	 * store_hint 0, so BlueZ never writes it. Everything works until
+-	 * bluetoothd restarts, and then the headset is a trust record with no key
+-	 * that connects and drops every 25 seconds. Measured 2026-09-24; every
+-	 * pairing made from this screen before then was memory-only. Left on
+-	 * permanently, anything that knows the address could bond at any time. */
+-	btctl(scratch, sizeof scratch, BT_ASK_S, "pairable", "on");
+-	btctl(out, sizeof out, BT_ACT_S, "pair", mac);
+-	btctl(scratch, sizeof scratch, BT_ASK_S, "pairable", "off");
+-
+-	if (!info_says(mac, "Paired: yes")) {
+-		log_failed("pair", mac, out);
+-		if (err) snprintf(err, n, "%s", strstr(out, "AuthenticationFailed")
+-		                  ? T(S_BTLINK_PAIR_REFUSED)
+-		                  : T(S_BTLINK_PAIR_FAILED));
+-		return false;
+-	}
+-	/* Judged by the key on disk, not by `Paired: yes`, which was the check
+-	 * that let a memory-only pairing through. Removed rather than left, or a
+-	 * retry finds it already paired and never gets a new key. */
+-	if (!bond_has_key(mac)) {
+-		fprintf(stderr, "bt: pair %s: paired, but no key saved; removed\n", mac);
+-		btctl(scratch, sizeof scratch, BT_ASK_S, "remove", mac);
++	/* On an explicit retry after a failed Trust, BlueZ rejects Pair
++	 * with AlreadyExists. Only reuse a saved key that the current
++	 * daemon also reports as paired and bonded. */
++	struct bond prior;
++	bool retry = find_bond(mac, &prior) && !prior.trusted &&
++	             info_says(mac, "Paired: yes") && info_says(mac, "Bonded: yes");
++	if (!retry) {
++		bool enabled = btctl(scratch, sizeof scratch, BT_ASK_S, "pairable", "on") == 0;
++		bool paired = enabled && btctl(out, sizeof out, BT_ACT_S, "pair", mac) == 0;
++		if (btctl(scratch, sizeof scratch, BT_ASK_S, "pairable", "off") != 0) {
++			bt_down();
++			if (err) snprintf(err, n, "%s", T(S_BT_NOT_UP));
++			return false;
++		}
++		if (!paired || !info_says(mac, "Paired: yes")) {
++			if (err) snprintf(err, n, "%s", enabled && strstr(out, "AuthenticationFailed")
++			                  ? T(S_BTLINK_PAIR_REFUSED) : T(S_BTLINK_PAIR_FAILED));
++			return false;
++		}
++	}
++	if (!bond_saved(mac, false)) {
++		/* Leave any prior bond intact on a storage or discovery error. */
+ 		if (err) snprintf(err, n, "%s", T(S_BTLINK_PAIR_NOT_SAVED));
+ 		return false;
+ 	}
+-	/* Trusted, or it will not reconnect on its own at the next boot - which
+-	 * is the whole reason the bond is worth having. */
+-	btctl(out, sizeof out, BT_ASK_S, "trust", mac);
+-	fprintf(stderr, "bt: pair %s: paired and trusted\n", mac);
++	if (btctl(out, sizeof out, BT_ASK_S, "trust", mac) != 0 || !bond_saved(mac, true)) {
++		if (err) snprintf(err, n, "%s", T(S_BTLINK_PAIR_NOT_SAVED));
++		return false;
++	}
+ 	return true;
+ }
+ 
+@@ -532,7 +554,7 @@
+  * A file it polls once a second; see bt_reconnect. */
+ static void publish_soon(void)
+ {
+-	int fd = open("/tmp/zyperos_btpass", O_WRONLY | O_CREAT, 0644);
++	int fd = open(BT_PASS, O_WRONLY | O_CREAT, 0644);
+ 
+ 	if (fd >= 0) close(fd);
+ }
+@@ -551,11 +573,9 @@
+ 	for (int i = 0; i <= BT_SETTLE_TRIES; i++) {
+ 		if (i) usleep(500 * 1000);
+ 		if (!info_says(mac, "Connected: yes")) continue;
+-		fprintf(stderr, "bt: connect %s: connected%s\n", mac, i ? " after a wait" : "");
+ 		publish_soon();
+ 		return true;
+ 	}
+-	log_failed("connect", mac, out);
+ 	if (err) snprintf(err, n, "%s", T(S_BTLINK_NO_CONNECT));
+ 	return false;
+ }
+@@ -595,18 +615,21 @@
+ 	if (!bt_mac_valid(mac)) return false;
+ 	btctl(out, sizeof out, BT_ACT_S, "disconnect", mac);
+ 	publish_soon();
+-	return !info_says(mac, "Connected: yes");
++	return info_says(mac, "Connected: no");
+ }
+ 
+ int bt_disconnect_others(const char *keep)
+ {
+ 	bt_device bonded[BT_MAX];
+-	int n = bt_bonded(bonded, BT_MAX), i, gone = 0;
++	int n, i, gone = 0;
++
++	if (!bt_headset(keep)) return 0;
++	n = bt_bonded(bonded, BT_MAX);
+ 
+ 	bt_mark_connected_now(bonded, n);
+ 	for (i = 0; i < n; i++)
+ 		if (bonded[i].connected && strcasecmp(bonded[i].mac, keep) &&
+-		    bt_disconnect(bonded[i].mac))
++		    bt_headset(bonded[i].mac) && bt_disconnect(bonded[i].mac))
+ 			gone++;
+ 	return gone;
+ }
+@@ -644,8 +667,7 @@
+ 	char out[512];
+ 
+ 	if (!bt_mac_valid(mac)) return false;
+-	btctl(out, sizeof out, BT_ASK_S, "remove", mac);
+-	if (info_says(mac, "Paired: yes")) return false;
++	if (btctl(out, sizeof out, BT_ASK_S, "remove", mac) != 0) return false;
+ 	forget_cache(mac);
+ 	publish_soon();
+ 	return true;
+@@ -737,6 +759,7 @@
+ int  bt_mark_connected_now(bt_device *l, int n) { (void)l; (void)n; return 0; }
+ bool bt_power(bool on) { (void)on; return false; }
+ bool bt_up(void) { return false; }
++bool bt_headset(const char *m) { (void)m; return false; }
+ void bt_down(void) { }
+ bool bt_disconnect(const char *m) { (void)m; return false; }
+ int  bt_disconnect_others(const char *k) { (void)k; return 0; }
+--- a/src/bt_screen.c
++++ b/src/bt_screen.c
+@@ -16,6 +16,7 @@
+ 
+ #include <SDL.h>
+ #include <stdio.h>
++#include <unistd.h>
+ #include <string.h>
+ #include <strings.h>
+ 
+@@ -39,7 +40,7 @@
+  * that first sent every switch through the speaker: the old headset went,
+  * MP4's write failed, it fell back, and only then was it moved - seen
+  * 2026-09-26. Routing keeps running while it waits, which is what moves it. */
+-static void bt_await_route(const char *mac)
++static bool bt_await_route(const char *mac)
+ {
+ 	char want[32];
+ 	unsigned until = plat_now_ms() + 5000;
+@@ -52,9 +53,10 @@
+ 		aout_apply(false);
+ 		if (!strcasecmp(aout_bt_sink(), want) &&
+ 		    (!mp4c_heard() || !strcasecmp(mp4c_sink_now(), want)))
+-			return;
++			return true;
+ 		SDL_Delay(50);
+ 	}
++	return false;
+ }
+ 
+ /* The question before a paired headset is forgotten: true for Forget */
+@@ -146,38 +148,25 @@
+ 			if (u.cursor < 0) {
+ 				bool want = u.state != BT_READY;
+ 
+-				/* The preference either way: launch.sh reads it at boot and
+-				 * starts the stack or not. */
+-				db_set_int(db_dev(), "bluetooth", want ? 1 : 0);
+-				db_write_boot_env();
+-
+ 				wait_panel(a, "Bluetooth",
+ 				           want ? T(S_BT_TURNING_ON) : T(S_BT_TURNING_OFF));
+ 				/* The stack's start and the radio's power, a minute and
+ 				 * more at worst (bt.c's waits): a long task (wdog.h) */
+ 				wdog_hold("Bluetooth");
+-				/* On: the stack first when there is no adapter (Bluetooth
+-				 * was off at boot), so the switch works now rather than at
+-				 * the next boot. Never bt_power without one: bluetoothctl
+-				 * waits for a controller that is not coming. Off: the
+-				 * adapter, then the stack and the radio's power. */
+-				if (want && u.state == BT_NO_ADAPTER && !bt_up()) {
++				/* SDIO keeps hci0 registered across power cycles. The service
++				 * restores the stack, supplies power and waits for BlueALSA. */
++				if (want && !bt_up()) {
+ 					snprintf(u.note, sizeof u.note, "%s", T(S_BT_NOT_UP));
+ 				} else {
+-					/* The stack just started: the bonds are readable now
+-					 * (on the Brick they're on plastron's state partition,
+-					 * which bt_up mounts), so a PCM for each, as after a
+-					 * pair. The one written at boot had none to read */
+-					if (want && u.state == BT_NO_ADAPTER)
++					if (want) {
+ 						bt_asoundrc(P_ROOT, P_USERDATA);
+-					bt_power(want);
+-					/* and the loop that says where the sound goes,
+-					 * which only a boot with Bluetooth on started:
+-					 * without it a headset connected now stayed off
+-					 * the sound until a restart. One of it at most
+-					 * (bt.h) */
+-					if (want) bt_loop_start(P_ROOT);
+-					if (!want) bt_down();
++						bt_loop_start(P_ROOT);
++					} else {
++						bt_down();
++						unlink("/tmp/zyperos_btsink");
++					}
++					db_set_int(db_dev(), "bluetooth", want ? 1 : 0);
++					db_write_boot_env();
+ 					snprintf(u.note, sizeof u.note, "%s", want ? T(S_BT_ON) : T(S_BT_OFF));
+ 				}
+ 				wdog_release();
+@@ -195,9 +184,14 @@
+ 					 * headset in the hold until it is connected here
+ 					 * again (bt.h). Before the disconnect, so no pass
+ 					 * between the two dials it back. */
+-					bt_hold_edit(BT_HOLD_FILE, d->mac, true);
+-					if (bt_disconnect(d->mac)) d->connected = false;
+-					snprintf(u.note, sizeof u.note, "%s", T(S_BT_DISCONNECTED)); note_until = now + 4000;
++					if (bt_hold_edit(BT_HOLD_FILE, d->mac, true) && bt_disconnect(d->mac)) {
++						d->connected = false;
++						snprintf(u.note, sizeof u.note, "%s", T(S_BT_DISCONNECTED));
++					} else {
++						bt_hold_edit(BT_HOLD_FILE, d->mac, false);
++						snprintf(u.note, sizeof u.note, "%s", T(S_BT_CONNECTED));
++					}
++					note_until = now + 4000;
+ 				} else {
+ 					bool ok = true;
+ 
+@@ -219,19 +213,11 @@
+ 						/* Chosen again: the loop may keep it connected */
+ 						bt_hold_edit(BT_HOLD_FILE, d->mac, false);
+ 						if (bt_connect(d->mac, err, sizeof err)) {
+-							/* Connecting one here is choosing it, so any other
+-							 * goes back to paired: "connected" on this screen then
+-							 * means "where the sound is", and switching back is one
+-							 * press rather than a disconnect and a connect. Eric's
+-							 * call, 2026-09-26. Only from here: a headset that
+-							 * connects by itself does not bump another, or two that
+-							 * both do could knock each other off forever. Neither
+-							 * headset reconnected by itself within a minute of the
+-							 * Brick disconnecting it, so paired stays paired. */
+-							int bumped;
+-
+-							bt_await_route(d->mac);
+-							bumped = bt_disconnect_others(d->mac);
++							/* Never interrupt a controller or an existing route
++							 * while a new headset is still negotiating. */
++							int bumped = 0;
++							if (bt_headset(d->mac) && bt_await_route(d->mac))
++								bumped = bt_disconnect_others(d->mac);
+ 
+ 							d->connected = true;
+ 							snprintf(u.note, sizeof u.note, "%s",

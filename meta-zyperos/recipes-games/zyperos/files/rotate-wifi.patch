@@ -1,0 +1,176 @@
+Use libwpa_client for launcher networking on a multi-user handheld.
+Upstream-Status: Inappropriate [RG Rotate board port]
+
+--- a/src/wifi.c
++++ b/src/wifi.c
+@@ -1,24 +1,6 @@
+ /* SPDX-License-Identifier: GPL-3.0-only */
+-/* WiFi over the stock wpa_supplicant. See wifi.h for the position: none of
+- * this is ZyperOS's own networking, it is a client of firmware that already
+- * works.
+- *
+- * Everything runs through fork/execv rather than popen, and that is not
+- * fastidiousness. An SSID is 32 arbitrary octets chosen by whoever owns the
+- * access point, it arrives here from the air, and this process is root. A
+- * network named `"; rm -rf / #` handed to a shell is a remote command
+- * execution from anyone standing near the device. execv passes arguments as
+- * a vector and never parses them, which removes the whole class rather than
+- * escaping around it -- and it fixes the ordinary bugs too, since SSIDs with
+- * spaces and quotes in them are common and legal.
+- *
+- * The passphrase still reaches wpa_cli as an argument, so it is briefly
+- * visible in /proc/<pid>/cmdline. Closing that means speaking the control
+- * protocol over its unix socket directly instead of shelling out at all.
+- * Worth doing if this device ever runs anything untrusted; today the only
+- * processes on it are the launcher, the emulator and plastron's own services,
+- * and anything that could read that cmdline is already root.
+- */
++/* Use the local supplicant control socket. Only the service lifecycle
++ * runs a helper. SSIDs and passphrases must never appear in argv. */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -183,30 +165,40 @@
+ 
+ #include <unistd.h>
+ 
+-#define WPA_CLI  "/usr/sbin/wpa_cli"
+-#define WPA_SOCK "/var/run/wpa_supplicant"   /* wpa_supplicant's own default */
++#include <wpa_ctrl.h>
++#define WPA_SOCK "/var/run/wpa_supplicant"
+ #define WLAN     "wlan0"
+ 
+-/* wpa_cli with the socket and interface always supplied, because forgetting
+- * either makes it talk to a default path that does not exist here and fail in
+- * a way that looks like "no wifi" rather than "wrong arguments". */
+ static int wpa(char *out, size_t cap, const char *a, const char *b,
+                const char *c, const char *d)
+ {
+-	char *argv[10];
+-	int n = 0;
++    char command[512];
++    const char *parts[] = { a, b, c, d };
++    size_t i, used = 0, len;
++    struct wpa_ctrl *ctrl;
++    int rc;
+ 
+-	argv[n++] = (char *)WPA_CLI;
+-	argv[n++] = (char *)"-p";
+-	argv[n++] = (char *)WPA_SOCK;
+-	argv[n++] = (char *)"-i";
+-	argv[n++] = (char *)WLAN;
+-	if (a) argv[n++] = (char *)a;
+-	if (b) argv[n++] = (char *)b;
+-	if (c) argv[n++] = (char *)c;
+-	if (d) argv[n++] = (char *)d;
+-	argv[n] = NULL;
+-	return spawn_capture(argv, out, cap, 0);
++    if (!out || cap < 2 || !a || !*a) return -1;
++    out[0] = 0;
++    for (i = 0; i < 4 && parts[i]; ++i) {
++        size_t n = strlen(parts[i]);
++        if (strpbrk(parts[i], "\r\n") || n + used + 1 >= sizeof command)
++            return -1;
++        if (i) command[used++] = ' ';
++        memcpy(command + used, parts[i], n);
++        used += n;
++    }
++    /* The protocol uses uppercase verbs. Preserve all argument bytes. */
++    for (i = 0; i < used && command[i] != ' '; ++i)
++        if (command[i] >= 'a' && command[i] <= 'z') command[i] -= 'a' - 'A';
++    ctrl = wpa_ctrl_open2(WPA_SOCK "/" WLAN, "/run/rotate-wpa-clients");
++    if (!ctrl) return -1;
++    len = cap - 1;
++    rc = wpa_ctrl_request(ctrl, command, used, out, &len, NULL);
++    wpa_ctrl_close(ctrl);
++    if (rc || len >= cap) return -1;
++    out[len] = 0;
++    return 0;
+ }
+ 
+ static bool wpa_ok(const char *a, const char *b, const char *c, const char *d)
+@@ -524,11 +516,26 @@
+ 		return 0;
+ 	}
+ 	return -1;
++}
++
++/* WPA2 and WPA3 with one passphrase. The supplicant picks SAE where the access
++ * point offers it, which requires protected management frames. A WPA3 password
++ * may be shorter than WPA2 allows. */
++static bool set_passphrase(const char *id, const char *psk)
++{
++	size_t len = strlen(psk);
++	bool wpa2 = len >= 8 && len <= 63;
++	char quoted[132];
++
++	snprintf(quoted, sizeof quoted, "\"%s\"", psk);
++	return wpa_ok("set_network", id, "key_mgmt", wpa2 ? "WPA-PSK SAE" : "SAE") &&
++	       wpa_ok("set_network", id, "ieee80211w", wpa2 ? "1" : "2") &&
++	       wpa_ok("set_network", id, wpa2 ? "psk" : "sae_password", quoted);
+ }
+ 
+ bool wifi_connect(const char *ssid, const char *psk)
+ {
+-	char out[256], id[16], quoted[WIFI_SSID_MAX + 4], qpsk[80];
++	char out[256], id[16], quoted[WIFI_SSID_MAX + 4];
+ 	bool reused = false;
+ 	int i;
+ 
+@@ -561,16 +568,13 @@
+ 	}
+ 	if (!id[0] || id[0] < '0' || id[0] > '9') return false;
+ 
+-	/* wpa_supplicant wants the value quoted INSIDE the argument: the quotes
+-	 * are part of the config syntax, not shell quoting, and execv would never
+-	 * have stripped them anyway. */
++	/* The quotes are part of the supplicant config syntax. */
+ 	if (!reused) {
+ 		snprintf(quoted, sizeof quoted, "\"%s\"", ssid);
+ 		if (!wpa_ok("set_network", id, "ssid", quoted)) goto fail;
+ 
+ 		if (psk && *psk) {
+-			snprintf(qpsk, sizeof qpsk, "\"%s\"", psk);
+-			if (!wpa_ok("set_network", id, "psk", qpsk)) goto fail;
++			if (!set_passphrase(id, psk)) goto fail;
+ 		} else {
+ 			/* Genuinely open, and only because the scan said so. */
+ 			if (!wpa_ok("set_network", id, "key_mgmt", "NONE")) goto fail;
+@@ -592,8 +596,7 @@
+ 
+ 	/* Only now is the credential worth keeping. Saving before association
+ 	 * would fill the config with passwords that never worked. */
+-	wpa(out, sizeof out, "save_config", NULL, NULL, NULL);
+-	return true;
++	return wpa_ok("save_config", NULL, NULL, NULL);
+ 
+ fail:
+ 	/* select_network disables every OTHER network, so a failed attempt used
+@@ -624,11 +627,7 @@
+ 		if (strcmp(tab, ssid)) continue;
+ 		if (wpa_ok("remove_network", id, NULL, NULL)) hit = true;
+ 	}
+-	if (hit) {
+-		char tmp[128];
+-		wpa(tmp, sizeof tmp, "save_config", NULL, NULL, NULL);
+-	}
+-	return hit;
++	return hit && wpa_ok("save_config", NULL, NULL, NULL);
+ }
+ 
+ bool wifi_remember(const char *ssid, const char *key_mgmt, const char *psk)
+@@ -652,12 +651,12 @@
+ 	if (!wpa_ok("set_network", id, "ssid", quoted) ||
+ 	    (psk && *psk && !wpa_ok("set_network", id, "psk", psk)) ||
+ 	    (key_mgmt && *key_mgmt && !wpa_ok("set_network", id, "key_mgmt", key_mgmt)) ||
++	    (key_mgmt && strstr(key_mgmt, "SAE") && !wpa_ok("set_network", id, "ieee80211w", "1")) ||
+ 	    !wpa_ok("enable_network", id, NULL, NULL)) {
+ 		wpa_ok("remove_network", id, NULL, NULL);
+ 		return false;
+ 	}
+-	wpa(out, sizeof out, "save_config", NULL, NULL, NULL);
+-	return true;
++	return wpa_ok("save_config", NULL, NULL, NULL);
+ }
+ 
+ /* ---- a network for a while (the Link Cable) -------------------------------- */

@@ -1,0 +1,47 @@
+Use the isolated SD test directory as the test card.
+Upstream-Status: Inappropriate [device-specific integration]
+
+--- a/diatom/test/savealone.h
++++ b/diatom/test/savealone.h
+@@ -2,7 +2,7 @@
+ /* src/save.c by itself, for a test of battery saves with no core, no window
+  * and no build of Diatom: included after save.c, it stands in for what save.c
+  * asks of the rest of Diatom, and is a core of plain memory. One folder in
+- * /tmp is the card's Saves/. */
++ * the working directory is the card's Saves/. */
+ #ifndef SAVEALONE_H
+ #define SAVEALONE_H
+ 
+@@ -37,7 +37,7 @@
+ static uint8_t ram[RAM_MAX];
+ static size_t ram_n, ram_then;
+ static bool running;
+-static char saves[] = "/tmp/diatom-save-XXXXXX";
++static char saves[] = "./diatom-save-XXXXXX";
+ 
+ static void *core_data(unsigned id)
+ {
+--- a/diatom/test/savetail_test.c
++++ b/diatom/test/savetail_test.c
+@@ -218,7 +218,7 @@
+ #include "savealone.h"
+ #define BIG RAM_MAX
+ 
+-static char dir[] = "/tmp/diatom-savetail-XXXXXX", srm[600], tmp[620];
++static char dir[] = "./diatom-savetail-XXXXXX", srm[600], tmp[620];
+ 
+ static uint8_t old_at(size_t i) { return (uint8_t)(i * 7 + i / 256 + 3); }
+ 
+@@ -1042,7 +1042,11 @@
+ 	/* The save and a hidden one on one data, and the copy that was to part
+ 	 * them cut in its writing */
+ 	put(n);
+-	link(srm, own);
++	/* exFAT has no links, so no two names there are on one data */
++	if (link(srm, own) && errno == EPERM) {
++		unlink(srm);
++		return;
++	}
+ 	fill_of(tmp, 0x74, n / 2, 1700000000);
+ 	stat(srm, &was);
+ 	start(n);

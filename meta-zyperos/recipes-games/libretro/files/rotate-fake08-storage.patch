@@ -1,0 +1,43 @@
+Subject: [PATCH] Preserve the last cart save across incomplete writes
+
+Upstream-Status: Inappropriate [RG Rotate session error reporting and shared cdata]
+
+--- a/source/hostCommonFunctions.cpp
++++ b/source/hostCommonFunctions.cpp
+@@ -1,4 +1,5 @@
+ #include <string>
++#include "rotate-cartdata.h"
+ 
+ #include "host.h"
+ #include "hostVmShared.h"
+@@ -201,20 +202,20 @@
+     return _logFilePrefix + "cdata/" + cartDataKey + ".p8d.txt";
+ }
+ 
++static rotate_cart::Store cart_store;
++
+ std::string Host::getCartDataFileContents(std::string cartDataKey) {
+-    return get_file_contents(getCartDataFile(cartDataKey));
++    std::string bytes;
++    if (!cart_store.access_slot(_logFilePrefix + "cdata", cartDataKey, bytes, false)) {
++        rotate_cart::report_error();
++        return "";
++    }
++    return bytes;
+ }
+ 
+ void Host::saveCartData(std::string cartDataKey, std::string contents) {
+-    FILE * file = freopen(getCartDataFile(cartDataKey).c_str(), "w", stderr);
+-    if( file != NULL ) {
+-		//Initialize data
+-        fprintf(file, "%s", contents.c_str());
+-		
+-        fflush(file);
+-        
+-        fclose(file);
+-	}
++    if (!cart_store.access_slot(_logFilePrefix + "cdata", cartDataKey, contents, true))
++        rotate_cart::report_error();
+ }
+ 
+ size_t Host::getFileContents(std::string fileName, char* buffer) {

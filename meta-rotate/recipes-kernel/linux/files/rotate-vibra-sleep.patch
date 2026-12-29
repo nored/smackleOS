@@ -1,0 +1,143 @@
+Stop pending force feedback before suspend or power down.
+Upstream-Status: Inappropriate [Rotate power policy]
+
+--- a/drivers/input/misc/sc27xx-vibra.c
++++ b/drivers/input/misc/sc27xx-vibra.c
+@@ -8,6 +8,7 @@
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/workqueue.h>
+@@ -53,21 +54,16 @@
+ 	.ldo_pd = LDO_VIBR_PD,
+ };
+ 
+-static void sc27xx_vibra_set(struct vibra_info *info, bool on)
++static int sc27xx_vibra_set(struct vibra_info *info, bool on)
+ {
+ 	const struct sc27xx_vibra_data *data = info->data;
+-	if (on) {
+-		regmap_update_bits(info->regmap, info->base, data->ldo_pd, 0);
+-		regmap_update_bits(info->regmap, info->base,
+-				   data->slp_pd_en, 0);
+-		info->enabled = true;
+-	} else {
+-		regmap_update_bits(info->regmap, info->base, data->ldo_pd,
+-				   data->ldo_pd);
+-		regmap_update_bits(info->regmap, info->base,
+-				   data->slp_pd_en, data->slp_pd_en);
+-		info->enabled = false;
+-	}
++	u32 mask = data->ldo_pd | data->slp_pd_en;
++	int ret;
++
++	ret = regmap_update_bits(info->regmap, info->base, mask, on ? 0 : mask);
++	if (!ret)
++		info->enabled = on;
++	return ret;
+ }
+ 
+ static int sc27xx_vibra_hw_init(struct vibra_info *info)
+@@ -85,11 +81,10 @@
+ {
+ 	struct vibra_info *info = container_of(work, struct vibra_info,
+ 					       play_work);
+-
+-	if (info->strength && !info->enabled)
+-		sc27xx_vibra_set(info, true);
+-	else if (info->strength == 0 && info->enabled)
+-		sc27xx_vibra_set(info, false);
++	bool on = READ_ONCE(info->strength) != 0;
++
++	if (on != info->enabled && sc27xx_vibra_set(info, on))
++		dev_err_ratelimited(&info->input_dev->dev, "motor update failed\n");
+ }
+ 
+ static int sc27xx_vibra_play(struct input_dev *input, void *data,
+@@ -97,8 +92,8 @@
+ {
+ 	struct vibra_info *info = input_get_drvdata(input);
+ 
+-	info->strength = max(effect->u.rumble.strong_magnitude,
+-						effect->u.rumble.weak_magnitude);
++	WRITE_ONCE(info->strength, max(effect->u.rumble.strong_magnitude,
++				       effect->u.rumble.weak_magnitude));
+ 	schedule_work(&info->play_work);
+ 
+ 	return 0;
+@@ -111,6 +106,53 @@
+ 	cancel_work_sync(&info->play_work);
+ 	if (info->enabled)
+ 		sc27xx_vibra_set(info, false);
++}
++
++/* ff-memless can still have a delayed or repeating pulse pending when
++ * userspace freezes. Stop all owned effects under the input event lock.
++ * No PMIC access may race the worker or occur under that spinlock.
++ */
++static int sc27xx_vibra_quiesce(struct vibra_info *info)
++{
++	struct input_dev *input = info->input_dev;
++	unsigned long flags;
++	int id;
++
++	disable_work_sync(&info->play_work);
++	spin_lock_irqsave(&input->event_lock, flags);
++	for (id = 0; id < input->ff->max_effects; id++)
++		input_ff_event(input, EV_FF, id, 0);
++	WRITE_ONCE(info->strength, 0);
++	spin_unlock_irqrestore(&input->event_lock, flags);
++
++	return sc27xx_vibra_set(info, false);
++}
++
++static int sc27xx_vibra_suspend(struct device *dev)
++{
++	struct vibra_info *info = dev_get_drvdata(dev);
++	int ret = sc27xx_vibra_quiesce(info);
++
++	if (ret)
++		enable_work(&info->play_work);
++	return ret;
++}
++
++static int sc27xx_vibra_resume(struct device *dev)
++{
++	struct vibra_info *info = dev_get_drvdata(dev);
++
++	enable_work(&info->play_work);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sc27xx_vibra_pm, sc27xx_vibra_suspend,
++				sc27xx_vibra_resume);
++
++static void sc27xx_vibra_shutdown(struct platform_device *pdev)
++{
++	if (sc27xx_vibra_quiesce(platform_get_drvdata(pdev)))
++		dev_err(&pdev->dev, "motor shutdown failed\n");
+ }
+ 
+ static int sc27xx_vibra_probe(struct platform_device *pdev)
+@@ -152,6 +194,7 @@
+ 	info->input_dev->close = sc27xx_vibra_close;
+ 	info->data = data;
+ 
++	platform_set_drvdata(pdev, info);
+ 	input_set_drvdata(info->input_dev, info);
+ 	input_set_capability(info->input_dev, EV_FF, FF_RUMBLE);
+ 	INIT_WORK(&info->play_work, sc27xx_vibra_play_work);
+@@ -191,8 +234,10 @@
+ 	.driver = {
+ 		.name = "sc27xx-vibrator",
+ 		.of_match_table = sc27xx_vibra_of_match,
++		.pm = pm_sleep_ptr(&sc27xx_vibra_pm),
+ 	},
+ 	.probe = sc27xx_vibra_probe,
++	.shutdown = sc27xx_vibra_shutdown,
+ };
+ 
+ module_platform_driver(sc27xx_vibra_driver);

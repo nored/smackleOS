@@ -1,0 +1,95 @@
+Use the Rotate BLTC channels for ZyperOS light patterns and the battery chord.
+Do not consult a test file in the system-wide temporary directory.
+Upstream-Status: Inappropriate [device-specific output wiring]
+
+--- a/gauge.c
++++ b/gauge.c
+@@ -162,18 +162,14 @@
+ static void read_battery(int *pct, int *plugged, int *held)
+ {
+ 	char buf[32];
+-	int p, c, h = 0;
+-
+-	*pct = read_int(BATTERY, 100);
+-	*plugged = read_int(CHARGER, 0) == 1;
++	int online;
++
++	*pct = read_int(BATTERY, -1);
++	online = read_int(CHARGER, -1);
+ 	read_text(STATUS, buf, sizeof buf);
+-	*held = *plugged && !strncmp(buf, "Not charging", 12);
+-	read_text(at(TEST), buf, sizeof buf);
+-	if (sscanf(buf, "%d %d %d", &p, &c, &h) >= 2) {
+-		*pct = p;
+-		*plugged = c != 0;
+-		*held = h != 0;
+-	}
++	*plugged = online != 0 && (!strncmp(buf, "Charging", 8) ||
++		!strncmp(buf, "Full", 4));
++	*held = *plugged && !strncmp(buf, "Full", 4);
+ }
+ 
+ static void read_mode(struct lights_cfg *c)
+@@ -365,12 +361,20 @@
+ 		if (pwrite(one_fd, red ? "1" : "0", 1, 0) < 0) { /* the light stays as it was */ }
+ 		if (one_low_fd >= 0 && pwrite(one_low_fd, other ? "1" : "0", 1, 0) < 0) { /* and its other LED */ }
+ 	}
+-	for (int i = 0; i < 5; i++)
+-		if (led_fd[i] >= 0) {
+-			const char *v = bits & (1 << i) ? "1" : "0";
+-
+-			if (pwrite(led_fd[i], v, 1, 0) < 0) { /* the light stays as it was */ }
+-		}
++	/* Two BLTC channels, two distinct duty weights per pair of steps.
++	 * The low warning always takes priority. Dark means both off. */
++	int duty[2] = {
++		bits & L_RED ? 80 : 16 * ((bits >> 1) & 3),
++		bits & L_RED ? 0 : 16 * ((bits >> 3) & 3)
++	};
++	for (int i = 0; i < 2; i++) {
++		char text[12];
++		int n = snprintf(text, sizeof text, "%d", duty[i]);
++		if (pwrite(led_fd[i], text, n, 0) != n) {
++			log_to_kernel("gauge: LED write failed\n");
++			return;
++		}
++	}
+ 	shown = bits;
+ }
+ 
+@@ -423,18 +427,11 @@
+ 
+ 	int board = read_board();
+ 
+-	for (int i = 0; i < 5 && frame_fd < 0 && one_fd < 0; i++) {
+-		char path[64];
+-
+-		snprintf(path, sizeof path, "/sys/class/leds/battery%d/brightness", i);
+-		led_fd[i] = open(path, O_WRONLY | O_CLOEXEC);
+-	}
+-	if (!board || (frame_fd < 0 && one_fd < 0 && led_fd[0] < 0 && led_fd[4] < 0)) {
+-		/* No lights to drive: wait here rather than let init respawn us
+-		 * over and over */
+-		log_to_kernel("gauge: no battery lights in this device tree\n");
+-		for (;;)
+-			pause();
++	led_fd[0] = open("/sys/class/leds/sc27xx:yellow/brightness", O_WRONLY | O_CLOEXEC);
++	led_fd[1] = open("/sys/class/leds/sc27xx:green/brightness", O_WRONLY | O_CLOEXEC);
++	if (!board || led_fd[0] < 0 || led_fd[1] < 0) {
++		log_to_kernel("gauge: missing Rotate LEDs\n");
++		return 1;
+ 	}
+ 
+ 	sigemptyset(&sigs);
+@@ -469,7 +466,10 @@
+ 			int pct, plugged, held;
+ 
+ 			read_battery(&pct, &plugged, &held);
+-			lights_battery(&st, pct, plugged, held, now);
++			if (pct >= 0 && pct <= 100)
++				lights_battery(&st, pct, plugged, held, now);
++			else
++				st.known = 0;
+ 			read_at = now;
+ 		}
+ 		bits = one_fd >= 0 ? lights_one(&cfg, &st, now, &wait) : lights_frame(&cfg, &st, now, &wait);

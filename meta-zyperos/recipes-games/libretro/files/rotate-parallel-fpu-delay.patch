@@ -1,0 +1,18 @@
+A floating point instruction in a branch delay slot while the FPU is off
+raises Coprocessor Unusable with the BD bit set. do_cop1stub() passes the
+address of the branch for EPC and the handler below sets Cause, but a debug
+breakpoint in front of it kills the process with SIGTRAP. GoldenEye 007 takes
+this path as it starts.
+
+Upstream-Status: Pending
+
+--- a/mupen64plus-core/src/r4300/new_dynarec/arm64/linkage_aarch64.S
++++ b/mupen64plus-core/src/r4300/new_dynarec/arm64/linkage_aarch64.S
+@@ -448,7 +448,6 @@
+     br     x0
+     
+ GLOBAL_FUNCTION(fp_exception_ds):
+-    brk    0
+     mov    w2, #0x90000000 /* Set high bit if delay slot */
+     b      .F1
+     

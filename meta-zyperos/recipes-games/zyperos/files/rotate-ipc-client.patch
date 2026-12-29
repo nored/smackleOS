@@ -1,0 +1,87 @@
+Subject: [PATCH] Enforce native Rotate resident ownership and display handoff
+
+Upstream-Status: Inappropriate [Linux-only Rotate session policy]
+
+--- a/src/resident.c
++++ b/src/resident.c
+@@ -1,6 +1,9 @@
+ /* SPDX-License-Identifier: GPL-3.0-only */
+ /* The Diatom transport: the launcher's side of the socket to the resident
+  * emulator. Nothing in it knows which device it runs on. */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
+ #include "diatompid.h"
+ #include "gamestall.h"
+ #include "device.h"
+@@ -284,28 +287,33 @@
+ 	snprintf(d_pop_said, sizeof d_pop_said, "%s", "\n");
+ 	d_generation++;
+ 
+-	dsock = socket(AF_UNIX, SOCK_STREAM, 0);
++	struct ucred peer;
++	socklen_t len = sizeof peer;
++	if (strlen(path) >= sizeof a.sun_path) return false;
++	dsock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+ 	if (dsock < 0) return false;
+ 	memset(&a, 0, sizeof a);
+ 	a.sun_family = AF_UNIX;
+ 	snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+-	/* A connection refused leaves the last one's lines to be read (dgone) */
+-	if (connect(dsock, (struct sockaddr *)&a, sizeof a) != 0) { close(dsock); dsock = -1; return false; }
++	if (connect(dsock, (struct sockaddr *)&a, sizeof a) ||
++	    getsockopt(dsock, SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
++	    len != sizeof peer || peer.uid != geteuid() ||
++	    fcntl(dsock, F_SETFL, 0) < 0) {
++		close(dsock);
++		dsock = -1;
++		return false;
++	}
+ 	dused = 0;
+-
+-	while ((l = dline(400))) {
+-		if (strncmp(l, "READY", 5) == 0) {
+-			if (strstr(l, "state=running")) {
+-				unsigned t0 = plat_now_ms();
+-				fprintf(stderr, "diatom: had a game running; stopping it\n");
+-				dsend("STOP");
+-				while ((l = dline(500)) || plat_now_ms() - t0 < 4000)
+-					if (l && strncmp(l, "EXIT", 4) == 0) break;
+-			}
+-			return true;
+-		}
+-	}
+-	/* No READY inside the window: not our protocol on the other end. */
++	l = dline(400);
++	if (l && !strcmp(l, "READY\tproto=14\tstate=idle")) return true;
++	if (l && !strcmp(l, "READY\tproto=14\tstate=running") && dsend("STOP")) {
++		unsigned start = plat_now_ms();
++		while (dsock >= 0 && plat_now_ms() - start < 4000) {
++			l = dline(100);
++			if (l && !strcmp(l, "EXIT\treason=user")) return true;
++		}
++	}
++	/* A missing or malformed reply cannot hand the panel to the shelf. */
+ 	dclose();
+ 	return false;
+ }
+--- a/src/main.c
++++ b/src/main.c
+@@ -9597,7 +9597,16 @@
+ 	 * the time video comes up, only one presenter exists. The check at launch
+ 	 * time was too late by definition: this process draws long before the
+ 	 * player launches anything. */
+-	plat_resident_ready();
++	if (!getenv("ZYPEROS_HEADLESS") && !strcmp(plat_resident_socket(), "/run/diatom.sock")) {
++		unsigned waited;
++		if (!plat_resident_await(1000, &waited)) {
++			fprintf(stderr, "rotate: resident display handoff failed\n");
++			if (scanner) SDL_WaitThread(scanner, NULL);
++			return 1;
++		}
++	} else {
++		plat_resident_ready();
++	}
+ 	t_mark("diatom connect");
+ 
+ 	if (!plat_video_init()) {

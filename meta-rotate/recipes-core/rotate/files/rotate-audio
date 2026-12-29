@@ -1,0 +1,132 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Select the on-board FAST playback scene even if USB enumerates first.
+set -eu
+export LC_ALL=C
+action=${1:-}
+case "$action" in
+    --setup|--check|--drain) ;;
+    *) echo 'usage: rotate-audio --setup|--check|--drain' >&2; exit 2 ;;
+esac
+card=sprdphonesc2730
+control=/run/rotate-sound-control
+fail() { echo "rotate-audio: $*" >&2; exit 1; }
+if [ "$action" = --setup ] && [ -L "$control" ]; then
+    rm -f "$control"
+fi
+find_card() {
+    for entry in /sys/class/sound/card[0-9]*/id; do
+        [ -r "$entry" ] || continue
+        read -r name < "$entry" || continue
+        [ "$name" = "$card" ] || continue
+        index=${entry%/id}
+        index=${index##*card}
+        node=/dev/snd/controlC$index
+        [ -c "$node" ] && [ -c "/dev/snd/pcmC${index}D3p" ] && return 0
+    done
+    return 1
+}
+profile_pin='@PROFILE_PIN@'
+profile=/lib/firmware/dsp_vbc
+[ -s /lib/firmware/agdsp.bin ] || fail 'missing AGDSP firmware'
+if [ -n "$profile_pin" ]; then
+    printf '%s  %s\n' "$profile_pin" "$profile" | sha256sum -c - >/dev/null || fail 'invalid VBC profile'
+elif [ -e "$profile" ] || [ -L "$profile" ]; then
+    fail 'unexpected VBC profile'
+fi
+tries=0
+until find_card; do
+    [ "$action" = --setup ] && [ "$tries" -lt 100 ] || fail 'missing SC2730 playback device'
+    sleep 0.05
+    tries=$((tries+1))
+done
+mixer() { amixer -D "hw:$card" "$@"; }
+if [ "$action" = --setup ]; then
+    last=0
+    disable() {
+        mixer -q cset "name=$1" off || echo "rotate-audio: cannot disable $1" >&2
+    }
+    rollback() {
+        rc=$?
+        trap - 0
+        trap '' HUP INT TERM
+        set +e
+        [ -L "$control" ] && rm -f "$control"
+        [ "$last" -ge 5 ] && disable 'Speaker1 Function'
+        [ "$last" -ge 4 ] && disable 'Speaker Function'
+        [ "$last" -ge 3 ] && disable 'S_FAST_P_CODEC SWITCH'
+        [ "$last" -ge 2 ] && disable 'agdsp_access_a2dp_en'
+        [ "$last" -ge 1 ] && disable 'agdsp_access_en'
+        exit "$rc"
+    }
+    trap rollback 0
+    trap 'exit 1' HUP INT TERM
+fi
+verify() {
+    result=$(mixer cget "name=$1") || fail "cannot read $1"
+    actual=$(printf '%s\n' "$result" | sed -n 's/^[[:space:]]*: values=//p')
+    [ "$actual" = "$2" ] || fail "$1 read back '$actual', expected '$2'"
+}
+route() {
+    if [ "$action" = --setup ]; then
+        # A failed write or readback may still have changed the hardware.
+        case "$1" in
+            agdsp_access_en) last=1 ;;
+            agdsp_access_a2dp_en) last=2 ;;
+            'S_FAST_P_CODEC SWITCH') last=3 ;;
+            'Speaker Function') last=4 ;;
+            'Speaker1 Function') last=5 ;;
+        esac
+        mixer -q cset "name=$1" "$2" || fail "cannot set $1"
+    fi
+    verify "$1" "$2"
+}
+route 'agdsp_access_en' on
+route 'agdsp_access_a2dp_en' on
+if [ -n "$profile_pin" ]; then
+    if [ "$action" = --setup ]; then
+        mixer -q cset 'name=DSP VBC Profile Update' 1 || fail 'profile load failed'
+    fi
+    route 'DSP VBC Profile Select' 961216512
+fi
+route 'VBC DAC0 AUD MDG Set' 1,1024
+route 'VBC_DAC0_DP_EN' 1
+route 'S_FAST_P_CODEC SWITCH' on
+route 'VBC_MIXER0_DAC0' 2
+route 'VBC DAC0 DG Set' 25,25
+route 'DAC LRCLK Select' 1
+route 'HP mix mode' 0
+route 'HPL Mixer DACLHPL Switch' on
+route 'HPR Mixer DACRHPR Switch' on
+route 'HPL EAR Sel' 1
+route 'Inter PA Config' 303
+route 'DAC Gain DAC Playback Volume' 3
+route 'HPL Gain HPL Playback Volume' 4
+route 'HPR Gain HPR Playback Volume' 4
+route 'Speaker Function' on
+route 'Speaker1 Function' on
+if [ "$action" = --setup ]; then
+    ln -sfn "$node" "$control"
+fi
+[ "$(readlink "$control")" = "$node" ] || fail 'incorrect control node'
+if [ "$action" = --setup ]; then
+    trap - 0 HUP INT TERM
+fi
+echo 'rotate-audio: FAST mixer controls verified'
+
+# On-device diagnostic only. Use the actual shared playback path with zero
+# samples. Subtract two durations to cancel the codec's startup overhead.
+if [ "$action" = --drain ]; then
+    elapsed() {
+        read -r start rest < /proc/uptime
+        timeout -k 1 7 aplay -q -D plug:rotatevol -t raw -f S16_LE -c 2 -r 48000 \
+            -d "$1" /dev/zero || return 1
+        read -r end rest < /proc/uptime
+        awk -v a="$start" -v b="$end" 'BEGIN { printf "%.0f\n", (b-a)*1000 }'
+    }
+    short=$(elapsed 1) || fail 'short stream failed to drain'
+    long=$(elapsed 3) || fail 'long stream failed to drain'
+    delta=$((long-short))
+    echo "rotate-audio: 96000 additional stereo frames in $delta ms"
+    [ "$delta" -ge 1800 ] && [ "$delta" -le 2200 ] || fail 'unexpected playback rate'
+fi

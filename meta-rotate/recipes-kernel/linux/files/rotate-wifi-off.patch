@@ -1,0 +1,70 @@
+Subject: [PATCH] wifi: unisoc: send no command to a chip that is switched off
+
+Closing the last interface powers the chip down while the event worker can
+still send a command. It timed out after 3 s, twice in a row, and the write
+blocked the SDIO bus for up to 17 s, so the swivel seemed to be ignored.
+Upstream-Status: Inappropriate [RG Rotate vendor kernel sleep support]
+
+--- a/drivers/net/wireless/unisoc/sdio.c
++++ b/drivers/net/wireless/unisoc/sdio.c
+@@ -101,6 +101,8 @@
+  */
+ static bool sc23xx_sdio_pm_window;
+ static bool sc23xx_sdio_bus_down;
++/* The chip is off, or going off, after the last interface closed. */
++static bool sc23xx_sdio_chip_off;
+ 
+ static int sc23xx_sdio_pm_notify(struct notifier_block *nb,
+ 				 unsigned long action, void *data)
+@@ -176,7 +178,7 @@
+ 
+ static int sc23xx_sdio_tx_cmd(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ {
+-	if (READ_ONCE(sc23xx_sdio_bus_down))
++	if (READ_ONCE(sc23xx_sdio_bus_down) || READ_ONCE(sc23xx_sdio_chip_off))
+ 		return -EBUSY;
+ 
+ 	return sc23xx_sdio_tx(SC23XX_SDIO_TX_CMD_PORT, skb->data, skb->len,
+@@ -370,6 +372,21 @@
+ }
+ 
+ /*
++ * The event worker answers the firmware's own power-down request while the last
++ * interface closes. Such a command went to a chip that was losing power: it
++ * waited 3 s for the reply and could hold the SDIO bus for 17 s, and system
++ * sleep with it. Taking cmd_lock lets a running command finish, and every later
++ * one fails at once until the chip is back.
++ */
++static void sc23xx_sdio_power_off(struct sc23xx_dev *sdev)
++{
++	mutex_lock(&sdev->cmd_lock);
++	WRITE_ONCE(sc23xx_sdio_chip_off, true);
++	mutex_unlock(&sdev->cmd_lock);
++	stop_marlin(MARLIN_WIFI);
++}
++
++/*
+  * With every interface down the chip's Wi-Fi side has nothing to do, yet
+  * MARLIN_WIFI held it powered from probe to remove: ~0.8 mA of the RG
+  * Rotate's sleep current with Bluetooth off (plorpos-3yv.74.20). Release it
+@@ -386,18 +403,14 @@
+ 	if (ret)
+ 		return ret;
+ 
++	WRITE_ONCE(sc23xx_sdio_chip_off, false);
+ 	ret = sc23xx_sync_version(sdev);
+ 	if (!ret)
+ 		ret = sc23xx_load_hw_param(sdev, "sprd/wifi_board_config.ini");
+ 	if (ret)
+-		stop_marlin(MARLIN_WIFI);
++		sc23xx_sdio_power_off(sdev);
+ 
+ 	return ret;
+-}
+-
+-static void sc23xx_sdio_power_off(struct sc23xx_dev *sdev)
+-{
+-	stop_marlin(MARLIN_WIFI);
+ }
+ 
+ static const struct sc23xx_bus_ops sc23xx_sdio_bus_ops = {

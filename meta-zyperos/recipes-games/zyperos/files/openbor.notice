@@ -1,0 +1,9 @@
+`ZyperOS/openbor/OpenBOR` on the Pixel 2's card is OpenBOR, a program of its
+own rather than a libretro core: https://github.com/DCurrent/openbor at
+b8303cc (build 7144, ROCKNIX's openbor pin), built by `mk/build-openbor.sh`.
+BSD-3-Clause, Copyright (c) 2003 Roel van Mastbergen & Senile Team and (c)
+2004 OpenBOR Team. It links libvpx (BSD-3-Clause, the WebM Project) into
+itself; SDL2, libpng, zlib, libogg and libvorbis it takes from the device's
+system. The two licenses' notices, conditions and disclaimers ship beside it,
+`ZyperOS/openbor/LICENSE` and `LICENSE.libvpx`. The modules it plays are not
+part of it.

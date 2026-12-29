@@ -1,0 +1,62 @@
+Subject: [PATCH] Use the Rotate Type-C port for phones and the Link Cable
+
+Upstream-Status: Inappropriate [RG Rotate USB port]
+
+--- a/src/link_screen.c
++++ b/src/link_screen.c
+@@ -239,7 +239,8 @@
+ 	at = now ? now : 1;
+ 	known = plat_usb_power(&p) && p.known;
+ 	peer = plat_usb_peer();
+-	was = link_cable_side(known && p.plug && p.ask, known && p.host, peer == USB_PEER_COMPUTER);
++	was = link_cable_side(known && p.plug && p.ask, known && p.host,
++	                      peer == USB_PEER_COMPUTER || (known && p.computer));
+ 	if (known)
+ 		snprintf(line, sizeof line, "plug %u ask=%d host=%d pin=%d vbus=%d computer=%d, the PHY's %s", p.plug,
+ 		         p.ask, p.host, p.pin, p.vbus, p.computer,
+--- a/src/phonelink.c
++++ b/src/phonelink.c
+@@ -76,7 +76,7 @@
+ 
+ bool phonelink_is_handheld(const char *manufacturer)
+ {
+-	return manufacturer && same_word(manufacturer, "ZyperOS");
++	return manufacturer && (same_word(manufacturer, "ZyperOS") || same_word(manufacturer, "Rotate Linux"));
+ }
+ 
+ bool phonelink_new(char last[64], const char *ifname, const char *ip)
+--- a/src/sysmenu_screen.c
++++ b/src/sysmenu_screen.c
+@@ -3292,7 +3292,9 @@
+ 			usb_power p;
+ 			bool want = !g_usb_host;
+ 
+-			if (want && plat_usb_power(&p) && p.known && p.vbus != 0)
++			/* Power coming in is no reason against it here: a phone offers
++			 * it, and Type-C lets go of it before the roles change */
++			if (want && !(plat_usb_power(&p) && p.known))
+ 				return MENU_STAY;
+ 			if (plat_usb_host_demand(want))
+ 				g_usb_host = want;
+--- a/src/usbport.c
++++ b/src/usbport.c
+@@ -136,18 +136,10 @@
+ 
+ 		if (!on) return;
+ 		if (first_file(g_role, "role", role, sizeof role) && !strncmp(role, "host", 4)) {
+-			char tmp[310];
+-			int fd;
+ 			bool ok;
+ 			unsigned took = 0;
+ 
+-			snprintf(path, sizeof path, "%s/host", g_run);
+-			snprintf(tmp, sizeof tmp, "%s.new", path);
+-			fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+-			ok = fd >= 0 && write(fd, "off\n", 4) == 4;
+-			if (fd >= 0) close(fd);
+-			if (ok) ok = rename(tmp, path) == 0;
+-			if (!ok) unlink(tmp);
++			ok = plat_usb_host_demand(false);
+ 			if (!ok)
+ 				fprintf(stderr, "usb: could not write demand host off request for File Transfer\n");
+ 			else if (wait_not_host(USBPORT_ROLE_WAIT_MS, &took))

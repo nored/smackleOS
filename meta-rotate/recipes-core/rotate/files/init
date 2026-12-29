@@ -1,0 +1,90 @@
+#!/bin/busybox sh
+# First userspace. Start both hardware watchdogs while waiting for storage.
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+splash=
+fail() {
+    # Bring the text console back before reporting the failure on it.
+    [ -z "$splash" ] || { kill "$splash" 2>/dev/null && usleep 200000; }
+    echo "rotate-init: $1" >/dev/console
+    echo "rotate-init: $1" >/dev/tty0
+    echo "rotate-init: $1" >&2
+    # Stop on an unexpected root. Do not start a privileged recovery shell.
+    while :; do sleep 60; done
+}
+mount -t proc proc /proc || fail "No procfs"
+read -r init_at unused < /proc/uptime
+mount -t sysfs sysfs /sys || fail "No sysfs"
+mount -t devtmpfs devtmpfs /dev || fail "No devtmpfs"
+exec 2>/dev/kmsg
+/usr/sbin/rotate-splash </dev/null >/dev/null &
+splash=$!
+/usr/sbin/rotate-keeper --early </dev/null >/dev/null &
+keeper=$!
+acknowledge() {
+    n=0
+    while [ "$n" -lt "$2" ]; do
+        kill -0 "$keeper" 2>/dev/null || fail "Watchdog process exited"
+        if [ -s "$1" ] && read -r pid < "$1" && [ "$pid" = "$keeper" ]; then
+            return
+        fi
+        usleep 20000
+        n=$((n + 1))
+    done
+    fail "Watchdog acknowledgement timed out"
+}
+# Preserve early crash evidence in root-only RAM. Never erase persistent
+# records, log their contents, or copy them onto the removable card.
+if mount -t pstore pstore /sys/fs/pstore; then
+    (
+        umask 077
+        mkdir -m 0700 /dev/.rotate-pstore || exit 1
+        for record in /sys/fs/pstore/*; do
+            [ -f "$record" ] || continue
+            cp "$record" /dev/.rotate-pstore/ || exit 1
+        done
+    ) || echo "rotate-init: pstore copy failed" >&2
+else
+    echo "rotate-init: pstore unavailable" >&2
+fi
+# BEGIN SD ROOT
+# The handheld's internal storage must never be mounted as a fallback.
+root=/dev/mmcblk0p3
+n=0
+while [ ! -b "$root" ]; do
+    n=$((n + 1))
+    [ "$n" -lt 200 ] || fail "SD partition 3 unavailable"
+    usleep 100000
+done
+read -r media < /sys/class/block/mmcblk0/device/type || fail "No SD identification"
+[ "$media" = SD ] || fail "Unexpected root medium"
+[ "$(blkid -p -s UUID -o value "$root")" = "@ROOT_UUID@" ] || fail "Wrong root filesystem"
+mount -t ext4 -o rw,noatime,errors=remount-ro "$root" /newroot || fail "Cannot mount SD partition 3"
+selected_uuid="@ROOT_UUID@"
+# Updates: the system that belongs to this kernel, or back to the one before.
+. /usr/lib/rotate/switch
+if trial_over /newroot "@RELEASE@" && leave_system /newroot /dev/mmcblk0p2 /boot "@RELEASE@"; then
+    umount /newroot
+    reboot -f
+    fail "Restart failed"
+fi
+select_system /newroot "@RELEASE@" || fail "System change failed"
+# END SD ROOT
+read -r root_at unused < /proc/uptime
+# Resolve even absolute init symlinks in the guest root.
+chroot /newroot /bin/busybox test -x /sbin/init || fail "Guest init unavailable"
+chroot /newroot /bin/busybox test -x /usr/sbin/rotate-keeper || fail "Keeper unavailable"
+acknowledge /dev/.rotate-early.pid 1100
+for fs in sys proc dev; do
+    mount -o move /$fs /newroot/$fs || fail "Cannot move $fs"
+done
+kill -USR1 "$keeper" || fail "Watchdog handoff failed"
+acknowledge /newroot/dev/.rotate-keeper.pid 250
+read -r handoff_at unused < /newroot/proc/uptime
+# Only report the Linux block device name and the public image UUID.
+(umask 022; printf '%s %s\n' "${root#/dev/}" "$selected_uuid" > /newroot/dev/.rotate-root) ||
+    fail "Cannot record selected root"
+# devtmpfs survives switch_root and the later SysV /run mount.
+(umask 022; printf '%s %s %s\n' "$init_at" "$root_at" "$handoff_at" > /newroot/dev/.rotate-boot)
+echo "rotate-init: AP and PMIC handed off, starting SysV" >&2
+exec 2>&1
+exec switch_root /newroot /sbin/init

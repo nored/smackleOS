@@ -1,0 +1,18 @@
+Subject: [PATCH] Never rewrite the primary GPT from its backup on the Rotate
+
+A lookup must not write to eMMC. Android stays bootable next to the card.
+
+Upstream-Status: Inappropriate [RG Rotate SD boot policy]
+
+--- a/disk/part_efi.c
++++ b/disk/part_efi.c
+@@ -334,7 +334,9 @@
+ 			return -1;
+ 		} else {
+ 			/* Rewrite Primary GPT partition table with the value of Backup GPT */
++#ifndef CONFIG_RG_ROTATE
+ 			write_primary_gpt_table(dev_desc, gpt_head, pgpt_pte);
++#endif
+ 		}
+ 	}
+ 	/*Get the partition info*/

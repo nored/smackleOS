@@ -1,0 +1,19 @@
+#!/bin/sh
+# Bench card only. If the cable has power but the computer has not configured the
+# gadget 25 s after the start, keep the evidence across the next restart.
+case "${1:-start}" in start) ;; *) exit 0;; esac
+python3 /root/bench/key-record.py </dev/null >/dev/null 2>&1 &
+(
+    sleep 25
+    state=$(cat /sys/class/udc/*/state 2>/dev/null)
+    [ "$state" != configured ] || exit 0
+    out=/root/bench/usb-fail-$(date +%Y%m%d-%H%M%S).txt
+    {
+        echo "udc: $state, uptime $(cat /proc/uptime)"
+        grep . /sys/class/usb_role/*/role /sys/class/typec/port0/*_role /sys/class/power_supply/*/online /sys/class/power_supply/*/status /sys/kernel/config/usb_gadget/rotate/UDC
+        cat /sys/kernel/debug/usb/tcpm-*/log
+        for f in /sys/kernel/debug/usb/musb-hdrc*/regdump; do cat "$f"; done
+        dmesg | grep -iE 'musb|gadget|typec|usb' | tail -40
+    } > "$out" 2>&1
+    sync
+) </dev/null >/dev/null 2>&1 &

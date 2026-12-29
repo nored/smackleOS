@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# RG Rotate S20sendsigs, adapted from the pinned OE-Core initscripts.
+### BEGIN INIT INFO
+# Provides:          sendsigs
+# Required-Start:    umountnfs
+# Required-Stop:
+# Default-Start:     0 6
+# Default-Stop:
+# Short-Description: Stop remaining processes while keeping watchdogs alive
+### END INIT INFO
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+proc=/proc
+pidfile=/dev/.rotate-keeper.pid
+keeper=
+read_keeper() {
+    [ -r "$pidfile" ] && read -r candidate < "$pidfile" || return 1
+    case "$candidate" in ''|*[!0-9]*|0*|1) return 1 ;; esac
+    [ "$(readlink "$proc/$candidate/exe")" = /usr/sbin/rotate-keeper ] || return 1
+    keeper=$candidate
+}
+
+# Use SysV's own session exclusion. The first NSsid is the session
+# visible in this procfs. Missing data must never shorten the grace time.
+process_info() {
+    sid= state= kernel=
+    while read -r field value rest; do
+        case "$field" in
+            State:) state=$value ;;
+            NSsid:) sid=$value ;;
+            Kthread:) kernel=$value; break ;;
+        esac
+    done < "$1/status" || return 1
+    case "$kernel:$state" in 1:*|0:Z|0:X) return 0 ;; esac
+    case "$sid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$kernel" = 0 ] && [ -n "$state" ]
+}
+
+quiet() {
+    process_info "$proc/$$" || return 1
+    mine=$sid
+    [ -n "$mine" ] || return 1
+    for task in "$proc"/[0-9]*; do
+        case "${task##*/}" in 1|"$$"|"$keeper") continue ;; esac
+        if ! process_info "$task" 2>/dev/null; then
+            [ ! -d "$task" ] && continue
+            return 1
+        fi
+        case "$kernel:$state" in 1:*|0:Z|0:X) continue ;; esac
+        [ "$sid" = "$mine" ] || return 1
+    done
+    return 0
+}
+
+signal_remaining() {
+    keeper=
+    if read_keeper; then
+        /sbin/killall5 "$1" -o "$keeper"
+    else
+        echo 'sendsigs: missing verified watchdog owner' >&2
+        /sbin/killall5 "$1"
+    fi
+}
+
+centiseconds() {
+    # Include process scan time in the grace period on a busy board.
+    read -r up rest < "$proc/uptime" || return 1
+    case "$up" in *[!0-9.]*|*.*.*|.*) return 1 ;; *.[0-9][0-9]) ;; *) return 1 ;; esac
+    now=$((${up%.*} * 100 + 1${up#*.} - 100))
+}
+
+signal_remaining -15
+# A missing or unreadable procfs, an unacknowledged session shutdown
+# or an unverified keeper gets the original five-second grace period.
+if [ -n "$keeper" ] && [ -s /run/rotate-session.drained ] &&
+   [ ! -e /run/rotate-session.failed ] && [ ! -e /run/rotate-session.save-error ] &&
+   [ -r "$proc/$$/status" ] && centiseconds; then
+    deadline=$((now + 500))
+    while ! quiet; do
+        centiseconds || { sleep 5; break; }
+        [ "$now" -lt "$deadline" ] || break
+        sleep 0.1 || { sleep 5; break; }
+    done
+else
+    sleep 5
+fi
+# Revalidate the exception in case the original owner has exited.
+signal_remaining -9
+exit 0

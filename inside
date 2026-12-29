@@ -1,0 +1,164 @@
+#!/bin/bash
+set -eo pipefail
+mode=${1:-check}
+dir=/work/build
+case "$mode" in
+    check|stage) dir=/work/validate ;;
+    fetch) dir=$(mktemp -d /work/acquire.XXXXXXXX) ;;
+    build|repeat|bitbake) ;;
+    *) echo "Use check, fetch, stage, build, repeat or bitbake <args>" >&2; exit 2 ;;
+esac
+case "$mode" in
+    check|fetch) ;;
+    *) read -r mirror < /out/mirror.current
+       [[ $mirror =~ ^[0-9a-f]{64}$ ]]
+       echo "Mirror $mirror, review $ROTATE_REVIEW, host $ROTATE_HOST"
+       if [[ $mode != repeat ]]; then
+           downloads=/work/inputs-$mirror
+           python3 -B /mirror.py reuse "$mirror" "$downloads"
+       fi ;;
+esac
+configure_dir() {
+    local output=$1
+    mkdir -p "$output/conf"
+    cp /config/*.conf "$output/conf/"
+    # Offline, BitBake would ask the web mirror for a Git archive that lies in
+    # DL_DIR already. The sealed store is the mirror instead.
+    case "$mode" in
+        fetch) echo 'BB_GENERATE_MIRROR_TARBALLS = "1"' >> "$output/conf/local.conf" ;;
+        check|repeat) ;;
+        *) printf 'DL_DIR = "%s"\nSOURCE_MIRROR_URL = "file://%s/"\nBB_NO_NETWORK = "1"\n' "$downloads" "$downloads" >> "$output/conf/local.conf" ;;
+    esac
+}
+mapfile -t cores < <(sed -n 's/^    \(libretro-[a-z0-9-]*\) .*/\1/p' /work/meta-zyperos/recipes-games/libretro/packagegroup-rotate-cores.bb)
+[[ ${#cores[@]} == 38 ]]
+ports=(zyperos-eq rotate-ports rotate-ports-jpeg rotate-ports-icu rotate-ports-icu-native rotate-ports-sdl2-gfx libglvnd)
+ds_graph() {
+    local dep version compiler
+    for dep in gcc-cross-ds-aarch64 gcc-cross-aarch64 gcc-runtime vulkan-headers python3-native; do
+        grep -Fxq "\"libretro-dsperate.do_prepare_recipe_sysroot\" -> \"$dep.do_populate_sysroot\"" task-depends.dot || {
+            echo "Missing DS sysroot provider $dep" >&2
+            return 1
+        }
+    done
+    for version in 13.3.0 13.5.0; do
+        compiler=gcc-cross-aarch64
+        if [[ $version == 13.3.0 ]]; then compiler=gcc-cross-ds-aarch64; fi
+        grep -Fxq "\"$compiler.do_configure\" -> \"gcc-source-$version.do_preconfigure\"" task-depends.dot || {
+            echo "Wrong compiler source for $compiler" >&2
+            return 1
+        }
+    done
+    if grep -F '.do_prepare_recipe_sysroot" -> "gcc-cross-ds-aarch64.do_populate_sysroot"' task-depends.dot |
+        grep -v '^"libretro-dsperate\.' >&2; then
+        echo "Private DS compiler used by another recipe" >&2
+        return 1
+    fi
+}
+validate() {
+    bitbake -g rotate-image
+    ds_graph
+    for target in rotate-spl u-boot-rotate rotate-cboot-entry linux-rotate rotate-firmware rotate-initramfs rotate-internal-initramfs rotate-init-internal rotate-internal-rootfs rotate-runtime libsdl2 mesa diatom zyperos "${ports[@]}" rotate-access rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check packagegroup-rotate-cores packagegroup-rotate-diagnostics openbor "${cores[@]}" rotate-image; do
+        grep -Fx "$target" pn-buildlist
+    done
+    for task in rotate-cboot-entry.do_deploy rotate-spl.do_deploy u-boot-rotate.do_deploy linux-rotate.do_deploy rotate-initramfs.do_image_complete rotate-lab.do_image_complete rotate-internal-rootfs.do_image_complete rotate-internal-initramfs.do_image_complete; do
+        grep -Fxq "\"rotate-image.do_image_complete\" -> \"$task\"" task-depends.dot
+    done
+    grep -Fxq '"rotate-internal-rootfs.do_image_complete" -> "rotate-cboot-entry.do_deploy"' task-depends.dot
+    grep -Fxq '"rotate-internal-rootfs.do_image_complete" -> "rotate-internal-initramfs.do_image_complete"' task-depends.dot
+    grep -Fxq '"rotate-internal-rootfs.do_image_complete" -> "dtc-native.do_populate_sysroot"' task-depends.dot
+    cp pn-buildlist task-depends.dot "${evidence:-/out}/"
+}
+digest() {
+    (
+        cd tmp/deploy/images/rg-rotate
+        sha256sum rotate-spl.bin rotate-spl.img u-boot-dtb.bin rotate-uboot.img Image ums512-rg-rotate.dtb \
+            rotate-initramfs-rg-rotate.cpio.gz rotate-initramfs-rg-rotate.manifest rotate-boot.fat rotate-image-rg-rotate.rootfs.ext4 \
+            rotate-image-rg-rotate.rootfs.tar.gz rotate-image-rg-rotate.rootfs.manifest rotate-kernel.config \
+            rotate-internal-rootfs-rg-rotate.rootfs.ext4 rotate-internal-rootfs-rg-rotate.rootfs.tar.gz \
+            rotate-internal-rootfs-rg-rotate.rootfs.manifest rotate-internal-initramfs-rg-rotate.cpio.gz \
+            rotate-cboot-entry.bin rotate-internal-boot.staging rotate-internal-vendor_boot.staging rotate-internal-dtbo.staging rotate-internal-staging.json \
+            rotate-internal-initramfs-rg-rotate.manifest rotate-internal-review.json rotate-internal-recovery.tar \
+            rotate-lab-rg-rotate.rootfs.tar.gz rotate-lab-rg-rotate.rootfs.manifest \
+            rotate-kernel.release rotate-modules.order rotate-sd.img
+    )
+}
+if [[ "$mode" == repeat ]]; then
+    # G8 must reproduce the integrated candidate. Matching outputs from
+    # an unrelated run cannot qualify.
+    test "$(cat /out/build.status)" = "exit 0"
+    test "$(cat /out/release/first.mirror)" = "$mirror"
+    grep -Eq '^[0-9a-f]{64}  rotate-sd\.img$' /out/release/first.sha256
+    grep -Eq '^[0-9a-f]{64}  rotate-spl\.img$' /out/release/first.sha256
+    grep -Eq '^[0-9a-f]{64}  rotate-uboot\.img$' /out/release/first.sha256
+    (cd /out/release/images && sha256sum -c /out/release/first.sha256)
+    # Allocate both build roots once and retain them, including failed runs.
+    pair=$(mktemp -d /work/repeat.XXXXXXXX)
+    root="/out/${pair##*/}"
+    mkdir "$root"
+    exec > >(tee "$root/repeat.log") 2>&1
+    echo "$root" > /out/repeat.current
+    echo running > "$root/status"
+    trap 'echo "exit $?" > "$root/status"' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    cp "/out/mirror.$mirror.json" "$root/"
+    cp /out/release/first.sha256 "$root/candidate.sha256"
+    for attempt in first second; do
+        (
+            dir="$pair/$attempt"
+            evidence="$root/$attempt"
+            mkdir "$dir" "$evidence"
+            python3 -B /mirror.py restore "$mirror" "$dir/downloads"
+            configure_dir "$dir"
+            cat >> "$dir/conf/local.conf" <<'EOF'
+DL_DIR = "${TOPDIR}/downloads"
+SOURCE_MIRROR_URL = "file://${TOPDIR}/downloads/"
+BB_NO_NETWORK = "1"
+SSTATE_MIRRORS = ""
+SSTATE_DIR = "${TOPDIR}/sstate-cache"
+TMPDIR = "${TOPDIR}/tmp"
+EOF
+            test ! -e "$dir/tmp" && test ! -e "$dir/sstate-cache" || exit 1
+            cp -R "$dir/conf" "$evidence/"
+            source /work/poky/oe-init-build-env "$dir" >/dev/null
+            validate
+            bitbake rotate-image
+            digest > "$evidence/release.sha256"
+            cp -a tmp/deploy/images/rg-rotate "$evidence/images"
+            (cd "$evidence/images" && sha256sum -c "$evidence/release.sha256")
+            diff -u "$root/candidate.sha256" "$evidence/release.sha256"
+        )
+    done
+    diff -u "$root/first/release.sha256" "$root/second/release.sha256"
+    exit 0
+fi
+configure_dir "$dir"
+source /work/poky/oe-init-build-env "$dir" >/dev/null
+case "$mode" in
+    check) validate ;;
+    stage)
+        validate
+        bitbake -c patch "${cores[@]}" "${ports[@]}" openbor rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check libsdl2 zyperos diatom mesa rotate-spl u-boot-rotate
+        bitbake -c populate_lic "${cores[@]}" "${ports[@]}" openbor rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check libsdl2 zyperos diatom mesa rotate-spl u-boot-rotate rotate-firmware rotate-init rotate-runtime
+        ;;
+    fetch)
+        validate
+        bitbake --runall=fetch rotate-image
+        python3 -B /mirror.py seal "${dir##*/}"
+        ;;
+    build)
+        exec > >(tee "/out/$mode.log") 2>&1
+        echo running > "/out/$mode.status"
+        trap 'echo "exit $?" > "/out/$mode.status"' EXIT
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
+        validate
+        bitbake rotate-image
+        digest > "$dir/release.sha256"
+        # Earlier releases stay available for quality/release.py rollback.
+        python3 -B /release.py --out /out publish tmp/deploy/images/rg-rotate "$dir/release.sha256" "$mirror"
+        ;;
+    bitbake) shift; bitbake "$@" ;;
+    *) echo "Use check, fetch, stage, build, repeat or bitbake <args>" >&2; exit 2 ;;
+esac

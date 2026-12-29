@@ -1,0 +1,161 @@
+Use the provisioned system SSH service and show its public host key locally.
+Upstream-Status: Inappropriate [Rotate SysV and CDC ACM]
+
+--- a/src/about_screen.h
++++ b/src/about_screen.h
+@@ -37,7 +37,9 @@
+ 	char ver[48], addr[80], batt[32], up[48];
+ 	char restart[96];        /* the Last Restart row's value: "K1W · 0.6 s" */
+ 	char kernel[64];         /* "the Pixel 2 kernel": the handheld's own */
+-	menu_row system[ABOUT_SYSTEM_ROWS], details[ABOUT_DETAIL_ROWS + 1];
++	menu_row system[ABOUT_SYSTEM_ROWS], details[ABOUT_DETAIL_ROWS + 1 + 9];
++	bool interactive, have_key;
++	char host_parts[7][11];
+ 	int nsystem;             /* 4; one more with Last Restart (lastboot.h), one more
+ 	                          * with the Developer Mode row (devmode.h); then, with
+ 	                          * Last Restart, the hint as a note, A Report a Bug */
+@@ -61,6 +63,7 @@
+ } about_view;
+ 
+ /* What main.c uses of it; each is described where it is defined */
++void about_ssh_screen(app *a);
+ void about_pages(app *a, about_view *v);
+ int about_width(app *a, const about_view *v);
+ void about_refresh(about_view *v, unsigned now);
+--- a/src/about_screen.c
++++ b/src/about_screen.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: GPL-3.0-only */
+ #include "about_screen.h"
++#include "rotate-ssh.h"
+ #include "hkstore.h"
+ #include "ds/mark.h"   /* ds_bar_in */
+ 
+@@ -196,6 +197,20 @@
+ 		if (v->has_panel)
+ 			v->details[v->ndetails++] = (menu_row){ T(S_ABOUT_PANEL),
+ 			                                        v->panel[0] ? v->panel : T(S_ABOUT_UNKNOWN), false };
++		/* Do not add host identity to automated screenshots. */
++		if (v->interactive) {
++			static const char *const labels[] = {
++				"Key 1/7", "Key 2/7", "Key 3/7", "Key 4/7",
++				"Key 5/7", "Key 6/7", "Key 7/7"
++			};
++			v->details[v->ndetails++] = (menu_row){ "SSH tester",
++				access("/etc/ssh/rotate_authorized_keys", R_OK) == 0 ? "Key enrolled" : "No key in Developer", false };
++			v->details[v->ndetails++] = (menu_row){ "Host key",
++				v->have_key ? "ssh-ed25519" : "Unavailable", false };
++			if (v->have_key)
++				for (int i = 0; i < 7; ++i)
++					v->details[v->ndetails++] = (menu_row){ labels[i], v->host_parts[i], false };
++		}
+ 	}
+ 	/* Use the shared cable cache, so About follows charger changes as the
+ 	 * status corner does instead of waiting for the storage refresh. */
+@@ -322,14 +337,16 @@
+ 	}
+ }
+ 
+-void about_screen(app *a)
++static void about_at(app *a, int page)
+ {
+ 	about_view v = { 0 };
+-	int page = 0, drawn = -1;   /* the page the scroll's span was last measured on */
++	int drawn = -1;   /* the page the scroll's span was last measured on */
+ 	bool done = false;
+ 	int lv = panel_open();
+ 	float k;
+ 
++	v.interactive = true;
++	v.have_key = rotate_public_host_key(v.host_parts);
+ 	while (!done && !want_quit && a->running) {
+ 		unsigned now = plat_now_ms();
+ 		bool refresh = !v.primed || now - v.refreshed >= 2000;
+@@ -435,6 +452,9 @@
+ 	about_thanks_free(&v.thanks);
+ }
+ 
++void about_screen(app *a) { about_at(a, 0); }
++void about_ssh_screen(app *a) { about_at(a, 1); }
++
+ /* MENU > Controls: what every button does, a page per place. Read-only like
+  * About, and paged with left and right the way Play Time changes its window -
+  * the whole list at once is thirty rows nobody reads. */
+--- a/src/devmode_screen.c
++++ b/src/devmode_screen.c
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-only */
+ #include "devmode_screen.h"
++#include "about_screen.h"
++#include "rotate-ssh.h"
+ #include "link.h"
+ 
+ #include "aout_route.h"
+@@ -163,6 +165,7 @@
+ 
+ void dev_ssh_tick(void)
+ {
++	if (rotate_system_ssh()) return;
+ 	unsigned now = plat_now_ms();
+ 	char keydir[CFG_STR * 2], ifn[16], wip[64];
+ 	sshlink_facts f;
+@@ -394,6 +397,7 @@
+ 
+ bool dev_usb_keeps_wifi_off(void)
+ {
++	if (rotate_system_ssh()) return false;
+ 	return g_dev_port_kept_shot || (!plat_has_wifi() && dev_usb_row() == 1);
+ }
+ 
+@@ -470,6 +474,10 @@
+  * row while that switch is why there is no Wi-Fi) */
+ void dev_screen_at(app *a, int row)
+ {
++	if (rotate_system_ssh()) {
++		about_ssh_screen(a);
++		return;
++	}
+ 	static dev_page pg;
+ 
+ 	char keydir[CFG_STR * 2];
+--- a/src/devtools_network.c
++++ b/src/devtools_network.c
+@@ -13,6 +13,7 @@
+ #include "net.h"
+ #include "panel.h"
+ #include "sshlink.h"
++#include "rotate-ssh.h"
+ #include "status.h"         /* status_rssi_dbm */
+ #include "usbpeer.h"        /* plat_usb_peer, plat_usb_power */
+ #include "uisound.h"
+@@ -296,10 +297,14 @@
+ 	/* the gadget controller's own word, while a computer is there to give
+ 	 * it meaning */
+ 	if (g_nw.gadget[0] && g_nw.computer) ROW("Gadget State", "%s", g_nw.gadget);
+-	ROW("Cable Address", "%s", g_nw.cable[0] ? g_nw.cable : "Not Connected");
++	if (!rotate_system_ssh())
++		ROW("Cable Address", "%s", g_nw.cable[0] ? g_nw.cable : "Not Connected");
+ 	if (g_nw.peer[0]) ROW("Computer", "%s", g_nw.peer);
+ 	ROW("zyperos.local", "%s", mdns_ready() ? (mdns_name()[0] ? mdns_name() : "Answers") : "Not Answering");
+-	ROW("SSH", "%s", sshlink_on() ? "Listening" : "Off");
++	if (rotate_system_ssh())
++		ROW("SSH tester", "%s", access("/etc/ssh/rotate_authorized_keys", R_OK) ? "No key" : "Key enrolled");
++	else
++		ROW("SSH", "%s", sshlink_on() ? "Listening" : "Off");
+ 	if (sshlink_on()) ROW("SSH Sessions", "%d", sshlink_sessions());
+ 	ROW("Gateway", "%s", g_nw.gw[0] ? g_nw.gw : "None");
+ 	ROW("DNS", "%s", g_nw.dns[0] ? g_nw.dns : "None");
+@@ -354,7 +359,12 @@
+ 			snprintf(l1, sizeof l1, "Not connected");
+ 			snprintf(l2, sizeof l2, "Nothing plugged in");
+ 		}
+-		tile(a, ro.x, ro.y, tw, "Cable \xc2\xb7 usb0", l1, l2);
++		if (rotate_system_ssh())
++			tile(a, ro.x, ro.y, tw, "USB serial",
++			     g_nw.computer && !strcmp(g_nw.gadget, "configured") ? "Configured" : "Not connected",
++			     "SSH via ttyGS0");
++		else
++			tile(a, ro.x, ro.y, tw, "Cable \xc2\xb7 usb0", l1, l2);
+ 		if (!plat_has_wifi()) {
+ 			snprintf(l1, sizeof l1, "No radio here");
+ 			l2[0] = '\0';

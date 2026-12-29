@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Sign the update parts of an image build and pack them into one file.
+
+make-update PARTS OUTPUT-FOLDER [--key FILE]
+make-update --new-key          create the signing key once
+
+PARTS is rotate-update-parts from the build. The private key never enters
+the build or an image. Without it no handheld accepts another update, so
+keep a copy of it somewhere safe.
+"""
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+KEY = Path.home()/'.config/rotate-linux/update-signing-key.pem'
+PUBLIC = Path(__file__).resolve().parent/'meta-rotate/recipes-core/rotate/files/update-keys'
+FILES = ('Image.gz', 'board.dtb', 'initramfs.cpio.gz', 'root.tar.zst')
+
+
+def openssl(*args):
+    # macOS ships LibreSSL as openssl. It cannot sign with Ed25519 like this.
+    for name in (os.environ.get('OPENSSL'), 'openssl', '/opt/homebrew/bin/openssl'):
+        program = name and shutil.which(name)
+        if program and subprocess.run([program, 'version'], capture_output=True, text=True).stdout.startswith('OpenSSL'):
+            return subprocess.run([program, *map(str, args)], check=True, capture_output=True).stdout
+    sys.exit('OpenSSL 3 or newer is needed')
+
+
+def new_key():
+    if KEY.exists():
+        sys.exit('%s exists already and stays as it is' % KEY)
+    KEY.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.umask(0o077)
+    openssl('genpkey', '-algorithm', 'ed25519', '-out', KEY)
+    raw = openssl('pkey', '-in', KEY, '-pubout', '-outform', 'DER')[-32:]
+    PUBLIC.mkdir(exist_ok=True)
+    target = PUBLIC/(hashlib.sha256(raw).hexdigest()[:16] + '.pem')
+    target.write_bytes(openssl('pkey', '-in', KEY, '-pubout'))
+    target.chmod(0o644)
+    print('private %s\npublic  %s' % (KEY, target))
+
+
+def pack(parts, output, key):
+    text = (parts/'manifest').read_bytes()
+    lines = text.decode('ascii').splitlines()
+    facts = dict(line.split(' ', 1) for line in lines if not line.startswith('file '))
+    listed = {line.split(' ')[1]: line.split(' ')[2:] for line in lines if line.startswith('file ')}
+    if lines[0] != 'rotate-update 1' or set(listed) != set(FILES):
+        sys.exit('Unexpected list of parts')
+    for name in FILES:
+        digest = hashlib.sha256()
+        with open(parts/name, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                digest.update(block)
+        if [str((parts/name).stat().st_size), digest.hexdigest()] != listed[name]:
+            sys.exit('%s differs from the list' % name)
+    with tempfile.TemporaryDirectory() as tmp:
+        signature = Path(tmp)/'sig'
+        openssl('pkeyutl', '-sign', '-inkey', key, '-rawin', '-in', parts/'manifest', '-out', signature)
+        signature = signature.read_bytes()
+    target = output/('rotate-linux-%s.update' % facts['release'])
+    new = target.with_suffix('.new')
+    with tarfile.open(new, 'w', format=tarfile.USTAR_FORMAT) as tar:
+        for name, data in (('manifest', text), ('manifest.sig', signature)):
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            tar.addfile(item, io.BytesIO(data))
+        for name in FILES:
+            item = tarfile.TarInfo(name)
+            item.size = (parts/name).stat().st_size
+            with open(parts/name, 'rb') as f:
+                tar.addfile(item, f)
+    new.replace(target)
+    print(target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('parts', nargs='?', type=Path)
+    parser.add_argument('output', nargs='?', type=Path)
+    parser.add_argument('--key', type=Path, default=KEY)
+    parser.add_argument('--new-key', action='store_true')
+    args = parser.parse_args()
+    if args.new_key:
+        new_key()
+    elif args.parts and args.output:
+        pack(args.parts, args.output, args.key)
+    else:
+        parser.error('PARTS and OUTPUT-FOLDER are needed')
+
+
+if __name__ == '__main__':
+    main()

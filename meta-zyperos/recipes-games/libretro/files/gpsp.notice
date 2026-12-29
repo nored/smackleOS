@@ -1,0 +1,1 @@
+| `gpsp_libretro.so` | Game Boy Advance (the second core) | GPL-2.0 | https://github.com/libretro/gpsp at 5819380 (gpSP v1.1.0), its libretro core with its ARMv8 dynarec and its built-in BIOS (Normmatt's open GBA BIOS, `bios/`, GPL-2.0); built by `mk/build-small-cores.sh`, not the buildbot |

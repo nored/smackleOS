@@ -1,0 +1,389 @@
+Subject: [PATCH] Synchronize cyclic DMA and unwind failed PCM opens and starts
+
+Upstream-Status: Inappropriate [Rotate vendor audio stack]
+
+--- a/drivers/dma/sprd-dma.c
++++ b/drivers/dma/sprd-dma.c
+@@ -338,7 +338,7 @@
+ 			    SPRD_DMA_REQ_EN);
+ }
+ 
+-static void sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
++static int sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
+ {
+ 	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
+ 	u32 pause, timeout = SPRD_DMA_PAUSE_CNT;
+@@ -355,13 +355,15 @@
+ 			cpu_relax();
+ 		} while (--timeout > 0);
+ 
+-		if (!timeout)
+-			dev_warn(sdev->dma_dev.dev,
+-				 "pause dma controller timeout\n");
++		if (!timeout) {
++			dev_warn(sdev->dma_dev.dev, "pause dma controller timeout\n");
++			return -ETIMEDOUT;
++		}
+ 	} else {
+ 		sprd_dma_chn_update(schan, SPRD_DMA_CHN_PAUSE,
+ 				    SPRD_DMA_PAUSE_EN, 0);
+ 	}
++	return 0;
+ }
+ 
+ static void sprd_dma_stop_and_disable(struct sprd_dma_chn *schan)
+@@ -648,25 +650,26 @@
+ 
+ static int sprd_dma_alloc_chan_resources(struct dma_chan *chan)
+ {
+-	return pm_runtime_get_sync(chan->device->dev);
++	return pm_runtime_resume_and_get(chan->device->dev);
++}
++
++static void sprd_dma_synchronize(struct dma_chan *chan)
++{
++	vchan_synchronize(&to_sprd_dma_chan(chan)->vc);
+ }
+ 
+ static void sprd_dma_free_chan_resources(struct dma_chan *chan)
+ {
+ 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+-	struct virt_dma_desc *cur_vd = NULL;
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&schan->vc.lock, flags);
+ 	if (schan->cur_desc)
+-		cur_vd = &schan->cur_desc->vd;
+-
++		vchan_terminate_vdesc(&schan->cur_desc->vd);
+ 	sprd_dma_stop(schan);
+ 	spin_unlock_irqrestore(&schan->vc.lock, flags);
+ 
+-	if (cur_vd)
+-		sprd_dma_free_desc(cur_vd);
+-
++	sprd_dma_synchronize(chan);
+ 	vchan_free_chan_resources(&schan->vc);
+ 	pm_runtime_put(chan->device->dev);
+ }
+@@ -1055,12 +1058,15 @@
+ {
+ 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+ 	unsigned long flags;
++	int ret;
+ 
+ 	spin_lock_irqsave(&schan->vc.lock, flags);
+-	sprd_dma_pause_resume(schan, true);
++	ret = sprd_dma_pause_resume(schan, true);
++	if (ret)
++		sprd_dma_pause_resume(schan, false);
+ 	spin_unlock_irqrestore(&schan->vc.lock, flags);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int sprd_dma_resume(struct dma_chan *chan)
+@@ -1078,21 +1084,22 @@
+ static int sprd_dma_terminate_all(struct dma_chan *chan)
+ {
+ 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+-	struct virt_dma_desc *cur_vd = NULL;
+ 	unsigned long flags;
+ 	LIST_HEAD(head);
++	LIST_HEAD(deferred);
+ 
+ 	spin_lock_irqsave(&schan->vc.lock, flags);
+ 	if (schan->cur_desc)
+-		cur_vd = &schan->cur_desc->vd;
+-
++		vchan_terminate_vdesc(&schan->cur_desc->vd);
+ 	sprd_dma_stop(schan);
+ 
++	/* The cyclic tasklet may already hold a callback. Keep its descriptor
++	 * on desc_terminated until synchronize, even on repeated termination.
++	 */
++	list_splice_init(&schan->vc.desc_terminated, &deferred);
+ 	vchan_get_all_descriptors(&schan->vc, &head);
++	list_splice_init(&deferred, &schan->vc.desc_terminated);
+ 	spin_unlock_irqrestore(&schan->vc.lock, flags);
+-
+-	if (cur_vd)
+-		sprd_dma_free_desc(cur_vd);
+ 
+ 	vchan_dma_desc_free_list(&schan->vc, &head);
+ 	return 0;
+@@ -1196,6 +1203,7 @@
+ 	sdev->dma_dev.device_pause = sprd_dma_pause;
+ 	sdev->dma_dev.device_resume = sprd_dma_resume;
+ 	sdev->dma_dev.device_terminate_all = sprd_dma_terminate_all;
++	sdev->dma_dev.device_synchronize = sprd_dma_synchronize;
+ 
+ 	for (i = 0; i < chn_count; i++) {
+ 		dma_chn = &sdev->channels[i];
+--- a/sound/soc/sprd/vendor/sprd-dmaengine-pcm.c
++++ b/sound/soc/sprd/vendor/sprd-dmaengine-pcm.c
+@@ -434,6 +434,8 @@
+ 			mutex_unlock(&pm_dma->pm_mtx_cnt);
+ 			pr_err("%s:agdsp_access_enable:error:%d",
+ 				__func__, ret);
++			runtime->private_data = NULL;
++			devm_kfree(dev, rtd);
+ 			goto out;
+ 		}
+ 		rtd->is_access_enabled = true;
+@@ -502,7 +504,7 @@
+ 		pr_err("ioremap_nocache failed for rtd->dma_cfg_virt[1]");
+ 		goto err;
+ 	}
+-	memset_io(rtd->dma_cfg_virt[0], 0, size_inout);
++	memset_io(rtd->dma_cfg_virt[1], 0, size_inout);
+ 	pr_info("rtd->dma_cfg_virt[0] =%#lx, rtd->dma_cfg_phy[0] =%#lx,",
+ 		(unsigned long)rtd->dma_cfg_virt[0],
+ 		(unsigned long)rtd->dma_cfg_phy[0]);
+@@ -517,6 +519,8 @@
+ 	/*pmc dma data*/
+ 	ret = sprd_pcm_preallocate_dma_ddr32_buffer(pcm,
+ 		substream->stream);
++	if (ret)
++		goto err;
+ 	rtd->dma_cfg_array = devm_kzalloc(dev, hw_chan * ((
+ 		runtime->hw.periods_max * sizeof(struct scatterlist))
+ 		+ sizeof(struct sprd_dma_cfg)), GFP_KERNEL);
+@@ -542,8 +546,14 @@
+ 	return ret;
+ 
+ err:
+-	pr_err("ERR:dma_pdata alloc failed!\n");
++	if (!ret)
++		ret = -ENOMEM;
+ 	mutex_lock(&pm_dma->pm_mtx_cnt);
++	if (sprd_is_normal_playback(snd_soc_rtd_to_cpu(srtd, 0)->id,
++				    substream->stream))
++		pm_dma->normal_rtd = NULL;
++	else
++		pm_dma->no_pm_cnt--;
+ 	/* dma related need to access auio dsp sys */
+ 	if (rtd->is_access_enabled) {
+ 		agdsp_access_disable();
+@@ -614,6 +624,7 @@
+ 			substream->dma_buffer.addr = (dma_addr_t)NULL;
+ 		}
+ 	}
++	runtime->private_data = NULL;
+ 	devm_kfree(dev, rtd);
+ out:
+ 	return ret;
+@@ -907,7 +918,6 @@
+ 				rtd->dma_chn[i] = NULL;
+ 				rtd->dma_tx_des[i] = NULL;
+ 				rtd->cookie[i] = 0;
+-				rtd->params = NULL;
+ 				normal_dma_protect_spin_unlock(substream);
+ 				dma_release_channel(temp_dma_chan);
+ 			}
+@@ -1329,7 +1339,7 @@
+ 	struct snd_pcm_runtime *runtime;
+ 	struct sprd_runtime_data *rtd;
+ 	struct dma_chan *chn[SPRD_PCM_CHANNEL_MAX];
+-	int i;
++	int i, ret;
+ 
+ 	if (!substream || !substream->runtime)
+ 		return 0;
+@@ -1357,13 +1367,18 @@
+ 	normal_dma_protect_mutex_unlock(substream);
+ 
+ 	for (i = 0; i < rtd->hw_chan; i++) {
+-		if (chn[i])
+-			dmaengine_terminate_sync(chn[i]);
++		if (!chn[i])
++			continue;
++		ret = dmaengine_terminate_sync(chn[i]);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	return sprd_pcm_arm_dma(substream, &rtd->saved_params,
+ 				rtd->saved_ch_cnt);
+ }
++
++static int sprd_pcm_hw_free(struct snd_pcm_substream *substream);
+ 
+ static int sprd_pcm_hw_params(struct snd_pcm_substream *substream,
+ 			      struct snd_pcm_hw_params *params)
+@@ -1387,8 +1402,12 @@
+ 		dma_data = snd_soc_dai_get_dma_data(snd_soc_rtd_to_cpu(be_rtd, 0), substream);
+ 	else
+ 		dma_data = snd_soc_dai_get_dma_data(snd_soc_rtd_to_cpu(srtd, 0), substream);
++	if (rtd->params)
++		sprd_pcm_hw_free(substream);
+ 	if (!dma_data)
+ 		goto no_dma;
++	if (!substream->dma_buffer.area || totsize > substream->dma_buffer.bytes)
++		return -EINVAL;
+ 
+ 	ch_cnt = params_channels(params);
+ 	if (dma_data->use_mcdt == 1)
+@@ -1454,6 +1473,8 @@
+ 
+ 	return ret;
+ hw_param_err:
++	/* ASoC rolls back only components whose hw_params succeeded. */
++	sprd_pcm_hw_free(substream);
+ 	pr_err("hw_param_err\n");
+ 	/*
+ 	 * Several of the failure paths above used to fall through with
+@@ -1481,8 +1502,6 @@
+ 		sprd_dai_pcm_name(snd_soc_rtd_to_cpu(srtd, 0)), snd_soc_rtd_to_cpu(srtd, 0)->id,
+ 		PCM_DIR_NAME(substream->stream));
+ 	pm_dma = get_pm_dma();
+-	snd_pcm_set_runtime_buffer(substream, NULL);
+-
+ 	if (dma) {
+ 		normal_dma_protect_mutex_lock(substream);
+ 		for (i = 0; i < rtd->hw_chan; i++) {
+@@ -1499,8 +1518,10 @@
+ 			}
+ 		}
+ 		rtd->params = NULL;
++		rtd->saved_ch_cnt = 0;
+ 		normal_dma_protect_mutex_unlock(substream);
+ 	}
++	snd_pcm_set_runtime_buffer(substream, NULL);
+ 
+ 	return 0;
+ }
+@@ -1562,69 +1583,69 @@
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
+ 		normal_dma_protect_spin_lock(substream);
+-		if (rtd->dma_tx_des[0] == NULL) {
+-			normal_dma_protect_spin_unlock(substream);
+-			pr_info("%s dma_tx_des[0] is null ret=%#x, %d\n",
+-				__func__, -ENODATA, -ENODATA);
+-			return -ENODATA;
+-		}
+-		for (i = 0; i < rtd->hw_chan; i++) {
+-			if (rtd->dma_tx_des[i])
+-				rtd->cookie[i] = dmaengine_submit(
+-					rtd->dma_tx_des[i]);
+-		}
+-
+-		for (i = 0; i < rtd->hw_chan; i++) {
+-			if (rtd->dma_chn[i])
+-				dma_async_issue_pending(rtd->dma_chn[i]);
+-		}
+-
+-		pr_info("pcm Start\n");
+-		normal_dma_protect_spin_unlock(substream);
+-		break;
++		/* FAST has one interleaved MCDT channel even for stereo. */
++		if (rtd->saved_ch_cnt <= 0 || rtd->saved_ch_cnt > rtd->hw_chan) {
++			ret = -ENODATA;
++			goto unlock;
++		}
++		for (i = 0; i < rtd->saved_ch_cnt; i++) {
++			if (!rtd->dma_chn[i] || !rtd->dma_tx_des[i]) {
++				ret = -ENODATA;
++				goto unlock;
++			}
++		}
++		for (i = 0; i < rtd->saved_ch_cnt; i++) {
++			rtd->cookie[i] = dmaengine_submit(rtd->dma_tx_des[i]);
++			rtd->dma_tx_des[i] = NULL;
++			ret = dma_submit_error(rtd->cookie[i]);
++			if (ret)
++				goto unlock;
++		}
++		for (i = 0; i < rtd->saved_ch_cnt; i++)
++			dma_async_issue_pending(rtd->dma_chn[i]);
++		goto unlock;
++
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+-		/*
+-		 * PAUSE_PUSH and SUSPEND leave the hardware pause bit set with
+-		 * the descriptor still loaded, so there is nothing to submit
+-		 * here. Only sprd_dma_start() rewrites SPRD_DMA_CHN_PAUSE, and
+-		 * sprd_dma_issue_pending() skips it while cur_desc is still
+-		 * set - re-submitting therefore queues a second descriptor and
+-		 * leaves the channel paused for good. Lift the pause instead,
+-		 * which is what the in-tree sprd-pcm-dma.c does for the same
+-		 * controller.
+-		 */
++		/* The descriptor is already active. Never submit it twice. */
+ 		normal_dma_protect_spin_lock(substream);
+-		if (rtd->dma_chn[0] == NULL) {
+-			normal_dma_protect_spin_unlock(substream);
+-			pr_info("%s dma_chn[0] is null ret=%#x, %d\n",
+-				__func__, -ENODATA, -ENODATA);
+-			return -ENODATA;
+-		}
+-		for (i = 0; i < rtd->hw_chan; i++) {
+-			if (rtd->dma_chn[i])
+-				dmaengine_resume(rtd->dma_chn[i]);
+-		}
+-		pr_info("pcm Resume\n");
+-		normal_dma_protect_spin_unlock(substream);
+-		break;
++		for (i = 0; i < rtd->saved_ch_cnt; i++) {
++			if (!rtd->dma_chn[i] || rtd->cookie[i] <= 0)
++				ret = -ENODATA;
++			else
++				ret = dmaengine_resume(rtd->dma_chn[i]);
++			if (ret) {
++				while (i > 0) {
++					i--;
++					dmaengine_pause(rtd->dma_chn[i]);
++				}
++				goto unlock;
++			}
++		}
++		goto unlock;
++
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+ 		normal_dma_protect_spin_lock(substream);
+-		pr_info("pcm Stop\n");
+-		if (rtd->dma_chn[0] == NULL) {
+-			normal_dma_protect_spin_unlock(substream);
+-			pr_info("%s dma_chn[0] is null ret=%#x, %d\n",
+-				__func__, -ENODATA, -ENODATA);
+-			return -ENODATA;
+-		}
+-		for (i = 0; i < rtd->hw_chan; i++) {
+-			if (rtd->dma_chn[i])
+-				dmaengine_pause(rtd->dma_chn[i]);
++		for (i = 0; i < rtd->saved_ch_cnt; i++) {
++			int err = rtd->dma_chn[i] ?
++				dmaengine_pause(rtd->dma_chn[i]) : -ENODATA;
++
++			if (err && rtd->dma_chn[i] && cmd != SNDRV_PCM_TRIGGER_PAUSE_PUSH)
++				dmaengine_terminate_async(rtd->dma_chn[i]);
++			if (err && !ret)
++				ret = err;
++			if (ret && cmd == SNDRV_PCM_TRIGGER_PAUSE_PUSH) {
++				while (i > 0) {
++					i--;
++					dmaengine_resume(rtd->dma_chn[i]);
++				}
++				goto unlock;
++			}
+ 		}
+ 		rtd->cb_called = 0;
+-		pr_info("pcm E\n");
++unlock:
+ 		normal_dma_protect_spin_unlock(substream);
+ 		break;
+ 	default:
+@@ -1837,6 +1858,8 @@
+ 			audio_mem_free(IRAM_NORMAL_C_DATA, buf->addr, 0);
+ 		else
+ 			audio_mem_free(DDR32, buf->addr, size);
++		buf->addr = 0;
++		buf->bytes = 0;
+ 		return -ENOMEM;
+ 	}
+ 

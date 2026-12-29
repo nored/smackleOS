@@ -1,0 +1,92 @@
+Subject: [PATCH] Show a pending sleep refusal over a foreground port
+
+Upstream-Status: Inappropriate [Rotate power and display integration]
+
+--- a/tools/portkeys.c
++++ b/tools/portkeys.c
+@@ -192,6 +192,7 @@
+ #include "portmenu.h"
+ #include "ctl.h"
+ #include "rotate-home.h"
++#include "../src/device/rotate-sleep-notice.h"
+ #include "sidelights.h"
+ #include "status.h"
+ #include "themefile.h"
+@@ -1088,6 +1089,29 @@
+ 	N.own_h = h;
+ 	N.live = px && w > 0 && h > 0;
+ 	N.until = now_ms() + ms;
++}
++
++/* Only open the notice after a /run event or on the existing fallback
++ * poll. A port can still be settling its display when the request arrives. */
++static bool rotate_check_sleep = true;
++static char rotate_pending;
++static long long rotate_until;
++
++static void rotate_port_notice(void)
++{
++	static uint32_t *pixels;
++	int theme = pkset_bar_theme(appearance_read ? appearance_word : NULL, time(NULL), THEME_FILE);
++	int sw = 0, sh = 0, w = 0, h = 0;
++	const char *path = rotate_notice_path(rotate_pending == 'U', theme == DS_DARK);
++	uint32_t *src = dtov_read(path, &sw, &sh, NULL);
++	uint32_t *next = dtov_scale(src, sw, sh, pk_s, &w, &h, NULL, NULL);
++	free(src);
++	rotate_pending = 0;
++	if (!next) return;
++	if (S.note == pixels) S.note = NULL;
++	free(pixels);
++	pixels = next;
++	notice_show(pixels, w, h, 4000);
+ }
+ 
+ /* The battery reading that said it (batt_save_note): up at the next frame
+@@ -1567,7 +1591,16 @@
+ 	}
+ 	ow = over_tick(now, lw, lh);
+ 	disc = O.allowed && pkover_disc_on(O.lowbat, (uint64_t)now);
+-	if (!B.live && !N.live && !BN.due && !over_wanted()) {
++	if (rotate_check_sleep && !N.live && !BN.due) {
++		rotate_check_sleep = false;
++		char code = rotate_sleep_take();
++		if (code) {
++			rotate_pending = code;
++			rotate_until = rotate_notice_ms() + 5000;
++		}
++	}
++	if (rotate_pending && rotate_notice_ms() > rotate_until) rotate_pending = 0;
++	if (!B.live && !N.live && !BN.due && !rotate_pending && !over_wanted()) {
+ 		if (G.fd >= 0 || S.on) release(false);
+ 		return -1;
+ 	}
+@@ -1593,14 +1626,15 @@
+ 
+ 			N.live = false;
+ 			O.retry = now + (w >= 0 ? (w < 10 ? 10 : w) : 1000);
+-			return over_wanted() || BN.due ? (int)(O.retry - now) : -1;
++			return over_wanted() || BN.due || rotate_pending ? (int)(O.retry - now) : -1;
+ 		}
+ 	} else if (!held()) {
+ 		O.retry = now + 1000;
+-		return over_wanted() || N.live || BN.due ? 200 : -1;
++		return over_wanted() || N.live || BN.due || rotate_pending ? 200 : -1;
+ 	}
+ 	/* The display is the program's and ours: the battery's notice up */
+ 	if (BN.due) batt_save_up();
++	else if (rotate_pending && !N.live) rotate_port_notice();
+ 	if (B.live) {
+ 		alive = osdbar_envelope((uint32_t)(now - B.shown), (uint32_t)(now - B.changed), &a, &rise);
+ 		if (!alive) a = 0, rise = 0;
+@@ -4408,7 +4442,10 @@
+ 		} else if (wait < 0 || wait > 250) wait = 250;
+ 		if (access("/run/rotate-shutdown", F_OK) == 0) wait = 0;
+ 		if (poll(fds, (nfds_t)m, wait) < 0) continue;
+-		if (shutdown_fd >= 0 && fds[m-1].revents) rotate_drain_watch(shutdown_fd);
++		if (shutdown_fd < 0 || fds[m-1].revents) {
++			rotate_drain_watch(shutdown_fd);
++			rotate_check_sleep = true;
++		}
+ 		if (unlink("/run/rotate-shutdown") == 0) end_port();
+ 		if (pi >= 0 && (fds[pi].revents & (POLLIN | POLLHUP | POLLERR))) release(true);
+ 		if (pw >= 0 && fds[pw].revents) power_read();

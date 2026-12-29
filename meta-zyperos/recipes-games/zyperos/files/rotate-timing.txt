@@ -1,0 +1,12 @@
+[rotate.skip_late]
+note = Game details. Allow the emulator to omit drawing a late frame at normal speed.
+en = Skip late frames
+zh-Hans = 跳过延迟帧
+es = Omitir fotogramas tardíos
+pt-BR = Pular quadros atrasados
+fr = Ignorer les images en retard
+de = Verspätete Frames überspringen
+ja = 遅延フレームをスキップ
+it = Salta fotogrammi in ritardo
+vi = Bỏ qua khung hình trễ
+ko = 지연된 프레임 건너뛰기

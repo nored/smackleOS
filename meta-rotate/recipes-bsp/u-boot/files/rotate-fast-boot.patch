@@ -1,0 +1,132 @@
+Subject: [PATCH] Show the Rotate boot picture and load a gzip kernel
+
+Upstream-Status: Inappropriate [RG Rotate boot]
+
+--- a/board/spreadtrum/ums512_1h10/extlinux_diag.c
++++ b/board/spreadtrum/ums512_1h10/extlinux_diag.c
+@@ -8,6 +8,7 @@
+ #include <adi_hal_internal.h>
+ #include <asm/arch/check_reboot.h>
+ #include <logo_bin.h>
++#include "rotate-logo.h"
+ #include <mmc.h>
+ #include <part.h>
+ #include <fs.h>
+@@ -116,6 +117,26 @@
+  */
+ static int panel_up;
+ 
++/* The boot picture. Linux shows the same one from its initramfs. */
++static void lcd_logo(void)
++{
++	u32 *fb;
++	int i;
++
++	if (!panel_up) {
++		logo_display(LOGO_NORMAL_POWER, BACKLIGHT_OFF, LCD_DISPLAY_ENABLE);
++		panel_up = 1;
++	}
++	/* The display driver sets fb_base from the DTB on its first start. */
++	fb = (u32 *)(uintptr_t)gd->fb_base;
++	for (i = 0; i < panel_info.vl_col * panel_info.vl_row; i++)
++		fb[i] = 0xff000000;
++	if (panel_info.vl_col == ROTATE_LOGO_EDGE && panel_info.vl_row == ROTATE_LOGO_EDGE)
++		rotate_logo(fb, panel_info.vl_col);
++	lcd_sync();
++	logo_display(LOGO_NORMAL_POWER, BACKLIGHT_ON, 0);
++}
++
+ static void lcd_banner(const char *msg)
+ {
+ 	if (!panel_up) {
+@@ -278,7 +299,7 @@
+ 
+ 			if (held_long) {
+ 				printf("[uboot] power held, leaving charge mode\n");
+-				lcd_banner("Booting...");
++				lcd_logo();
+ 				return 0;
+ 			}
+ 
+@@ -380,11 +401,11 @@
+ 			       paths[fi]);
+ 
+ 			/*
+-			 * Show our own "Booting..." banner (not the stock logo)
++			 * Show our own picture (not the stock logo)
+ 			 * so it's clear we're on the custom firmware, then set up
+ 			 * the audio DSP right before we jump to the kernel.
+ 			 */
+-			lcd_banner("Booting...");
++			lcd_logo();
+ 			memset_dsp_share_memory();
+ 
+ 			if (!try_sysboot(1, 2, paths[fi]))
+--- a/common/cmd_pxe.c
++++ b/common/cmd_pxe.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <common.h>
++#include <asm/unaligned.h>
+ #include <command.h>
+ #include <malloc.h>
+ #include <mapmem.h>
+@@ -601,6 +602,37 @@
+ }
+ 
+ /*
++ * The card runs at 25 MHz here, so a packed kernel loads in half the time.
++ * Unpack KERNEL files ending in .gz to kernel_addr_r. bootm's own gzip path
++ * needs a legacy or FIT image.
++ */
++static int label_kernel(cmd_tbl_t *cmdtp, const char *path)
++{
++	const u8 *src = (const u8 *)ROTATE_KERNEL_GZ_ADDR;
++	ulong dst = getenv_hex("kernel_addr_r", 0);
++	ulong packed, size;
++	u32 crc, isize;
++
++	if (strlen(path) < 4 || strcmp(path + strlen(path) - 3, ".gz"))
++		return get_relfile_envaddr(cmdtp, path, "kernel_addr_r");
++	if (!dst || dst >= ROTATE_KERNEL_GZ_ADDR ||
++	    get_relfile(cmdtp, path, ROTATE_KERNEL_GZ_ADDR) < 0)
++		return -1;
++	packed = getenv_hex("filesize", 0);
++	if (packed < 18 || src[0] != 0x1f || src[1] != 0x8b)
++		return -1;
++	crc = get_unaligned_le32(src + packed - 8);
++	isize = get_unaligned_le32(src + packed - 4);
++	size = packed;
++	if (gunzip((void *)dst, ROTATE_KERNEL_GZ_ADDR - dst, (u8 *)src, &size) ||
++	    size != isize || crc32(0, (const u8 *)dst, size) != crc) {
++		printf("[uboot] packed kernel damaged\n");
++		return -1;
++	}
++	return 1;
++}
++
++/*
+  * Boot according to the contents of a pxe_label.
+  *
+  * If we can't boot for any reason, we return.  A successful boot never
+@@ -657,7 +689,7 @@
+ 		bootm_argv[2] = "-";
+ 	}
+ 
+-	if (get_relfile_envaddr(cmdtp, label->kernel, "kernel_addr_r") < 0) {
++	if (label_kernel(cmdtp, label->kernel) < 0) {
+ 		printf("Skipping %s for failure retrieving kernel\n",
+ 				label->name);
+ 		return 1;
+--- a/include/configs/ums512_rg_rotate.h
++++ b/include/configs/ums512_rg_rotate.h
+@@ -234,6 +234,8 @@
+ #define CONFIG_BOOTCOMMAND \
+ 	"extlinux_scan"
+ #define CONFIG_BOOTDELAY		0
++/* A packed kernel waits here, above the unpacked one and below pxefile. */
++#define ROTATE_KERNEL_GZ_ADDR	0x82c00000UL
+ /*
+  * Load addresses must stay clear of the SoC carve-outs (stock DTB
+  * reserved-memory): iq-mem 0x90000000+64M, sml/tos 0x94000000-0x9a000000,

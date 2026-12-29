@@ -1,0 +1,1 @@
+| `fake08_libretro.so` | PICO-8 | MIT | https://github.com/jtothebell/fake-08 at 814991a, with plorpOS's three patches (MIT, Copyright (c) 2026 Thwonp, `mk/patches/fake08-load.patch`, `-states.patch` and `-bound-lua.patch`) and ZyperOS's `mk/patches/fake08-input-taps.patch`, built by `mk/build-fake08.sh` |

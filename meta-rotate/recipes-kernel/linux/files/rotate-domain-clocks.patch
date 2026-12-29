@@ -1,0 +1,101 @@
+Power the UMS512 GPU and MM domains off and balance their clocks.
+
+The shutdown order and the state check come from thwonp/linux-mainline-sprd
+8dd3fac9562f89065b6022a6dcfd32f13e8645d4: with auto shutdown left on, the
+domains never reach the off state.
+
+The driver powers each domain on at probe and registers it as off. The first
+consumer enables the clocks a second time and the last one releases a single
+reference, so GPU_EB and MM_EB never go off. With either bit set at suspend
+the 26 MHz clock keeps running and the PMU deep-sleep counters stay 0.
+Release the probe reference after registration.
+
+Upstream-Status: Pending
+
+--- a/drivers/pmdomain/sprd/pm-domains.c
++++ b/drivers/pmdomain/sprd/pm-domains.c
+@@ -68,12 +68,29 @@
+ 		regmap_write(pmu->base, pd->data->force_deep_sleep_offs + 0x1000,
+ 			     pd->data->force_deep_sleep_mask);
+ 
+-	if (SPRD_PD_CAPS(pd, SPRD_PD_SHUTDOWN))
++	/*
++	 * Like the vendor driver: auto shutdown off, then force shutdown.
++	 * With auto shutdown left on the domain never reaches off.
++	 */
++	if (SPRD_PD_CAPS(pd, SPRD_PD_SHUTDOWN)) {
++		regmap_write(pmu->base, pd->data->pd_cfg_offs + 0x2000,
++			     SPRD_PMU_AUTO_SHUTDOWN_EN);
+ 		regmap_write(pmu->base, pd->data->pd_cfg_offs + 0x1000,
+-			     SPRD_PMU_FORCE_SHUTDOWN_MASK);
++			     SPRD_PMU_FORCE_SHUTDOWN);
++	}
+ 
+ 	msleep(50);
+ 
++	if (pd->data->state_mask) {
++		u32 val;
++
++		regmap_read(pmu->base, pd->data->state_offs, &val);
++		val = (val & pd->data->state_mask) >> __ffs(pd->data->state_mask);
++		if (val != SPRD_PMU_PD_STATE_OFF)
++			dev_warn(pmu->dev, "%s: still on after shutdown, state %u\n",
++				 genpd->name, val);
++	}
++
+ 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
+ 
+ 	return 0;
+@@ -166,6 +183,13 @@
+ 		pd->genpd.flags |= GENPD_FLAG_ACTIVE_WAKEUP;
+ 
+ 	pm_genpd_init(&pd->genpd, NULL, true);
++
++	/*
++	 * genpd starts in the off state and enables the clocks again for the
++	 * first consumer. Drop the reference taken above, or GPU_EB and MM_EB
++	 * stay on in system suspend and the SoC never enters deep sleep.
++	 */
++	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
+ 
+ 	pmu->domains[id] = &pd->genpd;
+ 
+--- a/drivers/pmdomain/sprd/pm-domains.h
++++ b/drivers/pmdomain/sprd/pm-domains.h
+@@ -9,6 +9,9 @@
+ #define SPRD_PD_CAPS(_pd, _x)		((_pd)->data->caps & (_x))
+ 
+ #define SPRD_PMU_FORCE_SHUTDOWN_MASK	GENMASK(25, 24)
++#define SPRD_PMU_FORCE_SHUTDOWN		BIT(25)
++#define SPRD_PMU_AUTO_SHUTDOWN_EN	BIT(24)
++#define SPRD_PMU_PD_STATE_OFF		7
+ 
+ struct sprd_pmu_domain_data {
+ 	const char *name;
+@@ -16,6 +19,8 @@
+ 	u32 pd_cfg_offs;
+ 	u32 force_deep_sleep_offs;
+ 	u32 force_deep_sleep_mask;
++	u32 state_offs;
++	u32 state_mask;
+ };
+ 
+ struct sprd_pmu_soc_data {
+--- a/drivers/pmdomain/sprd/ums512-pm-domains.h
++++ b/drivers/pmdomain/sprd/ums512-pm-domains.h
+@@ -11,11 +11,15 @@
+ 		.name = "gpu_top",
+ 		.caps = SPRD_PD_SHUTDOWN,
+ 		.pd_cfg_offs = 0x0030,
++		.state_offs = 0x010c,
++		.state_mask = GENMASK(15, 8),
+ 	},
+ 	[UMS512_POWER_DOMAIN_MM] = {
+ 		.name = "mm",
+ 		.caps = SPRD_PD_SHUTDOWN,
+ 		.pd_cfg_offs = 0x0024,
++		.state_offs = 0x010c,
++		.state_mask = GENMASK(23, 16),
+ 	},
+ 	[UMS512_POWER_DOMAIN_PUBCP] = {
+ 		.name = "pubcp",

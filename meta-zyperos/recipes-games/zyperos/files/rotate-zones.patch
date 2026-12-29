@@ -1,0 +1,14 @@
+Read the UMS512 CPU and GPU temperature sensors by name.
+Upstream-Status: Inappropriate [device-specific thermal zone inventory]
+
+--- a/src/thermal.c
++++ b/src/thermal.c
+@@ -12,7 +12,7 @@
+ /* The zones looked at, as the Pixel 2's own scan always did: its device tree
+  * has two, the Brick's three. A number with no zone is passed over rather
+  * than taken as the end, so a gap in the numbering hides nothing after it. */
+-#define THERMAL_ZONES_SEEN 8
++#define THERMAL_ZONES_SEEN 32
+ 
+ static bool named(const char *const *types, const char *type)
+ {

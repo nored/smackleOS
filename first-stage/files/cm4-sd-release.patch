@@ -1,0 +1,55 @@
+Subject: [PATCH] ums512: release the CM4 reset lock when booting from SD
+
+Upstream-Status: Pending
+
+diff --git a/chipram/include/security/trustzone/trustzone.h b/chipram/include/security/trustzone/trustzone.h
+index 4900f34..ef5ee8e 100755
+--- a/chipram/include/security/trustzone/trustzone.h
++++ b/chipram/include/security/trustzone/trustzone.h
+@@ -22,6 +22,9 @@ void sprd_firewall_config_pre (void);
+  */
+ void sprd_firewall_usb_clk_enable (void);
+ 
++/* Hand the CM4 reset register to the non-secure world (SD boot only). */
++void sprd_firewall_cm4_release (void);
++
+ /*
+  * sprd_firewall_config_attr
+  * description:config firewall attribute of specific modules.
+diff --git a/chipram/nand_spl/emmc_boot.c b/chipram/nand_spl/emmc_boot.c
+index ab9b43c..49c32d0 100755
+--- a/chipram/nand_spl/emmc_boot.c
++++ b/chipram/nand_spl/emmc_boot.c
+@@ -858,6 +858,10 @@ void nand_boot(void)
+ 					                                       : spl_slot_name("uboot", g_slot_suffix),
+ 					CONFIG_UBOOT_MAX_SIZE, CONFIG_SYS_NAND_U_BOOT_DST,
+ 					(sys_img_header*)(CONFIG_SYS_NAND_U_BOOT_DST - KEY_INFO_SIZ))) ? TRUE : FALSE;
++#ifdef CONFIG_SPL_FW_CM4_DEFER
++				if (uboot_ok)
++					sprd_firewall_cm4_release();
++#endif
+ 				Emmc_Init();              /* restore the shared eMMC controller for the pre-jump path */
+ 				spl_set_boot_dev(NULL);   /* restore eMMC as get_dev() default */
+ 			} else
+diff --git a/chipram/secure/trustzone/firewall_sharkl5pro.c b/chipram/secure/trustzone/firewall_sharkl5pro.c
+index 94243fd..f3d35b7 100755
+--- a/chipram/secure/trustzone/firewall_sharkl5pro.c
++++ b/chipram/secure/trustzone/firewall_sharkl5pro.c
+@@ -203,6 +203,17 @@ static void cm4_sec(void)
+ 	REG32(SPRD_REG_FW_AON_APB_BASE + REG_FW_AON_APB_WR0) = val;
+ }
+ 
++#ifdef CONFIG_SPL_FW_CM4_DEFER
++/* Make AON_APB 0x8c (CM4 core and system reset) writable from the non-secure
++ * world, so Linux remoteproc can load pm_sys and start the core. Called only
++ * once u-boot has been loaded from SD. Every other boot keeps the lock that
++ * cm4_sec() sets, including one after a warm reset from Linux. */
++void sprd_firewall_cm4_release (void)
++{
++	REG32(SPRD_REG_FW_AON_APB_BASE + REG_FW_AON_APB_WR0) &= ~BIT_REG_FW0_AON_CM4_SYS_SOFT_RST_WR_SEC;
++}
++#endif
++
+ static void cp_sec (void)
+ {
+ 	/* protect reset/sleep/shutdown bits */

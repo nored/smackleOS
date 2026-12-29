@@ -1,0 +1,29 @@
+GoldenEye 007 maps its cartridge at 0x7F000000 and runs code from there.
+After compiling a block, the recompiler write protects the physical page
+behind a mapped address and takes that page to be RDRAM. For code in the
+ROM the difference of two host pointers indexes memory_map far outside its
+1048576 entries on a 64-bit host, and the game dies with SIGSEGV as it starts.
+
+Protect the page only inside RDRAM, as invalidate_block() does. The ROM
+mapping itself is write protected when it is made.
+
+Upstream-Status: Pending
+
+--- a/mupen64plus-core/src/r4300/new_dynarec/new_dynarec_64.c
++++ b/mupen64plus-core/src/r4300/new_dynarec/new_dynarec_64.c
+@@ -11093,9 +11093,12 @@
+     memory_map[i]|=WRITE_PROTECT;
+     if((signed int)start>=(signed int)0xC0000000) {
+       assert(using_tlb);
+-      j=(((uintptr_t)i<<12)+(uintptr_t)(memory_map[i]<<2)-(uintptr_t)g_dev.ri.rdram.dram+(uintptr_t)0x80000000)>>12;
+-      invalid_code[j]=0;
+-      memory_map[j]|=WRITE_PROTECT;
++      // The GoldenEye mapping at 0x7F000000 points into the ROM, not RDRAM.
++      uintptr_t phys=(((uintptr_t)i<<12)+(uintptr_t)(memory_map[i]<<2)-(uintptr_t)g_dev.ri.rdram.dram+(uintptr_t)0x80000000)>>12;
++      if(phys>=0x80000&&phys<0x80800) {
++        invalid_code[phys]=0;
++        memory_map[phys]|=WRITE_PROTECT;
++      }
+       //DebugMessage(M64MSG_VERBOSE, "write protect physical page: %x (virtual %x)",j<<12,start);
+     }
+   }

@@ -1,0 +1,19 @@
+Subject: [PATCH] Opera: avoid bundled zlib headers with SYSTEM_ZLIB
+
+The conditional at the end of Makefile.common selects the headers together
+with the library. CHD must use the same provider as the boot ROM decoder.
+
+Upstream-Status: Pending
+
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -125,9 +125,6 @@
+ 	-DHAVE_RCHD_ZSTD \
+ 	-DHAVE_RFLAC
+ 
+-INCFLAGS += \
+-	-I$(DEPS_DIR)/zlib-1.3.1.2
+-
+ SOURCES_C += \
+         $(LIBRETRO_COMM_DIR)/streams/chd_stream.c \
+         $(LIBRETRO_COMM_DIR)/formats/chd/rchd.c \

@@ -1,0 +1,32 @@
+Subject: [PATCH] Genesis Plus GX: link the target zlib for libchdr
+
+Use the sysroot headers and library together. Retain the upstream CHD,
+LZMA, Zstandard, FLAC and Tremor sources.
+
+Upstream-Status: Inappropriate [Yocto cross build]
+
+--- a/libretro/Makefile.common
++++ b/libretro/Makefile.common
+@@ -27,7 +27,6 @@
+    INCFLAGS += \
+                -I$(LIBRETRO_DEPS_DIR)/libchdr/include \
+                -I$(LIBRETRO_DEPS_DIR)/lzma-19.00/include \
+-               -I$(LIBRETRO_DEPS_DIR)/zlib-1.2.11 \
+                -I$(LIBRETRO_DEPS_DIR)/zstd/lib
+ 
+    SOURCES_C += \
+@@ -89,13 +88,7 @@
+ endif
+ endif
+ 
+-SOURCES_C += \
+-             $(LIBRETRO_DEPS_DIR)/zlib-1.2.11/adler32.c \
+-             $(LIBRETRO_DEPS_DIR)/zlib-1.2.11/crc32.c \
+-             $(LIBRETRO_DEPS_DIR)/zlib-1.2.11/inffast.c \
+-             $(LIBRETRO_DEPS_DIR)/zlib-1.2.11/inflate.c \
+-             $(LIBRETRO_DEPS_DIR)/zlib-1.2.11/inftrees.c \
+-             $(LIBRETRO_DEPS_DIR)/zlib-1.2.11/zutil.c
++LIBS += -lz
+ 
+ ifeq ($(SHARED_LIBVORBIS),)
+    SOURCES_C += $(foreach dir,$(TREMOR_SRC_DIR),$(wildcard $(dir)/*.c))

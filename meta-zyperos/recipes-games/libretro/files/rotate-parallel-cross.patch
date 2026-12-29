@@ -1,0 +1,15 @@
+Use the selected target compiler for the GCC version check.
+
+Upstream-Status: Inappropriate [Yocto cross build]
+
+--- a/Makefile
++++ b/Makefile
+@@ -999,7 +999,7 @@
+ 
+ # Fix for GCC 10, make sure its added to all stages of the compiler
+ ifneq ($(platform), emscripten)
+-ifeq "$(shell expr `gcc -dumpversion` \>= 10)" "1"
++ifeq "$(shell expr `$(CC) -dumpversion` \>= 10)" "1"
+   CPUFLAGS += -fcommon
+ endif
+ CFLAGS += -fcommon

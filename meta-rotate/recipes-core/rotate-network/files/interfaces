@@ -1,0 +1,9 @@
+# The launcher owns wlan0 through nl80211 and the supplicant action script.
+# Bring up only loopback synchronously. Wired adapters use udev hotplug.
+auto lo
+iface lo inet loopback
+
+iface eth0 inet dhcp
+iface eth1 inet dhcp
+# rotate-gadget sets the address. The computer is the DHCP client here.
+iface usb0 inet manual

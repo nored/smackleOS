@@ -1,0 +1,54 @@
+Subject: [PATCH] Honor the release epoch and limit Kbuild to the selected board
+
+Do not build unrelated boards as a side effect of the dtbs dependency.
+Drop the strict C90 preprocessor switch for vendor headers as in
+thwonp/u-boot-ums512 b0e614783220ae19ff6dc768cb9a90dd6ebcba40.
+
+Upstream-Status: Inappropriate [Yocto build integration for vendor fork]
+
+--- a/Makefile
++++ b/Makefile
+@@ -924,7 +924,7 @@
+ 
+ # Create a file containing the configuration options the image was built with
+ quiet_cmd_cpp_cfg = CFG     $@
+-cmd_cpp_cfg = $(CPP) -Wp,-MD,$(depfile) $(cpp_flags) $(LDPPFLAGS) -ansi \
++cmd_cpp_cfg = $(CPP) -Wp,-MD,$(depfile) $(cpp_flags) $(LDPPFLAGS) \
+ 	-DDO_DEPS_ONLY -D__ASSEMBLY__ -x assembler-with-cpp -P -dM -E -o $@ $<
+ 
+ MKIMAGEFLAGS_u-boot.img = -A $(ARCH) -T firmware -C none -O u-boot \
+@@ -1280,9 +1280,9 @@
+ endef
+ 
+ define filechk_timestamp.h
+-	(LC_ALL=C date +'#define U_BOOT_DATE "%b %d %C%y"'; \
+-	LC_ALL=C date +'#define U_BOOT_TIME "%T"'; \
+-	LC_ALL=C date +'#define U_BOOT_TZ "%z"')
++	(LC_ALL=C date -u -d "@$(SOURCE_DATE_EPOCH)" +'#define U_BOOT_DATE "%b %d %C%y"'; \
++	LC_ALL=C date -u -d "@$(SOURCE_DATE_EPOCH)" +'#define U_BOOT_TIME "%T"'; \
++	LC_ALL=C date -u -d "@$(SOURCE_DATE_EPOCH)" +'#define U_BOOT_TZ "%z"')
+ endef
+ 
+ $(version_h): include/config/uboot.release FORCE
+@@ -1299,7 +1299,7 @@
+ 
+ # ---------------------------------------------------------------------------
+ quiet_cmd_cpp_lds = LDS     $@
+-cmd_cpp_lds = $(CPP) -Wp,-MD,$(depfile) $(cpp_flags) $(LDPPFLAGS) -ansi \
++cmd_cpp_lds = $(CPP) -Wp,-MD,$(depfile) $(cpp_flags) $(LDPPFLAGS) \
+ 		-D__ASSEMBLY__ -x assembler-with-cpp -P -o $@ $<
+ 
+ u-boot.lds: $(LDSCRIPT) prepare FORCE
+--- a/arch/arm/dts/Makefile
++++ b/arch/arm/dts/Makefile
+@@ -252,6 +252,10 @@
+ 	ums512_20c10.dtb \
+ 	udx710_3h10_32b.dtb
+ 
++ifeq ($(CONFIG_RG_ROTATE),y)
++dtb-y := ums512_rg_rotate.dtb
++endif
++
+ targets += $(dtb-y)
+ 
+ # Add any required device tree compiler flags here

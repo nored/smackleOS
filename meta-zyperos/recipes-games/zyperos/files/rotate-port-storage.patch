@@ -1,0 +1,153 @@
+Keep standalone game progress on the card across port exits.
+Upstream-Status: Inappropriate [RG Rotate card layout]
+
+--- a/tools/portroot.c
++++ b/tools/portroot.c
+@@ -26,18 +26,20 @@
+  * pivot_root into the overlay, the old root let go (pivot_root(2): "." for
+  * both, then umount2 MNT_DETACH).
+  *
+- * A kernel without overlayfs (QEMU's stand-in for the Pixel 2, plastron's
+- * board/qemu, has none) runs the command as before, on the image's own
+- * root, and says so; any
+- * other step that fails ends it with the step's error, and the port does
+- * not start: launch.sh's log has the line. Root only, as mounts are. */
++ * On the Rotate, /mnt/SDCARD is the exFAT games partition, or part of the
++ * writable ext4 root while there is none. Give the ext4 folder a mount of
++ * its own inside this namespace so move_one carries saves, BIOS, library
++ * and settings across the pivot. Require the overlay for writes outside
++ * the card and the same persistent card after pivot. */
+ #define _GNU_SOURCE
+ #include "portroot.h"
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
++#include <linux/magic.h>
+ #include <sched.h>
++#include <sys/vfs.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -48,6 +50,8 @@
+ 
+ /* Where it builds: /tmp, under a tmpfs of its own in the namespace alone,
+  * then the tmpfs's own folders once it is the root */
++#define CARD  "/mnt/SDCARD"
++#define EXFAT_MAGIC 0x2011BAB0   /* uapi/linux/magic.h EXFAT_SUPER_MAGIC */
+ #define BUILD "/tmp"
+ #define OLD   "/old"
+ #define NEW   "/root"
+@@ -122,6 +126,21 @@
+ 	return 0;
+ }
+ 
++/* Some port runtimes dlopen the linker names. Only create them in
++ * the disposable overlay, with targets from the installed ABI. */
++static int runtime_alias(const char *target, const char *alias)
++{
++	struct stat a, b;
++	if (stat(target, &a) != 0) return fail("reading", target);
++	if (symlink(target, alias) != 0 && errno != EEXIST) return fail("linking", alias);
++	if (stat(alias, &b) != 0) return fail("reading", alias);
++	if (a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
++		errno = EINVAL;
++		return fail("unexpected runtime library", alias);
++	}
++	return 0;
++}
++
+ static int pivot(const char *new_root, const char *put_old)
+ {
+ 	return (int)syscall(SYS_pivot_root, new_root, put_old);
+@@ -130,7 +149,9 @@
+ int main(int argc, char **argv)
+ {
+ 	char cwd[PATH_MAX], opts[64];
+-	struct stat root;
++	struct stat root, card, mounted;
++	struct statfs fs;
++	bool exfat;
+ 	char *text;
+ 	int old, r;
+ 
+@@ -143,12 +164,18 @@
+ 	text = slurp("/proc/filesystems");
+ 	if (!text) return fail("reading", "/proc/filesystems");
+ 	if (!portroot_has_overlay(text)) {
+-		fprintf(stderr, "portroot: no overlayfs in this kernel: / stays the image's own, read-only\n");
+ 		free(text);
+-		execvp(argv[1], argv + 1);
+-		return fail("starting", argv[1]);
++		errno = ENODEV;
++		return fail("overlayfs unavailable", NULL);
+ 	}
+ 	free(text);
++	if (lstat(CARD, &card) != 0 || statfs(CARD, &fs) != 0)
++		return fail("reading", CARD);
++	exfat = fs.f_type == EXFAT_MAGIC;
++	if (!S_ISDIR(card.st_mode) || (!exfat && fs.f_type != EXT4_SUPER_MAGIC)) {
++		errno = EINVAL;
++		return fail("expected the card's directory", CARD);
++	}
+ 	if (stat("/", &root) != 0) return fail("reading", "/");
+ 
+ 	if (unshare(CLONE_NEWNS) != 0) return fail("a mount namespace", NULL);
+@@ -156,6 +183,11 @@
+ 	 * where it can (systemd's and bubblewrap's MS_SLAVE; init's mounts are
+ 	 * private here, which makes them private in here too) */
+ 	if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) != 0) return fail("making / a slave", NULL);
++	/* Bind only after unshare and propagation isolation. A recursive
++	 * bind retains any submounts that the launcher prepared. The games
++	 * partition is a mount already. */
++	if (!exfat && mount(CARD, CARD, NULL, MS_BIND | MS_REC, NULL) != 0)
++		return fail("binding persistent storage", CARD);
+ 	snprintf(opts, sizeof opts, "size=%s,mode=0755", PORTROOT_TMPFS_SIZE);
+ 	if (mount("tmpfs", BUILD, "tmpfs", 0, opts) != 0) return fail("a tmpfs on", BUILD);
+ 	if (mkdir(BUILD OLD, 0755) != 0 || mkdir(BUILD NEW, 0755) != 0 ||
+@@ -197,6 +229,22 @@
+ 	 * (the overlay keeps its upper folder) */
+ 	if (chdir(NEW) != 0 || pivot(".", ".") != 0) return fail("pivot_root into the overlay", NULL);
+ 	if (umount2(".", MNT_DETACH) != 0) return fail("letting go of the tmpfs", NULL);
++	if (lstat(CARD, &mounted) != 0 || statfs(CARD, &fs) != 0)
++		return fail("checking", CARD);
++	if (mounted.st_dev != card.st_dev || mounted.st_ino != card.st_ino ||
++	    fs.f_type != (exfat ? EXFAT_MAGIC : EXT4_SUPER_MAGIC)) {
++		errno = EXDEV;
++		return fail("lost persistent storage", CARD);
++	}
++	if (statfs("/", &fs) != 0) return fail("checking overlay", NULL);
++	if (fs.f_type != OVERLAYFS_SUPER_MAGIC) {
++		errno = EINVAL;
++		return fail("expected overlay root", NULL);
++	}
++	if (runtime_alias("/usr/lib/libbz2.so.1", "/usr/lib/libbz2.so.1.0") ||
++	    runtime_alias("/usr/lib/libdrm.so.2", "/usr/lib/libdrm.so") ||
++	    runtime_alias("/usr/lib/libEGL.so.1", "/usr/lib/libEGL.so") ||
++	    runtime_alias("/usr/lib/libGLESv2.so.2", "/usr/lib/libGLESv2.so")) return 1;
+ 	if (chdir(cwd) != 0) return fail("the working folder", cwd);
+ 	execvp(argv[1], argv + 1);
+ 	return fail("starting", argv[1]);
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -588,6 +588,10 @@
+ }
+ run_port() {
+ 	local pid i rc
++	if [ ! -x "$PORT_ROOT" ]; then
++		echo "port: storage helper unavailable" >> "$LOG"
++		return 1
++	fi
+ 	# Only a pid that is still a Diatom's: the file names the one that
+ 	# crashed until something starts another, and its number may be
+ 	# another process's by then
+@@ -661,8 +665,7 @@
+ 	# It steps ZyperOS's own levels, saved in its database, and shows the bar
+ 	# over the port, in the theme the Appearance setting there makes; the
+ 	# library database holds the time zone Auto's hour is read in
+-	local keys= still= turn= m sout= slater= disp=$4 root=
+-	[ -x "$PORT_ROOT" ] && root=$PORT_ROOT
++	local keys= still= turn= m sout= slater= disp=$4 root=$PORT_ROOT
+ 	# No start again asked for yet (port_quit): a file left from before is
+ 	# none
+ 	rm -f "$PORT_RESTART_FILE"

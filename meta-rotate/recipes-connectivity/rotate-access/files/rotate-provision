@@ -1,0 +1,51 @@
+#!/bin/sh
+# One-time provisioning from the device owner's removable boot volume.
+set -eu
+[ "$1" = start ] || exit 0
+key=/etc/ssh/rotate_authorized_keys
+conf=/etc/rotate-wifi.conf
+games=/etc/rotate-test-games
+umask 077
+dir=/run/rotate-provision
+mounted=no
+finish() {
+    rc=$?
+    trap - EXIT
+    rm -f "$key.new" "$conf.new" "$games.new"
+    if [ "$mounted" = yes ]; then
+        umount "$dir" || exit 1
+        rmdir "$dir"
+    fi
+    # SSH must remain reachable even if the frontend cannot start.
+    # Parse the launcher's flag as data. Never source a file on the card.
+    prefs=/mnt/SDCARD/.userdata/rgrotate/boot.env
+    if [ -f /etc/rotate-wifi-first-start ] ||
+        { [ -r "$prefs" ] && grep -qx -e "WIFI='1'" -e 'WIFI=1' "$prefs"; }; then
+        /etc/init.d/wpa_supplicant start </dev/null >/dev/null 2>&1 &
+    fi
+    exit "$rc"
+}
+trap finish EXIT
+[ ! -e /etc/rotate-internal ] || exit 0
+[ ! -e "$key" ] || exit 0
+mkdir -p "$dir"
+mount -t vfat -o ro,nosuid,nodev,noexec,umask=077 /dev/mmcblk0p2 "$dir" || exit 0
+mounted=yes
+src=$dir/rotate-test
+[ -s "$src/authorized_keys" ] || exit 0
+rm -f "$key.new" "$conf.new" "$games.new"
+. /usr/libexec/rotate/owner-profile
+if [ -f "$conf.new" ]; then
+    mv "$conf.new" "$conf"
+    : > /etc/rotate-wifi-first-start
+fi
+if [ -f "$games.new" ]; then
+    mv "$games.new" "$games"
+else
+    rm -f "$games"
+fi
+mv "$key.new" "$key"
+# The owner put a key on the card for this. The switch in the launcher turns
+# it off again, and with the key kept nothing here turns it back on.
+echo on > /etc/rotate-developer
+chmod 0644 /etc/rotate-developer

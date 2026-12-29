@@ -1,0 +1,96 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Keep the synthetic games out of the player's library and off tmpfs.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+unset LD_PRELOAD LD_LIBRARY_PATH
+umask 077
+[ "$#" -le 1 ] || exit 2
+# Test on the file system that holds Saves. Only root can write to the
+# games partition. Without one, the tester's home is on the same ext4.
+if [ "$(stat -f -c %t /mnt/SDCARD/Saves)" = 2011bab0 ]; then
+    [ "$(id -u)" -eq 0 ] || exec /usr/libexec/rotate/save/owner "$@"
+    root=/mnt/SDCARD
+else
+    [ "$(id -un)" = tester ] && [ "$(id -u)" -ne 0 ] || exit 2
+    root=/home/tester
+fi
+proof=$root/.rotate-save-proof
+boot=/proc/sys/kernel/random/boot_id
+probe=/usr/libexec/rotate/save/resume
+
+on_card() {
+    device=$(stat -c %d .)
+    [ "$(stat -c %d /mnt/SDCARD/Saves)" = "$device" ] &&
+        case "$(stat -f -c %t .)" in ef53|2011bab0) true ;; *) false ;; esac || {
+        echo 'Scratch directory and Saves must share the card' >&2
+        exit 2
+    }
+}
+signatures() {
+    sha256sum before seed Test.srm Test.rtc Test.state "$probe" /mnt/SDCARD/ZyperOS/diatom
+}
+case "${1:-}" in
+--prepare)
+    cd "$root"
+    on_card
+    mkdir "$proof" || { echo 'Existing test retained' >&2; exit 2; }
+    cd "$proof"
+    cat "$boot" > before
+    [ "$(wc -c < before)" -eq 37 ] || exit 1
+    timeout -k 5 30 "$probe" --prepare
+    signatures > manifest
+    sync
+    echo 'READY for a separate system reboot'
+    exit 0 ;;
+--verify)
+    [ -d "$proof" ] && [ ! -L "$proof" ] || exit 2
+    cd "$proof"
+    on_card
+    # Compare locally only. Do not include boot identifiers in test logs.
+    [ "$(wc -c < before)" -eq 37 ] && [ "$(wc -c < "$boot")" -eq 37 ] || exit 1
+    rc=0
+    cmp -s before "$boot" || rc=$?
+    [ "$rc" -eq 1 ] || { echo 'A different boot is required' >&2; exit 1; }
+    expected=$(cat manifest)
+    current=$(signatures)
+    [ -n "$expected" ] && [ "$current" = "$expected" ] || exit 1
+    timeout -k 5 30 "$probe" --verify
+    current=$(signatures)
+    [ "$current" = "$expected" ] || exit 1
+    rm -f before manifest seed Test.srm Test.rtc Test.state
+    cd "$root"
+    rmdir "$proof"
+    echo 'PASS persisted SRAM, RTC and state across boots'
+    exit 0 ;;
+'') ;;
+*) exit 2 ;;
+esac
+work=$(mktemp -d "$root/.rotate-saves.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$work"
+export HOME="$work" TMPDIR="$work"
+on_card
+if ! timeout -k 5 30 "$probe" --integrity >integrity.log 2>&1 ||
+   ! grep -Fxq 'PASS snapshot integrity' integrity.log; then
+    echo 'FAIL snapshot integrity' >&2
+    exit 1
+fi
+echo 'PASS snapshot integrity'
+if ! timeout -k 5 30 /usr/libexec/rotate/save/cartdata >cartdata.log 2>&1 ||
+   ! grep -Fxq 'PASS shared cart data' cartdata.log; then
+    echo 'FAIL shared cart data' >&2
+    exit 1
+fi
+echo 'PASS shared cart data'
+for name in statefile savegames savetail; do
+    echo "RUN $name"
+    rc=0
+    timeout -k 5 300 "/usr/libexec/rotate/save/$name" >"$name.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name exit $rc" >&2
+        exit "$rc"
+    fi
+    echo "PASS $name"
+done

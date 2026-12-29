@@ -1,0 +1,17 @@
+#!/bin/bash
+set -eo pipefail
+mkdir -p /work/build/conf
+cp /config/*.conf /work/build/conf/
+half=$(( ROTATE_JOBS / 2 > 2 ? ROTATE_JOBS / 2 : 2 ))
+printf 'BB_NUMBER_THREADS = "%s"\nPARALLEL_MAKE = "-j %s"\n' "$half" "$ROTATE_JOBS" >> /work/build/conf/local.conf
+source /work/poky/oe-init-build-env /work/build >/dev/null
+exec > >(tee /out/build.log) 2>&1
+echo running > /out/build.status
+trap 'echo "exit $?" > /out/build.status' EXIT
+if [[ $1 == --graph ]]; then shift; bitbake -g "$@"; cp pn-buildlist task-depends.dot /out/; exit 0; fi
+rc=0; bitbake -k "$@" || rc=$?
+bitbake package-index
+mkdir -p /out/images /out/ipk
+cp -Lu tmp/deploy/images/rg-rotate/rotate-bench-* /out/images/ 2>/dev/null || true
+cp -Ru tmp/deploy/ipk/. /out/ipk/ 2>/dev/null || true
+exit $rc

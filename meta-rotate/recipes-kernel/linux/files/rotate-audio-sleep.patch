@@ -1,0 +1,649 @@
+Subject: [PATCH] ASoC: restore FAST audio and the amp across system sleep
+
+Keep the FAST scene independent of the normal PCM notifier. In addition
+to the reference changes, check mailbox and PM errors, restore only an
+active trigger, invalidate released parameters and check the amp read.
+
+Adapted from thwonp/linux-mainline-sprd 8dd3fac9562f89065b6022a6dcfd32f13e8645d4.
+Upstream-Status: Inappropriate [RG Rotate vendor 7.1 audio backport]
+
+--- a/sound/soc/sprd/vendor/agdsp_access.c
++++ b/sound/soc/sprd/vendor/agdsp_access.c
+@@ -18,6 +18,7 @@
+ #include <linux/hwspinlock.h>
+ #include <linux/io.h>
+ #include <linux/kthread.h>
++#include <linux/ktime.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of_device.h>
+@@ -619,6 +620,106 @@
+ EXPORT_SYMBOL(restore_access);
+ 
+ 
++/*
++ * System suspend: let the AGDSP power its domain off by itself, the way stock
++ * does with an idle DSP. The AUDCP system votes for the 26 MHz crystal (PMU
++ * XTL0_REL_CFG AUDCP_SYS_SEL), so unless the domain is really off the XO never
++ * drops to low current. Forcing it off (AUDCP_FORCE_DEEP_SLEEP + auto
++ * shutdown) loses the DSP's state; releasing the AP access bit lets the
++ * firmware save it and sleep (~0.1 s measured), and the PMU then cuts power.
++ *
++ * Call from a noirq callback only: once the bit is clear, any access to the
++ * AGCP address space hangs the bus until agdsp_sleep_exit().
++ */
++#define REG_PMU_PD_AUDCP_AUDDSP_CFG	0x005c
++#define REG_PMU_PD_AUDCP_SYS_CFG	0x0060
++#define REG_PMU_AUDCP_SYS_DSLP_ENA	0x0244
++#define REG_PMU_AUDCP_AUDDSP_DSLP_ENA	0x0248
++#define PMU_PD_AUTO_SHUTDOWN		BIT(24)
++#define PD_OFF_STATE			7
++
++static void agdsp_sleep_cfg(struct agdsp_access *dsp_ac, bool on)
++{
++	regmap_update_bits(dsp_ac->pmu_apb, REG_PMU_PD_AUDCP_AUDDSP_CFG,
++			   PMU_PD_AUTO_SHUTDOWN, on ? PMU_PD_AUTO_SHUTDOWN : 0);
++	regmap_update_bits(dsp_ac->pmu_apb, REG_PMU_PD_AUDCP_SYS_CFG,
++			   PMU_PD_AUTO_SHUTDOWN, on ? PMU_PD_AUTO_SHUTDOWN : 0);
++	regmap_write(dsp_ac->pmu_apb, REG_PMU_AUDCP_SYS_DSLP_ENA, on);
++	regmap_write(dsp_ac->pmu_apb, REG_PMU_AUDCP_AUDDSP_DSLP_ENA, on);
++}
++
++static int agdsp_pd_state(struct agdsp_access *dsp_ac)
++{
++	unsigned int val = 0;
++
++	regmap_read(dsp_ac->pmu_apb, dsp_ac->audcp_pmu_pwr_status4_reg, &val);
++	return (val & dsp_ac->audcp_pmu_sys_slp_state_mask) >>
++	       (ffs(dsp_ac->audcp_pmu_sys_slp_state_mask) - 1);
++}
++
++int agdsp_sleep_enter(unsigned int timeout_ms)
++{
++	struct agdsp_access *dsp_ac = g_agdsp_access;
++	ktime_t end = ktime_add_ms(ktime_get(), timeout_ms);
++
++	if (!dsp_ac || !dsp_ac->ready)
++		return -EINVAL;
++
++	agdsp_sleep_cfg(dsp_ac, true);
++	regmap_update_bits(dsp_ac->agcp_ahb, dsp_ac->ap_access_ena_reg,
++			   dsp_ac->ap_access_ena_mask, 0);
++	while (agdsp_pd_state(dsp_ac) != PD_OFF_STATE) {
++		if (ktime_after(ktime_get(), end)) {
++			/* never powered off: put the bridge back as it was */
++			regmap_update_bits(dsp_ac->agcp_ahb,
++					   dsp_ac->ap_access_ena_reg,
++					   dsp_ac->ap_access_ena_mask,
++					   dsp_ac->ap_access_ena_mask);
++			agdsp_sleep_cfg(dsp_ac, false);
++			pr_warn("%s: agdsp did not power off in %u ms\n",
++				__func__, timeout_ms);
++			return -ETIMEDOUT;
++		}
++		usleep_range(500, 1000);
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL(agdsp_sleep_enter);
++
++/* Undo agdsp_sleep_enter(): bridge back, mailbox wake (100 = no-op command), wait for power-up. */
++int agdsp_sleep_exit(void)
++{
++	struct agdsp_access *dsp_ac = g_agdsp_access;
++	static unsigned long long wake_msg = 100;
++	ktime_t end;
++
++	if (!dsp_ac || !dsp_ac->ready)
++		return -EINVAL;
++
++	regmap_update_bits(dsp_ac->agcp_ahb, dsp_ac->ap_access_ena_reg,
++			   dsp_ac->ap_access_ena_mask, dsp_ac->ap_access_ena_mask);
++	if (!g_agdsp_mboxchan ||
++	    mbox_send_message(g_agdsp_mboxchan, &wake_msg) < 0) {
++		agdsp_sleep_cfg(dsp_ac, false);
++		return -EIO;
++	}
++	mbox_chan_txdone(g_agdsp_mboxchan, 0);
++	end = ktime_add_ms(ktime_get(), 100);
++	while (agdsp_pd_state(dsp_ac) != PD_WAKEUP_STATE) {
++		if (ktime_after(ktime_get(), end)) {
++			pr_err("%s: agdsp did not power up\n", __func__);
++			agdsp_sleep_cfg(dsp_ac, false);
++			return -ETIMEDOUT;
++		}
++		udelay(5);
++	}
++	agdsp_sleep_cfg(dsp_ac, false);
++
++	return 0;
++}
++EXPORT_SYMBOL(agdsp_sleep_exit);
++
+ int disable_access_force(void)
+ {
+ 	int ret;
+--- a/sound/soc/sprd/vendor/agdsp_access.h
++++ b/sound/soc/sprd/vendor/agdsp_access.h
+@@ -22,6 +22,8 @@
+ int force_on_xtl(bool on_off);
+ int disable_access_force(void);
+ int restore_access(void);
++int agdsp_sleep_enter(unsigned int timeout_ms);
++int agdsp_sleep_exit(void);
+ void agdsp_set_mboxchan(struct mbox_chan *mboxchan);
+ void agdsp_access_dumpreg(void);
+ 
+--- a/sound/soc/sprd/vendor/mcdt_hw.c
++++ b/sound/soc/sprd/vendor/mcdt_hw.c
+@@ -1069,6 +1069,7 @@
+ 			__func__, __LINE__, dma_channel);
+ 		g_dac_channel[channel].dma_enabled = 1;
+ 		g_dac_channel[channel].dma_channel = dma_channel;
++		g_dac_channel[channel].wmk = emptymark;
+ 	}
+ 
+ 	return uid;
+@@ -1109,6 +1110,7 @@
+ 			__func__, __LINE__, dma_channel);
+ 		g_adc_channel[channel].dma_enabled = 1;
+ 		g_adc_channel[channel].dma_channel = dma_channel;
++		g_adc_channel[channel].wmk = fullmark;
+ 	}
+ 
+ 	return uid;
+@@ -1366,6 +1368,40 @@
+ 
+ 	return 0;
+ }
++
++/*
++ * The MCDT sits in the AUDCP power domain, which is off while the system
++ * sleeps (the AGDSP powers it down, see agdsp_sleep_enter()), so every channel
++ * set-up is gone at resume and a stream that stayed open never gets another
++ * dma request. Put back what mcdt_{dac,adc}_dma_enable() programmed; the
++ * channel bookkeeping itself is still valid. Called from vbc_pm_resume() once
++ * the dsp is awake again: it is the dsp firmware that turns the mcdt clock
++ * (audcp-mcdt-eb) on, and every register access here checks it.
++ */
++void mcdt_restore_dma_channels(void)
++{
++	int i;
++
++	for (i = 0; i < dac_channel_max; i++) {
++		if (!g_dac_channel[i].dma_enabled)
++			continue;
++		mcdt_da_fifo_clr(i);
++		mcdt_da_set_watermark(i, FIFO_LENGTH - 1, g_dac_channel[i].wmk);
++		mcdt_send_data_use_dma(i, g_dac_channel[i].dma_channel);
++		pr_info("%s dac chan %d dma %d restored\n", __func__, i,
++			g_dac_channel[i].dma_channel);
++	}
++	for (i = 0; i < adc_channel_max; i++) {
++		if (!g_adc_channel[i].dma_enabled)
++			continue;
++		mcdt_ad_fifo_clr(i);
++		mcdt_ad_set_watermark(i, g_adc_channel[i].wmk, FIFO_LENGTH - 1);
++		mcdt_rev_data_use_dma(i, g_adc_channel[i].dma_channel);
++		pr_info("%s adc chan %d dma %d restored\n", __func__, i,
++			g_adc_channel[i].dma_channel);
++	}
++}
++EXPORT_SYMBOL(mcdt_restore_dma_channels);
+ 
+ static const struct of_device_id mcdt_of_match[] = {
+ 	{.compatible = "unisoc,sharkl5-mcdt", },
+--- a/sound/soc/sprd/vendor/mcdt_hw.h
++++ b/sound/soc/sprd/vendor/mcdt_hw.h
+@@ -40,6 +40,7 @@
+ 	int dma_enabled;
+ 	int dma_channel;
+ 	int int_count;
++	unsigned int wmk;	/* dma watermark, re-applied on resume */
+ };
+ 
+ enum MCDT_CHAN_NUM {
+@@ -111,6 +112,7 @@
+ int mcdt_read(unsigned int channel, char *pRxBuf, unsigned int size);
+ 
+ int mcdt_dac_dma_enable(unsigned int channel, unsigned int emptymark);
++void mcdt_restore_dma_channels(void);
+ 
+ int mcdt_adc_dma_enable(unsigned int channel, unsigned int fullmark);
+ 
+--- a/sound/soc/sprd/vendor/vbc-dai.c
++++ b/sound/soc/sprd/vendor/vbc-dai.c
+@@ -3874,16 +3874,26 @@
+ 	value = ucontrol->value.enumerated.item[0];
+ 	sp_asoc_pr_dbg("%s, id=%d,value=%d, texts->texts[] =%s\n",
+ 		       __func__, id, value, texts->texts[value]);
+-	vbc_codec->sys_iis_sel[id] = value;
+ 	sprintf(buf, "%s_%u", sys_iis_sel_txt[value], id);
+ 	state = pinctrl_lookup_state(vbc_codec->pctrl, buf);
+ 	if (IS_ERR(state)) {
+-		pr_err("%s line=%d failed\n", __func__, __LINE__);
++		/*
++		 * These enums offer every IIS controller the SoC has for each
++		 * pin group, but a board only declares the states it actually
++		 * wires - and index 0 ("vbc_iis0") is the value the control
++		 * reports before anything sets it, so alsactl saves it and then
++		 * cannot restore it. Refusing is right; shouting about it once
++		 * per group on every boot is not.
++		 */
++		dev_dbg(codec->dev, "no pinctrl state \"%s\" on this board\n",
++			buf);
+ 		return -EINVAL;
+ 	}
+ 	ret =  pinctrl_select_state(vbc_codec->pctrl, state);
+ 	if (ret != 0)
+ 		pr_err("%s failed ret = %d\n", __func__, ret);
++	/* only now, so a refused put does not change what the get reports */
++	vbc_codec->sys_iis_sel[id] = value;
+ 
+ 	sp_asoc_pr_dbg("%s,soc iis%d -> %s\n", __func__, id, buf);
+ 
+@@ -5364,6 +5374,23 @@
+ 		wrote = true;
+ 		pr_info("%s: AG IIS0 route asserted (EXT_ACC_AG_SEL was %#x)\n",
+ 			__func__, before);
++		/*
++		 * Its twins go the same way: ag_iis1_ext_sel is the mic's route
++		 * (codec ADC IIS -> AG IIS1, set by the UCM Mic sequence), and
++		 * after the AUDCP domain powered off across a suspend the bit
++		 * was gone while the control still read "enable", so a capture
++		 * opened after the resume never moved (plorpos-3yv.74.23). Put
++		 * back what the controls last set. The _v1 fields share these
++		 * bits and are not replayed; the UCM's v1 value is 0, the
++		 * register's reset value.
++		 */
++		if (vbc_codec) {
++			int i;
++
++			for (i = AG_IIS1; i < AG_IIS_MAX; i++)
++				if (vbc_codec->ag_iis_ext_sel[i])
++					arch_audio_iis_to_audio_top_enable(i, 1);
++		}
+ 	} else {
+ 		/*
+ 		 * Legitimately transient: AGCP can still be asleep at probe, and
+@@ -7402,9 +7429,18 @@
+ 		normal_vbc_protect_mutex_lock(stream);
+ 		is_started = get_normal_p_running_status(stream);
+ 		if ((is_playback && is_started) ||
+-				!is_playback)
++				!is_playback) {
+ 			ap_hw_params(vbc_codec, scene_id, stream,
+ 				     vbc_chan, rate, data_fmt);
++			/*
++			 * And tell the dsp as well. It owns the vbc side of
++			 * this path and scene_normal_trigger() already asks it
++			 * to start, so leaving out the hw params means it
++			 * starts on whatever a previous scene left behind.
++			 */
++			dsp_hw_params(vbc_codec, scene_id, stream,
++				      chan_cnt, rate, data_fmt);
++		}
+ 		if (is_playback) {
+ 			struct aud_pm_vbc *pm_vbc = aud_pm_vbc_get();
+ 
+@@ -8190,6 +8226,14 @@
+ };
+ 
+ /* fast */
++/* FAST playback hw params, replayed to the dsp after a suspend (vbc_pm_resume) */
++static struct {
++	int chan_cnt;
++	u32 rate;
++	int data_fmt;
++	bool valid;
++} fast_p_params;
++
+ static int scene_fast_startup(struct snd_pcm_substream *substream,
+ 			      struct snd_soc_dai *dai)
+ {
+@@ -8289,6 +8333,12 @@
+ 	if (chan_cnt > 2)
+ 		pr_warn("%s channel count invalid\n", __func__);
+ 
++	if (stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		fast_p_params.chan_cnt = chan_cnt;
++		fast_p_params.rate = rate;
++		fast_p_params.data_fmt = data_fmt;
++		fast_p_params.valid = true;
++	}
+ 	hw_param_lock_mtx(scene_id, stream);
+ 	hw_param_add_ref(scene_id, stream);
+ 	if (hw_param_get_ref(scene_id, stream) == 1) {
+@@ -8318,6 +8368,9 @@
+ 		return 0;
+ 	hw_param_lock_mtx(scene_id, stream);
+ 	hw_param_dec_ref(scene_id, stream);
++	if (stream == SNDRV_PCM_STREAM_PLAYBACK &&
++	    !hw_param_get_ref(scene_id, stream))
++		fast_p_params.valid = false;
+ 	hw_param_unlock_mtx(scene_id, stream);
+ 
+ 	return 0;
+@@ -8355,6 +8408,8 @@
+ 	} else {
+ 		trigger_lock_spin(scene_id, stream);
+ 		trigger_dec_ref(scene_id, stream);
++		if (trigger_get_ref(scene_id, stream) == 0)
++			ret = dsp_trigger(vbc_codec, scene_id, stream, up_down);
+ 		trigger_unlock_spin(scene_id, stream);
+ 	}
+ 
+@@ -12960,11 +13015,104 @@
+ MODULE_DEVICE_TABLE(of, vbc_of_match);
+ #endif
+ 
++/*
++ * System suspend of the FAST playback scene (the one the pipewire speaker
++ * node uses) and of the AGDSP itself.
++ *
++ * The AGDSP has to power its domain off for the chip to reach deep sleep with
++ * the 26 MHz crystal in low-current mode (agdsp_sleep_enter()). It does that by
++ * itself once the AP access bridge is released, but the vendor only tells it
++ * to stop for the NORMAL scenes (normal_suspend(), from the component
++ * .suspend). So:
++ *   .suspend        stop the FAST stream on the dsp (ipc, needs irqs)
++ *   .suspend_noirq  release the bridge, wait for the domain to power off -
++ *                   after every normal-phase AGCP access (dma, clock gates)
++ *   .resume_noirq   bridge back + mailbox wake, before any of them resume
++ *   .resume         replay the FAST startup and hw params; dsp_startup()
++ *                   also restores the AG IIS0 route and the codec registers;
++ *                   then the mcdt channels, which lost their set-up too.
++ * FAST uses MCDT. The normal PCM notifier does not retrigger this scene.
++ */
++static bool fast_p_suspended, agdsp_slept, agdsp_was_off;
++
++static int vbc_pm_suspend(struct device *dev)
++{
++	struct vbc_codec_priv *vbc_codec = dev_get_drvdata(dev);
++	int scene_id = VBC_DAI_ID_FAST_P;
++	int stream = SNDRV_PCM_STREAM_PLAYBACK;
++
++	startup_lock_mtx(scene_id, stream);
++	if (startup_get_ref(scene_id, stream) > 0) {
++		dsp_shutdown(vbc_codec, scene_id, stream);
++		fast_p_suspended = true;
++	}
++	startup_unlock_mtx(scene_id, stream);
++
++	return 0;
++}
++
++static int vbc_pm_suspend_noirq(struct device *dev)
++{
++	int ret = agdsp_sleep_enter(300);
++	agdsp_slept = !ret;
++	return ret;
++}
++
++static int vbc_pm_resume_noirq(struct device *dev)
++{
++	int ret = 0;
++
++	if (agdsp_slept)
++		ret = agdsp_sleep_exit();
++	agdsp_was_off = agdsp_slept && !ret;
++	agdsp_slept = false;
++	if (ret)
++		fast_p_suspended = false;
++	return ret;
++}
++
++static int vbc_pm_resume(struct device *dev)
++{
++	struct vbc_codec_priv *vbc_codec = dev_get_drvdata(dev);
++	int scene_id = VBC_DAI_ID_FAST_P;
++	int stream = SNDRV_PCM_STREAM_PLAYBACK;
++	int ret = 0;
++
++	startup_lock_mtx(scene_id, stream);
++	if (fast_p_suspended && startup_get_ref(scene_id, stream) > 0) {
++		ret = dsp_startup(vbc_codec, scene_id, stream);
++		if (!ret && fast_p_params.valid)
++			dsp_hw_params(vbc_codec, scene_id, stream,
++				      fast_p_params.chan_cnt, fast_p_params.rate,
++				      fast_p_params.data_fmt);
++	}
++	if (agdsp_was_off)
++		mcdt_restore_dma_channels();
++	/* Only restart an already running scene. Paused streams stay paused. */
++	if (!ret && fast_p_suspended && fast_p_params.valid &&
++	    startup_get_ref(scene_id, stream) > 0) {
++		trigger_lock_spin(scene_id, stream);
++		if (trigger_get_ref(scene_id, stream) > 0)
++			ret = dsp_trigger(vbc_codec, scene_id, stream, 1);
++		trigger_unlock_spin(scene_id, stream);
++	}
++	fast_p_suspended = false;
++	agdsp_was_off = false;
++	startup_unlock_mtx(scene_id, stream);
++	return ret;
++}
++
++static const struct dev_pm_ops vbc_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(vbc_pm_suspend, vbc_pm_resume)
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(vbc_pm_suspend_noirq, vbc_pm_resume_noirq)
++};
++
+ static struct platform_driver vbc_driver = {
+ 	.driver = {
+ 		.name = "vbc-v4",
+ 		.owner = THIS_MODULE,
+ 		.of_match_table = vbc_of_match,
++		.pm = pm_sleep_ptr(&vbc_pm_ops),
+ 	},
+ 
+ 	.probe = vbc_drv_probe,
+--- a/sound/soc/sprd/vendor/sprd-codec.c
++++ b/sound/soc/sprd/vendor/sprd-codec.c
+@@ -198,6 +198,24 @@
+ static void sprd_codec_psg_state_exit(struct snd_soc_component *codec);
+ 
+ static unsigned long sprd_codec_dp_base;
++
++/*
++ * Covers the window between the power domain coming up and the core leaving
++ * deep sleep; agdsp_access_enable() has already asked for it.
++ */
++#define SPRD_CODEC_AGDSP_WAIT_US	20000
++static bool sprd_codec_wait_agdsp_access(void)
++{
++	unsigned int waited;
++
++	for (waited = 0; waited < SPRD_CODEC_AGDSP_WAIT_US; waited += 50) {
++		if (agdsp_can_access())
++			return true;
++		udelay(50);
++	}
++
++	return agdsp_can_access();
++}
+ 
+ /*
+  * Write-through shadow of the digital (DP) register window.
+@@ -1375,6 +1393,7 @@
+ {
+ 	int i = 0;
+ 	unsigned int val = 0;
++	bool found = false;
+ 	int ret;
+ 	struct sprd_codec_rate_tbl {
+ 		u32 rate; /* 8000, 11025, ... */
+@@ -1399,11 +1418,14 @@
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(rate_tbl); i++) {
+-		if (rate_tbl[i].rate == rate)
++		if (rate_tbl[i].rate == rate) {
+ 			val = rate_tbl[i].sprd_rate;
+-	}
+-
+-	if (val)
++			found = true;
++			break;
++		}
++	}
++
++	if (found)
+ 		snd_soc_component_update_bits(codec, SOC_REG(AUD_DAC_CTL), mask,
+ 				    val << shift);
+ 	else
+@@ -3414,12 +3436,12 @@
+ 			pr_err("%s, agdsp_access_enable failed!\n", __func__);
+ 			return ret;
+ 		}
+-		/* see sprd_codec_read(): don't touch DP regs if audcp is asleep */
+-		if (!agdsp_can_access()) {
+-			pr_warn_ratelimited("%s: audcp not accessible, DP reg 0x%x write dropped\n",
+-					    __func__, reg);
++		/* Fail loudly rather than reporting a dropped write as success. */
++		if (!sprd_codec_wait_agdsp_access()) {
++			pr_err_ratelimited("%s: audcp still asleep, DP reg 0x%x not written\n",
++					   __func__, reg);
+ 			agdsp_access_disable();
+-			return 0;
++			return -EIO;
+ 		}
+ 		codec_digital_reg_enable(codec);
+ 		sp_asoc_pr_reg("D[0x%04x] R:[0x%08x]\n",
+@@ -4330,11 +4352,59 @@
+ MODULE_DEVICE_TABLE(of, codec_of_match);
+ #endif
+ 
++/*
++ * UCM's Mic device turns "MICBIAS1 Power" on, and WirePlumber keeps that
++ * device enabled whenever the mic source exists, so BG and MICBIAS1 (and
++ * with them BIAS and VB) stay on through system suspend: ~1.3 mA of the
++ * sleep current (plorpos-3yv.74.22). A capture takes MICBIAS1 through DAPM
++ * on its own; drop the control's hold across suspend and take it back.
++ */
++static int sprd_codec_pm_suspend(struct device *dev)
++{
++	struct sprd_codec_priv *sprd_codec = dev_get_drvdata(dev);
++
++	if (sprd_codec && sprd_codec->micbias1_power_en) {
++		regulator_disable(sprd_codec->micbias1);
++		regulator_disable(sprd_codec->bg);
++	}
++
++	return 0;
++}
++
++static int sprd_codec_pm_resume(struct device *dev)
++{
++	struct sprd_codec_priv *sprd_codec = dev_get_drvdata(dev);
++	int ret;
++
++	if (!sprd_codec || !sprd_codec->micbias1_power_en)
++		return 0;
++
++	ret = regulator_enable(sprd_codec->bg);
++	if (ret)
++		goto err;
++	ret = regulator_enable(sprd_codec->micbias1);
++	if (ret) {
++		regulator_disable(sprd_codec->bg);
++		goto err;
++	}
++
++	return 0;
++err:
++	/* the control reads off, so a later "on" takes both again */
++	sprd_codec->micbias1_power_en = false;
++	dev_err(dev, "micbias1 hold not restored: %d\n", ret);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sprd_codec_pm_ops, sprd_codec_pm_suspend,
++				sprd_codec_pm_resume);
++
+ static struct platform_driver sprd_codec_codec_driver = {
+ 	.driver = {
+ 		.name = "sprd-codec-sc2730",
+ 		.owner = THIS_MODULE,
+ 		.of_match_table = codec_of_match,
++		.pm = pm_sleep_ptr(&sprd_codec_pm_ops),
+ 	},
+ 	.probe = sprd_codec_probe,
+ 	.remove = sprd_codec_remove,
+--- a/sound/soc/codecs/aw87390.c
++++ b/sound/soc/codecs/aw87390.c
+@@ -602,6 +602,54 @@
+ 		rgds_amp = NULL;
+ }
+ 
++/*
++ * The speaker hook leaves the RG-DS amp on for as long as the speaker path
++ * is up, and a playback stream that stays open (a resident emulator playing
++ * silence) keeps that path up through system suspend: ~6 mA of the sleep
++ * current (plorpos-3yv.74.19). Power it down across suspend and put back
++ * what was there; the vdd regulator stays as the hook left it.
++ */
++static unsigned int rgds_sysctrl;
++
++static int aw87390_suspend(struct device *dev)
++{
++	struct aw87390 *aw87390 = dev_get_drvdata(dev);
++	int ret = 0;
++
++	if (aw87390 != rgds_amp)
++		return 0;
++
++	mutex_lock(&aw87390->lock);
++	rgds_sysctrl = 0;
++	ret = regmap_read(aw87390->aw_pa->regmap, AW87391_SYSCTRL_REG,
++			  &rgds_sysctrl);
++	if (!ret && rgds_sysctrl != AW87390_POWER_DOWN_VALUE)
++		ret = regmap_write(aw87390->aw_pa->regmap, AW87391_SYSCTRL_REG,
++				   AW87390_POWER_DOWN_VALUE);
++	mutex_unlock(&aw87390->lock);
++
++	return ret;
++}
++
++static int aw87390_resume(struct device *dev)
++{
++	struct aw87390 *aw87390 = dev_get_drvdata(dev);
++	int ret = 0;
++
++	if (aw87390 != rgds_amp)
++		return 0;
++
++	mutex_lock(&aw87390->lock);
++	if (rgds_sysctrl != AW87390_POWER_DOWN_VALUE)
++		ret = regmap_write(aw87390->aw_pa->regmap, AW87391_SYSCTRL_REG,
++				   rgds_sysctrl);
++	mutex_unlock(&aw87390->lock);
++
++	return ret;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(aw87390_pm_ops, aw87390_suspend, aw87390_resume);
++
+ static const struct of_device_id aw87390_of_match[] = {
+ 	{ .compatible = "awinic,aw87390" },
+ 	{ .compatible = "anbernic,rgds-amp" },
+@@ -610,8 +658,8 @@
+ MODULE_DEVICE_TABLE(of, aw87390_of_match);
+ 
+ static const struct i2c_device_id aw87390_i2c_id[] = {
+-	{ AW87390_I2C_NAME },
+-	{ AW87391_I2C_NAME },
++	{ .name = AW87390_I2C_NAME },
++	{ .name = AW87391_I2C_NAME },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(i2c, aw87390_i2c_id);
+@@ -620,6 +668,7 @@
+ 	.driver = {
+ 		.name = AW87390_I2C_NAME,
+ 		.of_match_table = of_match_ptr(aw87390_of_match),
++		.pm = pm_sleep_ptr(&aw87390_pm_ops),
+ 	},
+ 	.probe = aw87390_i2c_probe,
+ 	.remove = aw87390_i2c_remove,

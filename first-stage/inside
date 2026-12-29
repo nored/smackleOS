@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eo pipefail
+dir=/work/first-stage
+mkdir -p "$dir/conf"
+cp /config/*.conf "$dir/conf/"
+cat >>"$dir/conf/local.conf" <<'END'
+DL_DIR = "/work/build/downloads"
+SSTATE_DIR = "/work/build/sstate-cache"
+BB_NO_NETWORK = "1"
+BBFILES += "/first-stage/rotate-spl-cm4_1.0.bb"
+END
+source /work/poky/oe-init-build-env "$dir" >/dev/null
+bitbake -c deploy rotate-spl-cm4
+cp tmp/deploy/images/rg-rotate/first-stage/* /out/
+cd /out && sha256sum rotate-spl-cm4.img

@@ -1,0 +1,1 @@
+| `mednafen_vb_libretro.so` | Virtual Boy | GPL-2.0 (Mednafen-derived) | https://github.com/libretro/beetle-vb-libretro at d5ae54c, built without OpenGL and with ZyperOS's `mk/patches/mednafen_vb-frame-pitch.patch` (its speed on a small CPU) by `mk/build-small-cores.sh`, not the buildbot |

@@ -1,0 +1,21 @@
+Subject: [PATCH] Allow the pinned Opera core to use its built-in boot ROM
+
+Keep the optional Panasonic firmware size and repair hash in the inventory.
+
+Upstream-Status: Inappropriate [pinned Rotate core]
+
+--- a/config/systems.cfg
++++ b/config/systems.cfg
+@@ -186,9 +186,9 @@
+ # which is how tools/from-rogue.sh carries ROGUE's over.
+ sys|Sega CD|Sega CD|picodrive|SEGACD|SEGACD.png|2FA6B8|chd,cue,iso,m3u|bios_CD_U.bin,bios_CD_E.bin,bios_CD_J.bin
+ 
+-# The 3DO, October 1993. Opera needs the console's BIOS for every disc;
+-# panafz10.bin is the one its docs name first, and the one ROGUE booted.
+-sys|3DO|3DO|opera|3DO|3DO.png|E31B23|iso,chd,cue|panafz10.bin
++# The 3DO, October 1993. Opera Boot is built into this core.
++# External BIOS files in Bios/ remain selectable in core settings.
++sys|3DO|3DO|opera|3DO|3DO.png|E31B23|iso,chd,cue
+ 
+ # Doom, December 1993, is software with no hardware of its own, so it sorts
+ # on its release, as ScummVM and OpenBOR do. PrBoom's libretro core

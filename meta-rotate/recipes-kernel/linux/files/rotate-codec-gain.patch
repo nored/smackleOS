@@ -1,0 +1,131 @@
+Subject: [PATCH] ASoC: sprd: keep the output gains while the codec is off
+
+The PMIC audio block is powered only during a stream. The DAC and headphone
+gain controls read 0 and dropped writes at any other time, and every
+power-up overwrote them with fixed values. Keep the selected values in the
+driver and apply them when the DAC path powers up.
+
+Upstream-Status: Inappropriate [vendor codec driver]
+
+--- a/sound/soc/sprd/vendor/sprd-codec.c
++++ b/sound/soc/sprd/vendor/sprd-codec.c
+@@ -293,6 +293,9 @@
+ 	unsigned int low_thrd;
+ };
+ /* codec private data */
++/* Output gains kept across power-down of the analog block. */
++enum { SPRD_OUT_DAC, SPRD_OUT_HPL, SPRD_OUT_HPR, SPRD_OUT_GAINS };
++
+ struct sprd_codec_priv {
+ 	struct snd_soc_component *codec;
+ 	u32 da_sample_val;
+@@ -331,6 +334,7 @@
+ 	u32 hp_mix_mode;
+ 	u32 spk_dg;
+ 	u32 spk_fall_dg;
++	u32 out_gain[SPRD_OUT_GAINS];
+ 	struct mutex dig_access_mutex;
+ 	bool dig_access_en;
+ 	bool user_dig_access_dis;
+@@ -745,6 +749,24 @@
+ 	kfree(buf);
+ 
+ 	return 0;
++}
++
++/*
++ * The PMIC audio block is off without a stream. Its registers then ignore
++ * writes and read as 0, and lose their contents at every power-down.
++ */
++static u32 *sprd_codec_out_gain(struct snd_soc_component *codec,
++				const struct soc_mixer_control *mc)
++{
++	struct sprd_codec_priv *sprd_codec = snd_soc_component_get_drvdata(codec);
++
++	if (mc->reg == SOC_REG(ANA_CDC5) && mc->shift == DA_IG_S)
++		return &sprd_codec->out_gain[SPRD_OUT_DAC];
++	if (mc->reg == SOC_REG(ANA_CDC7) && mc->shift == HPL_G_S)
++		return &sprd_codec->out_gain[SPRD_OUT_HPL];
++	if (mc->reg == SOC_REG(ANA_CDC7) && mc->shift == HPR_G_S)
++		return &sprd_codec->out_gain[SPRD_OUT_HPR];
++	return NULL;
+ }
+ 
+ static int sprd_pga_get(struct snd_kcontrol *kcontrol,
+@@ -757,7 +779,13 @@
+ 		(struct soc_mixer_control *)kcontrol->private_value;
+ 	unsigned int mask = BIT(fls(mc->max)) - 1;
+ 	unsigned int val;
++	u32 *gain = sprd_codec_out_gain(codec, mc);
+ 
++	if (gain) {
++		ucontrol->value.integer.value[0] = READ_ONCE(*gain);
++		return 0;
++	}
++
+ 	val = snd_soc_component_read(codec, mc->reg);
+ 	val = (val >> mc->shift) & mask;
+ 
+@@ -775,7 +803,15 @@
+ 		(struct soc_mixer_control *)kcontrol->private_value;
+ 	unsigned int mask = BIT(fls(mc->max)) - 1;
+ 	unsigned int val = ucontrol->value.integer.value[0];
++	u32 *gain = sprd_codec_out_gain(codec, mc);
+ 
++	if (gain) {
++		if (val > mc->max)
++			return -EINVAL;
++		/* Applied again when the DAC path powers up. */
++		WRITE_ONCE(*gain, val);
++	}
++
+ 	snd_soc_component_update_bits(codec, mc->reg,
+ 		mask << mc->shift,
+ 		val << mc->shift);
+@@ -1327,6 +1363,7 @@
+ 			    struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *codec = snd_soc_dapm_to_component(w->dapm);
++	struct sprd_codec_priv *sprd_codec = snd_soc_component_get_drvdata(codec);
+ 	int on = !!SND_SOC_DAPM_EVENT_ON(event);
+ 	int i = 0, state;
+ 
+@@ -1336,21 +1373,14 @@
+ 		sprd_codec_sdm_init(codec);
+ 		sprd_dalr_dc_os_set(codec);
+ 
+-		/*
+-		 * RG-rotate: this handheld only plays through the codec HP path
+-		 * into the external AW87391 amp, and there is no Android audio
+-		 * HAL to program the analog gains. The ANA_CDC gain fields come
+-		 * up at 0 (full attenuation, -15 dB DAC / muted HP) every time
+-		 * the DAC path powers, so seed the known-good levels captured
+-		 * from stock here on each power-up. Userspace can still override
+-		 * them while a stream is running.
+-		 */
++		/* The gain fields come up at 0. Restore the selected levels. */
+ 		snd_soc_component_update_bits(codec, SOC_REG(ANA_CDC5),
+-			DA_IG(3), DA_IG(3));
++			DA_IG(3),
++			DA_IG(READ_ONCE(sprd_codec->out_gain[SPRD_OUT_DAC])));
+ 		snd_soc_component_update_bits(codec, SOC_REG(ANA_CDC7),
+ 			HPL_G(0xf) | HPR_G(0xf),
+-			HPL_G(SPRD_RGROTATE_HP_GAIN) |
+-			HPR_G(SPRD_RGROTATE_HP_GAIN));
++			HPL_G(READ_ONCE(sprd_codec->out_gain[SPRD_OUT_HPL])) |
++			HPR_G(READ_ONCE(sprd_codec->out_gain[SPRD_OUT_HPR])));
+ 
+ 		snd_soc_component_update_bits(codec, SOC_REG(ANA_CDC5),
+ 			DAL_EN|DAR_EN, DAL_EN|DAR_EN);
+@@ -4206,6 +4236,11 @@
+ 	if (sprd_codec == NULL)
+ 		return -ENOMEM;
+ 
++	/* Levels captured from the stock system for the external amplifier. */
++	sprd_codec->out_gain[SPRD_OUT_DAC] = 3;
++	sprd_codec->out_gain[SPRD_OUT_HPL] = SPRD_RGROTATE_HP_GAIN;
++	sprd_codec->out_gain[SPRD_OUT_HPR] = SPRD_RGROTATE_HP_GAIN;
++
+ 	platform_set_drvdata(pdev, sprd_codec);
+ 	/* Probe for analog part(in PMIC). */
+ 	ret = sprd_codec_ana_probe(pdev);

@@ -1,0 +1,44 @@
+Subject: [PATCH] Require the SD initramfs and carry FDT failures to Linux prep
+
+The Rotate SD image depends on early watchdog and firmware setup in /init.
+bootm_find_images permits missing options, and the vendor FDT code ignores
+a failed reserve or chosen property update. Stop before the Linux entry
+point in both cases.
+
+Upstream-Status: Inappropriate [Rotate SD boot contract]
+
+--- a/common/cmd_bootm.c
++++ b/common/cmd_bootm.c
+@@ -732,7 +732,14 @@
+ 	if (bootm_find_images(flag, argc, argv))
+ 		return 1;
+ 
++#ifdef CONFIG_RG_ROTATE
++	if (!images->ft_addr || !images->ft_len || !images->rd_start ||
++	    images->rd_end <= images->rd_start) {
++		puts("Rotate SD boot requires the board DTB and initramfs\n");
++		return 1;
++	}
++#endif
+ 	return 0;
+ }
+ 
+ int do_booti(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+--- a/common/image-fdt.c
++++ b/common/image-fdt.c
+@@ -520,9 +520,13 @@
+ 	if (lmb)
+ 		lmb_reserve(lmb, (ulong)blob, of_size);
+ 
+-	fdt_initrd(blob, *initrd_start, *initrd_end);
++	fdt_ret = fdt_initrd(blob, *initrd_start, *initrd_end);
++	if (fdt_ret) {
++		printf("ERROR: initrd FDT setup failed (%d)\n", fdt_ret);
++		return fdt_ret;
++	}
+ 	if (!ft_verify_fdt(blob))
+-		goto err;
++		return -EPERM;
+ 
+ #if defined(CONFIG_SOC_KEYSTONE)
+ 	if (IMAGE_OF_BOARD_SETUP)

@@ -1,0 +1,89 @@
+#!/bin/sh
+# Installer hook. Run only on a provisioned recovery SD after verifying
+# the newly installed filesystem. No mounting or direct block writes.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+[ "$#" = 1 ] && [ "$1" = --enroll ] && [ "$(id -u)" = 0 ] || exit 1
+rotate-storage-check sd >/dev/null
+rotate-layout-check >/dev/null
+base=/run/rotate-install
+target=$base/root
+src=$base/owner
+for directory in "$base" "$src"; do
+    [ -d "$directory" ] && [ ! -L "$directory" ] &&
+        [ "$(stat -c '%u:%a' "$directory")" = 0:700 ] || exit 1
+done
+exec 8>"$base/enroll.lock"
+flock -xn 8
+for directory in "$target" "$target/etc" "$target/etc/ssh"; do
+    [ -d "$directory" ] && [ ! -L "$directory" ] || exit 1
+done
+pair=$(awk -v m="$target" '
+    $5 == m {
+        n++
+        if ($4 == "/" && $(NF-2) == "ext4" && $6 ~ /(^|,)rw(,|$)/ &&
+            $3 ~ /^[0-9]+:[0-9]+$/) pair=$3
+    }
+    index($5, m "/") == 1 { child=1 }
+    END { if (child || n!=1 || !pair) exit 1; print pair }
+' /proc/self/mountinfo)
+disk=/sys/class/block/mmcblk3
+grep -qx MMC "$disk/device/type"
+grep -qx 0 "$disk/removable"
+[ -d "$disk"boot0 ] && [ -d "$disk"boot1 ] || exit 1
+part=
+for candidate in "$disk"p[0-9]*; do
+    [ -f "$candidate/partition" ] || continue
+    grep -qx PARTNAME=userdata "$candidate/uevent" || continue
+    [ -z "$part" ] || exit 1
+    part=$candidate
+done
+[ -n "$part" ] && [ "$(cat "$part/dev")" = "$pair" ] || exit 1
+device=/dev/$(basename "$part")
+[ -b "$device" ] && [ ! -L "$device" ] || exit 1
+uuid=@INTERNAL_UUID@
+[ "$(blkid -p -s UUID -o value "$device")" = "$uuid" ] || exit 1
+etc=$target/etc
+[ -f "$etc/rotate-internal" ] && [ ! -L "$etc/rotate-internal" ] &&
+    [ "$(cat "$etc/rotate-internal")" = "$uuid" ] || exit 1
+# Only a fresh offline root may be enrolled. Never replace a live identity.
+for path in "$etc"/ssh/ssh_host_* "$etc/rotate-wlan-address"; do
+    [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
+done
+[ -s "$src/wpa_supplicant.conf" ] || exit 1
+key=$etc/ssh/rotate_authorized_keys
+conf=$etc/rotate-wifi.conf
+games=$etc/rotate-test-games
+flag=$etc/rotate-wifi-first-start
+for path in "$key" "$conf" "$games" "$flag"; do
+    [ ! -L "$path" ] && [ ! -L "$path.new" ] || exit 1
+    [ ! -e "$path" ] || [ -f "$path" ] || exit 1
+done
+cleanup() {
+    rm -f "$key.new" "$conf.new" "$games.new" "$flag.new"
+}
+cleanup
+trap cleanup EXIT
+. /usr/libexec/rotate/owner-profile
+[ -s "$conf.new" ] || exit 1
+: > "$flag.new"
+# A retry can finish an interrupted installation only with the same data.
+for path in "$conf" "$games" "$flag" "$key"; do
+    [ -e "$path" ] || continue
+    [ -f "$path.new" ] && cmp -s "$path.new" "$path" || exit 1
+    mode=600
+    if [ "$path" = "$key" ]; then mode=644; fi
+    [ "$(stat -c '%u:%a' "$path")" = "0:$mode" ] || exit 1
+done
+for path in "$conf" "$games" "$flag"; do
+    if [ -f "$path.new" ] && [ ! -e "$path" ]; then mv "$path.new" "$path"; fi
+done
+sync
+if [ ! -e "$key" ]; then
+    mv "$key.new" "$key"
+    echo on > "$etc/rotate-developer"
+    chmod 0644 "$etc/rotate-developer"
+fi
+sync
+echo 'PASS offline owner enrollment'

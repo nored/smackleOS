@@ -1,0 +1,32 @@
+Subject: [PATCH] gw: use one version definition from the release template
+
+The recipe substitutes the pinned revision before make. Avoid a second
+strong definition and a Git query from inside the extracted archive.
+
+Upstream-Status: Inappropriate [Yocto cross build]
+
+--- a/Makefile.libretro
++++ b/Makefile.libretro
+@@ -423,9 +423,6 @@
+ 
+ $(CORE_DIR)/gwlua/functions.o: $(CORE_DIR)/gwlua/entries.c $(HEADERS)
+ 
+-$(CORE_DIR)/src/version.c: FORCE
+-	cat $(CORE_DIR)/etc/version.c.templ | sed s/VERSION/1.6.3/g | sed s/HASH/`git rev-parse HEAD | tr -d "\n"`/g > $@
+-
+ clean-objs:
+ 	rm -f $(OBJS)
+ 
+--- a/src/libretro.c
++++ b/src/libretro.c
+@@ -187,8 +187,8 @@
+ 
+ /*---------------------------------------------------------------------------*/
+ 
+-const char* gw_version = "git";
+-const char* gw_hithash = "abcde1234";
++/* The pinned version.c owns this definition and the Lua version data. */
++extern const char* gw_version;
+ 
+ void retro_get_system_info( struct retro_system_info* info )
+ {

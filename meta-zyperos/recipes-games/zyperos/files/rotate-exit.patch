@@ -1,0 +1,80 @@
+Coordinate the resident and standalone port shutdown with SysV.
+Upstream-Status: Inappropriate [device-specific integration]
+
+--- a/sd/zyperos/launch.sh
++++ b/sd/zyperos/launch.sh
+@@ -361,6 +361,7 @@
+ }
+ 
+ start_resident() {
++	[ -z "$ROTATE_STOP" ] || return 0
+ 	local lang=en
+ 	diatom_running && return
+ 	[ -e "$ZYPEROS_DIATOM_SOCKET" ] && rm -f "$ZYPEROS_DIATOM_SOCKET"
+@@ -808,6 +809,7 @@
+ 		  fi &&
+ 		  ZYPEROS_DISPLAY=$disp SDL_RENDER_DRIVER=opengles2 exec setsid $root /bin/bash "$1" ${2:+"$2"} ) >> "$LOG" 2>&1 &
+ 		PORT_PID=$!
++		if [ -n "$ROTATE_STOP" ]; then port_end; fi
+ 		# A USR1 (POWER) or USR2 (Quit) ends the wait early, with 128 and
+ 		# the signal, and its trap ends the port: waited for again, as the
+ 		# port may have ended meanwhile, its status then the shell's, which
+@@ -834,7 +836,7 @@
+ 			done
+ 			kill -KILL -"$PORT_PID" 2> /dev/null
+ 		fi
+-		[ -n "$PORT_AGAIN" ] && [ ! -e /tmp/zyperos_poweroff ] || break
++		[ -z "$ROTATE_STOP" ] && [ -n "$PORT_AGAIN" ] && [ ! -e /tmp/zyperos_poweroff ] || break
+ 		disp=$PORT_AGAIN
+ 		PORT_AGAIN=
+ 		echo "port: $1${2:+ $2} again, Display $disp" >> "$LOG"
+@@ -888,6 +890,8 @@
+ 	NOW=${up%%.*}
+ }
+ 
++. "$ZYPEROS_DIR/rotate-exit.sh" || exit 1
++[ -z "$ROTATE_STOP" ] || rotate_finish
+ device_resident
+ start_resident
+ [ -e /tmp/zyperos_poweroff ] && rm -f /tmp/zyperos_poweroff
+@@ -1006,13 +1010,14 @@
+ # and the device powers off rather than looping on a broken build.
+ cd "$ZYPEROS_DIR"
+ FAILS=0
+-while : ; do
++while [ -z "$ROTATE_STOP" ]; do
+ 	# The panel lit, where a system tool lights it (BACKLIGHT, device.sh's):
+ 	# the launcher turns it off on its way out (a power-off, Auto Off), and
+ 	# the next pass needs it back on
+ 	[ -n "$BACKLIGHT" ] && [ -x "$BACKLIGHT" ] && "$BACKLIGHT" on
+ 	now_s; START=$NOW
+-	./zyperos.elf >> "$LOG" 2>&1
++	rotate_launcher
++	[ -z "$ROTATE_STOP" ] || break
+ 	if late_home; then DREW=1; else DREW=0; fi
+ 	# Its heartbeat for the system's watchdog petter (src/wdog.h, plastron's
+ 	# hwdog) goes only now that it has ended: a launcher stuck on its way
+@@ -1083,6 +1088,7 @@
+ 			esac
+ 			;;
+ 		esac
++		[ -z "$ROTATE_STOP" ] || break
+ 		run_port "$PORT" "$GAME" "$TAG" "$DISP" "$KEEP" "$PMPORTS" "$HEADSET"
+ 		# Its play time, closed now that it has ended (src/stats.h, "a
+ 		# program of its own"): the launcher handed the session over as it
+@@ -1090,6 +1096,7 @@
+ 		# below too, so the game is on Recents with its time however it
+ 		# ended. A start of the launcher with nothing on the screen.
+ 		"$ZYPEROS_DIR/zyperos.elf" --port-played >> "$LOG" 2>&1
++		[ -z "$ROTATE_STOP" ] || break
+ 		# POWER, or the battery run flat, over the port (port_power)
+ 		[ -f /tmp/zyperos_poweroff ] && break
+ 		cd "$ZYPEROS_DIR"
+@@ -1116,6 +1123,7 @@
+ 	# and not at the top of the loop: the first pass has the start above.
+ 	start_resident
+ done
++rotate_finish
+ if [ $FAILS -ge 5 ]; then start_failed; else rm -f "$START_FAILED"; fi
+ if [ -f /tmp/zyperos_reboot ]; then
+ 	sync

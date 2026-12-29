@@ -1,0 +1,85 @@
+drm/sprd: arm the DPI update wait before issuing the shadow request
+
+Avoid losing an immediate UPDATE_DONE. Keep vblank tracking awake for
+the flip event, and account for a simultaneous VSYNC before releasing
+the flush thread. Retain the existing timeout and modeset sequence.
+
+Upstream-Status: Pending
+
+--- a/drivers/gpu/drm/sprd/sprd_dpu.c
++++ b/drivers/gpu/drm/sprd/sprd_dpu.c
+@@ -148,10 +148,12 @@
+ 	struct dpu_context *ctx = &dpu->ctx;
+ 	int rc;
+ 
+-	ctx->evt_update = false;
+-
+-	rc = wait_event_interruptible_timeout(ctx->wait_queue, ctx->evt_update,
+-					      msecs_to_jiffies(500));
++	/* Clear before the MMIO trigger. UPDATE_DONE may run immediately. */
++	WRITE_ONCE(ctx->evt_update, false);
++	dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_REG_UPDATE);
++
++	rc = wait_event_timeout(ctx->wait_queue, smp_load_acquire(&ctx->evt_update),
++				msecs_to_jiffies(500));
+ 
+ 	if (!rc) {
+ 		drm_err(dpu->drm, "dpu wait for reg update done time out!\n");
+@@ -415,7 +417,6 @@
+ 	/* update trigger and wait */
+ 	if (ctx->if_type == SPRD_DPU_IF_DPI) {
+ 		if (!ctx->stopped) {
+-			dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_REG_UPDATE);
+ 			dpu_wait_update_done(dpu);
+ 		} else {
+ 			dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_RUN);
+@@ -775,6 +776,8 @@
+ {
+ 	struct sprd_dpu *dpu = to_sprd_crtc(crtc);
+ 	struct drm_device *drm = dpu->base.dev;
++	bool hold = dpu->ctx.if_type == SPRD_DPU_IF_DPI &&
++		    crtc->state->event && !drm_crtc_vblank_get(crtc);
+ 
+ 	sprd_dpu_flip(dpu);
+ 
+@@ -784,6 +787,9 @@
+ 		crtc->state->event = NULL;
+ 	}
+ 	spin_unlock_irq(&drm->event_lock);
++
++	if (hold)
++		drm_crtc_vblank_put(crtc);
+ }
+ 
+ static int sprd_crtc_enable_vblank(struct drm_crtc *crtc)
+@@ -863,12 +869,6 @@
+ 		drm_warn(dpu->drm, "Warning: dpu underflow!\n");
+ 	}
+ 
+-	/* dpu update done isr */
+-	if (reg_val & BIT_DPU_INT_UPDATE_DONE) {
+-		ctx->evt_update = true;
+-		wake_up_interruptible_all(&ctx->wait_queue);
+-	}
+-
+ 	/* dpu stop done isr */
+ 	if (reg_val & BIT_DPU_INT_DONE) {
+ 		ctx->evt_stop = true;
+@@ -879,7 +879,16 @@
+ 		drm_crtc_handle_vblank(&dpu->base);
+ 
+ 	writel(reg_val, ctx->base + REG_DPU_INT_CLR);
+-	dpu_reg_clr(ctx, REG_DPU_INT_EN, int_mask);
++	if (int_mask)
++		dpu_reg_clr(ctx, REG_DPU_INT_EN, int_mask);
++
++	/* Publish a coincident vblank and acknowledge this interrupt before
++	 * the flushing CPU timestamps the flip and can request another one.
++	 */
++	if (reg_val & BIT_DPU_INT_UPDATE_DONE) {
++		smp_store_release(&ctx->evt_update, true);
++		wake_up_all(&ctx->wait_queue);
++	}
+ 
+ 	return IRQ_HANDLED;
+ }

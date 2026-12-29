@@ -1,0 +1,32 @@
+#!/bin/bash
+# Write only the U-Boot partition of the bench SD card and read it back. Linux,
+# games and settings on the card stay. For a card that no longer starts.
+# Usage: sudo write-uboot diskN [uboot|own|old] [--check]
+#   uboot  the current build      own  the last one that started     old  reference
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+disk=${1:?usage: write-uboot diskN [uboot|own|old] [--check]}; name=${2:-uboot}
+dir=$(cd "$(dirname "$0")/.." && pwd)/out/bench/uboot
+img=$dir/$name.p1
+die() { echo "STOPPED: $*. Nothing was written." >&2; exit 1; }
+[[ $disk =~ ^disk[0-9]+$ ]] || die "give the whole disk, such as disk8"
+[[ $name =~ ^(uboot|own|old)$ && -s $img && -s $img.sha256 ]] || die "no such U-Boot image"
+want=$(cut -d' ' -f1 "$img.sha256")
+[[ $(stat -f %z "$img") == 16777216 && $(shasum -a 256 "$img" | cut -d' ' -f1) == "$want" ]] || die "image differs from its checksum"
+info=$(mktemp); trap 'rm -f "$info"' EXIT
+get() { plutil -extract "$1" raw -o - "$info"; }
+diskutil info -plist "$disk" > "$info" || die "no such disk"
+[[ $(get WholeDisk) == true && $(get Internal) == false && $(get BusProtocol) == USB && $(get RemovableMedia) == true ]] || die "$disk is not a removable USB card"
+[[ $(get Size) == 31914983424 ]] || die "$disk is not the 31.9 GB bench card"
+diskutil info -plist "${disk}s1" > "$info" || die "no first partition"
+[[ $(get PartitionMapPartitionOffset) == 1048576 && $(get Size) == 16777216 ]] || die "the first partition is not the U-Boot one"
+echo "Card OK: $disk. U-Boot image OK: $name."
+[[ ${3:-} != --check ]] || exit 0
+[[ $EUID == 0 ]] || die "run it with sudo"
+diskutil unmountDisk "$disk" || die "could not unmount"
+dd if="$img" of="/dev/r$disk" bs=1m seek=1 count=16 conv=notrunc
+sync
+got=$(dd if="/dev/r$disk" bs=1m skip=1 count=16 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+[[ $got == "$want" ]] || { echo "READBACK DIFFERS, do not use this card" >&2; exit 1; }
+diskutil eject "$disk" || true
+echo "U-BOOT VERIFIED"

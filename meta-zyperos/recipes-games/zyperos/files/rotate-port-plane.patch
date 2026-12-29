@@ -1,0 +1,465 @@
+Subject: [PATCH] Use a real SPRD overlay for the full portkeys scene
+
+Upstream-Status: Inappropriate [Rotate power and display integration]
+
+--- a/tools/portkeys.c
++++ b/tools/portkeys.c
+@@ -375,13 +375,10 @@
+ 	uint32_t crtc;
+ 	int crtc_index;              /* its place in the card's list, as possible_crtcs counts */
+ 	int pw, ph;                  /* the panel's mode: 480 x 640 */
+-	int cw;                      /* a buffer's width: bh, padded to 16 pixels */
+ 	uint32_t handle[2], pitch, size;
+ 	uint32_t *map[2];
+-	uint32_t fb[2];              /* overlay fallback only */
+-	uint32_t plane;              /* the same */
++	uint32_t fb[2], plane;
+ 	int cur;
+-	bool cursor;                 /* the cursor window took it */
+ } G = { .fd = -1, .pidfd = -1 };
+ 
+ static struct {
+@@ -421,10 +418,6 @@
+ } O = { .vfd = -1 };
+ static uint32_t hud_px[1024 * 160];
+ 
+-/* The cursor window refused a frame of everything (scene_put): the bar alone
+- * on an overlay plane from then on, and no notice, disc or line */
+-static bool cursor_refused;
+-
+ /* What is on the window, to draw again only for a change. `on`: a frame of
+  * this process's is up on the window now. */
+ static struct {
+@@ -457,6 +450,21 @@
+ 	return ioctl(fd, DRM_IOCTL_MODE_SETPLANE, &p) == 0 || errno != EACCES;
+ }
+ 
++/* Never take down a different client's frame on a reused plane. */
++static bool rotate_plane_available(bool allow_free)
++{
++	struct drm_mode_get_plane p = { .plane_id = G.plane };
++	if (!G.plane || ioctl(G.fd, DRM_IOCTL_MODE_GETPLANE, &p) < 0) return false;
++	return p.fb_id ? (p.fb_id == G.fb[0] || p.fb_id == G.fb[1]) : allow_free;
++}
++
++static void rotate_hide(void)
++{
++	struct drm_mode_set_plane p = { .plane_id = G.plane, .crtc_id = G.crtc };
++	if (G.plane && rotate_plane_available(false))
++		ioctl(G.fd, DRM_IOCTL_MODE_SETPLANE, &p);
++}
++
+ static void release(bool port_gone)
+ {
+ 	int i;
+@@ -475,29 +483,8 @@
+ 		if (G.map[i]) munmap(G.map[i], G.size);
+ 		G.map[i] = NULL;
+ 	}
+-	/* The cursor window off, whether the port is still running or not, and
+-	 * before the file is closed: it is a master's ioctl, so it is done only
+-	 * while this copy still is the master. Its frame is made inside the kernel
+-	 * and is no file's, so nothing takes it down with the file, and one left on
+-	 * the window stays until a master changes it. A port that ends while the
+-	 * bar is up, still the master, has the window turned off here. One that
+-	 * gives the master up while the bar shows (SDL's KMSDRM does when its last
+-	 * window goes, and keeps the file) leaves a frame: held() lets the copy go
+-	 * and this ioctl is refused. The launcher clears such a frame as it starts,
+-	 * hiding SDL's pointer (SDL_ShowCursor(SDL_DISABLE), src/device/pixel2.c). */
+-	if (G.cursor) {
+-		struct drm_mode_cursor c = { .flags = DRM_MODE_CURSOR_BO, .crtc_id = G.crtc };
+-		ioctl(G.fd, DRM_IOCTL_MODE_CURSOR, &c);
+-	}
+-	/* With the port still running, take the rest of ours down and give the
+-	 * memory back. With it gone, its file goes with this last copy, and the
+-	 * kernel frees the buffers and removes the framebuffers ADDFB made, the
+-	 * overlay's, from their plane. */
+ 	if (!port_gone) {
+-		if (G.plane && !G.cursor) {
+-			struct drm_mode_set_plane p = { .plane_id = G.plane, .crtc_id = G.crtc };
+-			ioctl(G.fd, DRM_IOCTL_MODE_SETPLANE, &p);
+-		}
++		rotate_hide();
+ 		for (i = 0; i < 2; i++) {
+ 			if (G.fb[i]) ioctl(G.fd, DRM_IOCTL_MODE_RMFB, &G.fb[i]);
+ 			if (G.handle[i]) {
+@@ -590,50 +577,22 @@
+ 	return false;
+ }
+ 
+-/* Two ARGB buffers the bar's size, turned: bh wide, bw tall - but the width
+- * padded to a multiple of 16 pixels, 64 for the bar's 58.
+- *
+- * The cursor ioctl takes a width and a height and no pitch: the kernel wraps
+- * the buffer as rows of exactly width * 4 bytes (drm_mode_cursor_universal),
+- * where rockchip makes a dumb buffer's rows a multiple of 64 bytes, for the
+- * Mali. At 58 pixels a row would be 232 bytes to the window and 256 in the
+- * buffer, and the bar would lean 24 bytes more on every row. 16 pixels are
+- * 64 bytes, so a row of 64 is one the driver has no cause to pad. The six
+- * columns past the bar stay clear: they fall on the far side of it from the
+- * panel's edge, below it as the player sees it, so it is where it was. */
+-static size_t notice_bytes(void);
+-
++/* SPRD has a primary and five overlays. A shelf-sized pair covers the
++ * union of bar, warning, disc and stats even when they are far apart.
++ * Commit only the visible rectangle and only when its contents change. */
+ static bool buffers(void)
+ {
+-	int i, rows;
+-
+-	G.cw = (bh + 15) / 16 * 16;
+-	/* Rows enough for the heat notice as well, which goes up on the same
+-	 * buffers in rows of its own width (scene_put), and over your PICO-8 for
+-	 * the whole panel's picture, the disc and the line far apart with the
+-	 * bar (and its slide) between: the cursor window reads its rows as the
+-	 * frame's width says, whatever the buffer was made as */
+-	{
+-		size_t most = notice_bytes();
+-
+-		if (O.allowed) {
+-			const bool turned = G.ph > G.pw;
+-			const int lw = turned ? G.ph : G.pw, lh = turned ? G.pw : G.ph;
+-			size_t all = turned ? (size_t)((lh + 16 + 15) / 16 * 16) * 4 * lw
+-			                    : (size_t)((lw + 15) / 16 * 16) * 4 * (lh + 16);
+-
+-			if (all > most) most = all;
+-		}
+-		rows = (int)((most + (size_t)G.cw * 4 - 1) / ((size_t)G.cw * 4));
+-	}
+-	if (rows < bw) rows = bw;
+-	for (i = 0; i < 2; i++) {
+-		struct drm_mode_create_dumb c = { .width = (uint32_t)G.cw, .height = (uint32_t)rows, .bpp = 32 };
++	if (G.pw != ROTATE_EDGE || G.ph != ROTATE_EDGE) return false;
++	for (int i = 0; i < 2; i++) {
++		struct drm_mode_create_dumb c = { .width = (uint32_t)G.pw, .height = (uint32_t)G.ph, .bpp = 32 };
+ 		struct drm_mode_map_dumb m;
+ 		void *p;
+ 
+ 		if (ioctl(G.fd, DRM_IOCTL_MODE_CREATE_DUMB, &c) < 0) return false;
+ 		G.handle[i] = c.handle;
++		if (c.pitch % 4 || c.pitch < 4u * (unsigned)G.pw || c.size > UINT32_MAX ||
++		    c.size < (uint64_t)c.pitch * G.ph ||
++		    (i && (c.pitch != G.pitch || c.size != G.size))) return false;
+ 		G.pitch = c.pitch;
+ 		G.size = (uint32_t)c.size;
+ 		memset(&m, 0, sizeof m);
+@@ -759,29 +718,35 @@
+ 		release(false);
+ 		return false;
+ 	}
+-	/* The cursor window, until it says otherwise (cursor_refused). A frame
+-	 * on it (scene_put) is written in rows of its own width and the window
+-	 * told that width, whatever rows the driver made the buffer with; only
+-	 * the bar alone on an overlay plane goes by the buffer's (ADDFB2 takes
+-	 * the pitch) */
+-	G.cursor = !cursor_refused;
+-	if (!G.cursor) {
+-		fprintf(stderr, "portkeys: no cursor window; the bar on an overlay plane\n");
+-		if (!overlay_setup()) {
+-			fprintf(stderr, "portkeys: no overlay plane either; no bar\n");
+-			release(false);
+-			return false;
+-		}
++	if (!overlay_setup()) {
++		release(false);
++		return false;
+ 	}
+ 	B.drawn_a = -1;     /* nothing of ours on these buffers yet */
+ 	fprintf(stderr, "portkeys: showing the bar over pid %d (%dx%d)\n", G.pid, G.pw, G.ph);
+ 	return true;
+ }
+ 
+-/* The fallback when the CRTC has no cursor window, or one that will not take
+- * the buffer: the first free overlay plane that can be on the panel's CRTC
+- * and takes ARGB, with framebuffers of our own. Each update is then an
+- * ordinary commit, and can cost the port a frame. */
++/* Universal planes may include an unused primary. Check the immutable
++ * DRM type property before borrowing an overlay. */
++static bool rotate_overlay(uint32_t id)
++{
++	uint32_t props[32];
++	uint64_t values[32];
++	struct drm_mode_obj_get_properties obj = {
++		.props_ptr = (uintptr_t)props, .prop_values_ptr = (uintptr_t)values,
++		.count_props = 32, .obj_id = id, .obj_type = DRM_MODE_OBJECT_PLANE };
++	if (ioctl(G.fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &obj) < 0 || obj.count_props > 32)
++		return false;
++	for (unsigned i = 0; i < obj.count_props; ++i) {
++		struct drm_mode_get_property prop = { .prop_id = props[i] };
++		if (!ioctl(G.fd, DRM_IOCTL_MODE_GETPROPERTY, &prop) && !strcmp(prop.name, "type"))
++			return values[i] == 0; /* DRM_PLANE_TYPE_OVERLAY */
++	}
++	return false;
++}
++
++/* Free ARGB plane on the active CRTC. */
+ static bool overlay_setup(void)
+ {
+ 	struct drm_mode_get_plane_res res = { 0 };
+@@ -799,84 +764,20 @@
+ 		unsigned f;
+ 
+ 		/* possible_crtcs counts CRTCs by their place in the card's list */
+-		if (ioctl(G.fd, DRM_IOCTL_MODE_GETPLANE, &p) < 0 || p.fb_id ||
++		if (ioctl(G.fd, DRM_IOCTL_MODE_GETPLANE, &p) < 0 || p.fb_id || !rotate_overlay(ids[i]) ||
+ 		    !((p.possible_crtcs >> G.crtc_index) & 1)) continue;
+ 		for (f = 0; f < p.count_format_types && f < 32; f++)
+ 			if (fmts[f] == 0x34325241) G.plane = ids[i];   /* DRM_FORMAT_ARGB8888 */
+ 	}
+ 	if (!G.plane) return false;
+ 	for (k = 0; k < 2; k++) {
+-		struct drm_mode_fb_cmd2 fb = { .width = (uint32_t)bh, .height = (uint32_t)bw,
++		struct drm_mode_fb_cmd2 fb = { .width = (uint32_t)G.pw, .height = (uint32_t)G.ph,
+ 		                               .pixel_format = 0x34325241 };
+ 		fb.handles[0] = G.handle[k];
+ 		fb.pitches[0] = G.pitch;
+ 		if (ioctl(G.fd, DRM_IOCTL_MODE_ADDFB2, &fb) < 0) return false;
+ 		G.fb[k] = fb.fb_id;
+ 	}
+-	return true;
+-}
+-
+-/* The bar in its landscape place (x, y), turned onto the portrait panel the
+- * way the launcher turns its picture (plat_save_screen: -90 degrees, the
+- * landscape top along the panel's left edge): a landscape pixel (x, y) is the
+- * panel's (y, W - 1 - x), W the landscape width, the panel's height. False
+- * when the frame did not go up, and then the copy may have been let go of. */
+-static bool put(const osdbar_look *look, float alpha, float rise)
+-{
+-	static uint32_t flat[OSDBAR_W * OSDBAR_H];
+-	int next = G.cur ^ 1, x, y, lx, ly, px, py;
+-	uint32_t *dst = G.map[next];
+-
+-	/* In the theme bar_show resolved at the last press, the one the shelf
+-	 * would be in at that minute, so over a port the bar is the shelf's.
+-	 * The buffers are osdbar_size's, the boost's room included (buffers). */
+-	osdbar_render_look(flat, bw, bh, bw, pk_s, B.theme, look, alpha, true);
+-	for (y = 0; y < bh; y++)
+-		for (x = 0; x < bw; x++)
+-			dst[(size_t)(bw - 1 - x) * (G.pitch / 4) + y] = flat[(size_t)y * bw + x];
+-
+-	lx = (int)(OSDBAR_X_ON(pk_canvas.w) * pk_s + 0.5f);
+-	ly = (int)((OSDBAR_Y - rise) * pk_s + 0.5f);
+-	px = ly;
+-	py = G.ph - lx - bw;
+-	if (G.cursor) {
+-		/* The whole padded width: the window reads rows of width * 4 */
+-		struct drm_mode_cursor c = {
+-			.flags = DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE, .crtc_id = G.crtc,
+-			.x = px, .y = py, .width = (uint32_t)G.cw, .height = (uint32_t)bw,
+-			.handle = G.handle[next] };
+-		if (ioctl(G.fd, DRM_IOCTL_MODE_CURSOR, &c) < 0) {
+-			/* Not master now (EACCES): no plane of any kind would take
+-			 * it, so the copy goes. No cursor window (ENXIO), or one that
+-			 * will not take this buffer (EINVAL): an overlay plane, for
+-			 * the rest of this show. Anything else is this frame's, and
+-			 * the next one tries the window again. */
+-			if (errno == EACCES) {
+-				release(false);
+-				return false;
+-			}
+-			if (errno != ENXIO && errno != EINVAL) return false;
+-			fprintf(stderr, "portkeys: no cursor window (%s), using an overlay plane\n",
+-			        strerror(errno));
+-			G.cursor = false;
+-			if (!overlay_setup()) {
+-				fprintf(stderr, "portkeys: no overlay plane either; no bar\n");
+-				release(false);
+-				return false;
+-			}
+-		}
+-	}
+-	if (!G.cursor) {
+-		struct drm_mode_set_plane p = {
+-			.plane_id = G.plane, .crtc_id = G.crtc, .fb_id = G.fb[next],
+-			.crtc_x = px, .crtc_y = py, .crtc_w = (uint32_t)bh, .crtc_h = (uint32_t)bw,
+-			.src_w = (uint32_t)bh << 16, .src_h = (uint32_t)bw << 16 };
+-		if (ioctl(G.fd, DRM_IOCTL_MODE_SETPLANE, &p) < 0) {
+-			if (errno == EACCES) release(false);
+-			return false;
+-		}
+-	}
+-	G.cur = next;
+ 	return true;
+ }
+ 
+@@ -1159,30 +1060,6 @@
+ 	N.uh[theme] = h;
+ }
+ 
+-/* The most either theme's notice needs of a buffer, turned, in rows of its own
+- * width padded to 16 pixels, as the bar's are (buffers): the heat notice's,
+- * the battery's, and the screenshot's pop-up, which go up in its place
+- * (batt_save_up, shot_popup) */
+-static void shot_notice_size(int theme, int *w, int *h);
+-
+-static size_t notice_bytes(void)
+-{
+-	size_t most = 0;
+-	int t, w, h;
+-
+-	for (t = 0; t < DS_THEMES; t++) {
+-		size_t n = (size_t)((N.h[t] + 15) / 16 * 16) * 4 * (size_t)N.w[t];
+-
+-		if (N.px[t] && n > most) most = n;
+-		n = (size_t)((BN.h[t] + 15) / 16 * 16) * 4 * (size_t)BN.w[t];
+-		if (BN.px[t] && n > most) most = n;
+-		shot_notice_size(t, &w, &h);
+-		n = (size_t)((h + 15) / 16 * 16) * 4 * (size_t)w;
+-		if (n > most) most = n;
+-	}
+-	return most;
+-}
+-
+ /* The chip read, with the battery's cadence (heat_poll keeps HEAT_POLL_MS),
+  * and the notice up when it is due */
+ static void heat_check(long now)
+@@ -1238,10 +1115,6 @@
+ 	const int t = pkset_bar_theme(appearance_read ? appearance_word : NULL, time(NULL), THEME_FILE);
+ 
+ 	BN.due = false;
+-	if (!pkdev_layer && !G.cursor) {
+-		fprintf(stderr, "portkeys: no cursor window; no save-now notice\n");
+-		return;
+-	}
+ 	if (!BN.px[t]) {
+ 		fprintf(stderr, "portkeys: battery almost empty, but no notice to show\n");
+ 		return;
+@@ -1350,7 +1223,7 @@
+ 
+ static bool over_wanted(void)
+ {
+-	return O.allowed && !cursor_refused && (O.lowbat > 0 || O.hud_on);
++	return O.allowed && (O.lowbat > 0 || O.hud_on);
+ }
+ 
+ static bool hud_fps(void)
+@@ -1586,58 +1459,44 @@
+ 	return pklayer_put(pkdev_layer, &LP, &sc, out, room, scratch, room, &w);
+ }
+ 
+-/* Everything up into one frame on the cursor window (tools/pkover.h), or on
+- * a layer of its own: scene_fill's. False when it did not go up (and then the
+- * copy may have been let go of). */
++/* Use the driver's pitch. Clip the sliding bar before it reaches the DPU,
++ * whose layer position is unsigned and which requires 1:1 scanout. */
+ static bool scene_put(const osdbar_look *look, float a, float rise, bool disc)
+ {
+ 	static uint32_t *scratch;
++	static size_t room;
+ 	const bool turned = G.ph > G.pw;
+ 	const int lw = turned ? G.ph : G.pw, lh = turned ? G.pw : G.ph;
+ 	int next = G.cur ^ 1;
+ 	pk_scene sc;
+ 	pk_rect u;
+ 	pk_window w;
+-	struct drm_mode_cursor c;
+ 
+ 	if (pkdev_layer) return layer_put(look, a, rise, disc);
+-	if (!scratch && !(scratch = malloc((size_t)(lw + 64) * (lh + 64) * 4))) return false;
+ 	scene_fill(&sc, lw, lh, look, a, rise, disc);
+ 	u = pkover_union(&sc);
+-	if (!u.w) return false;
+-	if (u.w > lw + 64 || u.h > lh + 64) return false;
++	if (u.x < 0) { u.w += u.x; u.x = 0; }
++	if (u.y < 0) { u.h += u.y; u.y = 0; }
++	if (u.w > lw - u.x) u.w = lw - u.x;
++	if (u.h > lh - u.y) u.h = lh - u.y;
++	if (u.w <= 0 || u.h <= 0) return false;
++	size_t need = (size_t)u.w * u.h;
++	if (room < need) {
++		uint32_t *larger = realloc(scratch, need * sizeof *scratch);
++		if (!larger) return false;
++		scratch = larger;
++		room = need;
++	}
+ 	w = pkover_window(u, turned, G.ph);
+-	if ((size_t)w.bw * 4 * w.bh > G.size) {
+-		fprintf(stderr, "portkeys: a frame of %dx%d is more than the buffers hold\n", w.bw, w.bh);
+-		return false;
+-	}
++	w.bw = (int)(G.pitch / 4);
++	if (w.w > w.bw || (size_t)G.pitch * w.bh > G.size) return false;
+ 	pkover_render(&sc, u, w, turned, G.map[next], scratch);
+-	memset(&c, 0, sizeof c);
+-	c.flags = DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE;
+-	c.crtc_id = G.crtc;
+-	c.x = w.x;
+-	c.y = w.y;
+-	c.width = (uint32_t)w.bw;
+-	c.height = (uint32_t)w.bh;
+-	c.handle = G.handle[next];
+-	if (ioctl(G.fd, DRM_IOCTL_MODE_CURSOR, &c) < 0) {
+-		/* Not master now (EACCES): the copy goes. No cursor window
+-		 * (ENXIO), or one that will not take this buffer (EINVAL): the
+-		 * bar alone on an overlay plane for the rest of this show (put).
+-		 * Anything else is this frame's, tried again at the next. */
+-		if (errno == EACCES) {
+-			release(false);
+-			return false;
+-		}
+-		if (errno != ENXIO && errno != EINVAL) return false;
+-		fprintf(stderr, "portkeys: no cursor window (%s), the bar alone on an overlay plane\n",
+-		        strerror(errno));
+-		G.cursor = false;
+-		cursor_refused = true;
+-		if (!overlay_setup()) {
+-			fprintf(stderr, "portkeys: no overlay plane either; no bar\n");
+-			release(false);
+-		}
++	struct drm_mode_set_plane p = {
++		.plane_id = G.plane, .crtc_id = G.crtc, .fb_id = G.fb[next],
++		.crtc_x = w.x, .crtc_y = w.y, .crtc_w = (uint32_t)w.w, .crtc_h = (uint32_t)w.h,
++		.src_w = (uint32_t)w.w << 16, .src_h = (uint32_t)w.h << 16 };
++	if (!rotate_plane_available(true) || ioctl(G.fd, DRM_IOCTL_MODE_SETPLANE, &p) < 0) {
++		release(false);
+ 		return false;
+ 	}
+ 	G.cur = next;
+@@ -1662,10 +1521,8 @@
+ /* The window empty, or the layer off: the frame of ours on the panel gone */
+ static void window_off(void)
+ {
+-	struct drm_mode_cursor c = { .flags = DRM_MODE_CURSOR_BO, .crtc_id = G.crtc };
+-
+ 	if (pkdev_layer) pkdev_layer->hide();
+-	else ioctl(G.fd, DRM_IOCTL_MODE_CURSOR, &c);
++	else rotate_hide();
+ }
+ 
+ /* bar_tick_now, and a press's bar waiting for the port's display (PEND) */
+@@ -1749,19 +1606,7 @@
+ 		if (!alive) a = 0, rise = 0;
+ 		bar_look(&look, now);
+ 	}
+-	if (!pkdev_layer && !G.cursor) {
+-		/* The overlay plane's fallback: the bar alone, as before the
+-		 * window held more; a notice has nowhere to go */
+-		N.live = false;
+-		if (B.live && (a != B.drawn_a || rise != B.drawn_rise || memcmp(&look, &B.drawn, sizeof look) ||
+-		               B.theme != B.drawn_theme)) {
+-			if (!put(&look, a, rise) && alive) return G.fd < 0 ? -1 : 16;
+-			B.drawn_a = a;
+-			B.drawn_rise = rise;
+-			B.drawn = look;
+-			B.drawn_theme = B.theme;
+-		}
+-	} else {
++	{
+ 		const uint32_t *note = N.live ? (N.own ? N.own : N.px[N.theme]) : NULL;
+ 		bool bar = B.live && a > 0;
+ 
+@@ -3196,13 +3041,6 @@
+ 	}
+ }
+ 
+-/* Its size in a theme, 0 x 0 for none, for the buffers (notice_bytes) */
+-static void shot_notice_size(int theme, int *w, int *h)
+-{
+-	*w = SN.px[theme] ? SN.w[theme] : 0;
+-	*h = SN.px[theme] ? SN.h[theme] : 0;
+-}
+-
+ static void shot_popup(void)
+ {
+ 	const int t = pkset_bar_theme(appearance_read ? appearance_word : NULL, time(NULL), THEME_FILE);

@@ -1,0 +1,41 @@
+Subject: [PATCH] power: sc27xx: restart after a watchdog reset with the cable in
+
+The handheld stayed on the dark charging screen after a freeze.
+
+Upstream-Status: Inappropriate [RG Rotate Linux reboot policy]
+
+--- a/drivers/power/reset/sc27xx-poweroff.c
++++ b/drivers/power/reset/sc27xx-poweroff.c
+@@ -94,6 +94,11 @@
+ {
+ 	struct sc27xx_poweroff_data *data = off_data->cb_data;
+ 
++	/* A cable plugged in from now on is for charging. */
++	if (data->regs->rst_sts_reg)
++		regmap_clear_bits(data->regmap, data->regs->rst_sts_reg,
++				  HWRST_STATUS_MASK);
++
+ 	/* Disable the external subsys connection's power firstly */
+ 	regmap_write(data->regmap, data->regs->slp_ctrl_reg,
+ 		     data->regs->ldo_xtl_en);
+@@ -184,6 +189,20 @@
+ 			return ret;
+ 	}
+ 
++	/*
++	 * A watchdog resets a frozen system without a chance to leave a
++	 * reason. The bootloader would take that for a cable plugged in while
++	 * off and stay on the charging screen. Leave the reason for a normal
++	 * restart now, only a power off takes it back. The bootloader uses it
++	 * up, so a kernel that does not get here is not restarted forever.
++	 */
++	if (data->regs->rst_sts_reg) {
++		ret = regmap_update_bits(data->regmap, data->regs->rst_sts_reg,
++					 HWRST_STATUS_MASK, HWRST_STATUS_NORMAL);
++		if (ret)
++			dev_warn(&pdev->dev, "no restart reason: %d\n", ret);
++	}
++
+ 	return devm_register_sys_off_handler(&pdev->dev,
+ 					     SYS_OFF_MODE_POWER_OFF,
+ 					     SYS_OFF_PRIO_DEFAULT,

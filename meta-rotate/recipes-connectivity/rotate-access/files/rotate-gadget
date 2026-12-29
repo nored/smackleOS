@@ -1,0 +1,78 @@
+#!/bin/sh
+# One USB gadget for a computer on the cable: a network for File Transfer
+# and, with Developer Mode on at the start, the serial login. It stays bound. The Type-C role switch decides when the
+# controller is a device, as it did with the fixed serial gadget.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+config=/sys/kernel/config
+gadget=$config/usb_gadget/rotate
+udc=/sys/class/udc
+user=/mnt/SDCARD/.userdata/rgrotate
+lease=/run/udhcpd-cable.conf
+
+network() {
+    # The address, both MACs and the name derive from this handheld's own
+    # serial or stored random value. The launcher computes the same ones.
+    mkdir -p "$user"
+    ids=$(/usr/lib/zyperos/cableid rgrotate "$user" "$lease") || return 1
+    eval "$ids"
+    mkdir -p "$gadget/functions/ncm.usb0" || return 1
+    echo "$CABLE_DEV_MAC" > "$gadget/functions/ncm.usb0/dev_addr"
+    echo "$CABLE_HOST_MAC" > "$gadget/functions/ncm.usb0/host_addr"
+    # Windows loads its own NCM driver from this descriptor.
+    echo WINNCM > "$gadget/functions/ncm.usb0/os_desc/interface.ncm/compatible_id"
+    echo 1 > "$gadget/os_desc/use"
+    echo 0xcd > "$gadget/os_desc/b_vendor_code"
+    echo MSFT100 > "$gadget/os_desc/qw_sign"
+}
+
+case "$1" in
+start)
+    [ ! -e "$gadget/UDC" ] || [ -z "$(cat "$gadget/UDC")" ] || exit 0
+    [ -d "$config/usb_gadget" ] || mount -t configfs configfs "$config"
+    n=0
+    while [ -z "$(ls "$udc")" ] && [ "$n" -lt 50 ]; do
+        usleep 100000
+        n=$((n+1))
+    done
+    port=$(ls "$udc")
+    [ -n "$port" ] || { echo "No USB device controller" >&2; exit 1; }
+    mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409"
+    echo 0x1d6b > "$gadget/idVendor"
+    echo 0x0104 > "$gadget/idProduct"
+    echo 0x0200 > "$gadget/bcdUSB"
+    # Two functions with several interfaces each need association descriptors.
+    echo 0xef > "$gadget/bDeviceClass"
+    echo 0x02 > "$gadget/bDeviceSubClass"
+    echo 0x01 > "$gadget/bDeviceProtocol"
+    echo "Rotate Linux" > "$gadget/strings/0x409/manufacturer"
+    echo "Anbernic RG Rotate" > "$gadget/strings/0x409/product"
+    echo "Serial and network" > "$gadget/configs/c.1/strings/0x409/configuration"
+    # The serial login must survive a failure of the network part.
+    net=no
+    if network; then
+        net=yes
+        [ -e "$gadget/configs/c.1/ncm.usb0" ] || ln -s "$gadget/functions/ncm.usb0" "$gadget/configs/c.1/"
+        [ -e "$gadget/os_desc/c.1" ] || ln -s "$gadget/configs/c.1" "$gadget/os_desc/"
+    else
+        echo "No USB network" >&2
+    fi
+    if [ -s /etc/rotate-developer ]; then
+        mkdir -p "$gadget/functions/acm.serial"
+        [ -e "$gadget/configs/c.1/acm.serial" ] || ln -s "$gadget/functions/acm.serial" "$gadget/configs/c.1/"
+    elif [ "$net" = no ]; then
+        echo "No USB function" >&2
+        exit 1
+    fi
+    echo "$port" > "$gadget/UDC"
+    # The kernel registers usb0 with the first bind.
+    if [ "$net" = yes ]; then
+        ip addr replace "$CABLE_ADDR/$CABLE_PREFIX" brd + dev usb0
+        ip link set usb0 up
+        udhcpd "$lease"
+    fi
+    ;;
+stop)
+    [ ! -e "$gadget/UDC" ] || echo "" > "$gadget/UDC" ;;
+*) exit 2 ;;
+esac

@@ -1,0 +1,94 @@
+#!/bin/sh
+# Read only. Run after the charge worker has sampled a stable USB role.
+set -eu
+charger=/sys/class/power_supply/aw32257-0
+battery=/sys/class/power_supply/sc27xx-fgu
+expect() {
+    if ! grep -Fxq "$2" "$1"; then
+        echo "Unexpected $1 (expected $2)" >&2
+        exit 1
+    fi
+}
+expect "$charger/timer" auto
+expect "$charger/charge_current" 1240
+expect "$charger/termination_current" 186
+expect "$charger/charge_termination_enable" 1
+expect "$charger/battery_regulation_voltage" 4340
+read -r decic < "$battery/temp"
+read -r enabled < "$charger/charge_enabled"
+case "$enabled" in 0|1) ;; *) exit 1 ;; esac
+case "${decic#-}" in ''|*[!0-9]*) exit 1 ;; esac
+read -r mode < "$charger/mode"
+case "$mode" in
+    boost) test "$enabled" = 0 ;;
+    none)
+        if [ "$decic" -lt 0 ] || [ "$decic" -gt 600 ]; then
+            test "$enabled" = 0
+        elif [ "$decic" -ge 30 ] && [ "$decic" -le 570 ]; then
+            test "$enabled" = 1
+        fi
+        read -r status < "$charger/charge_status"
+        case "$status" in
+            0) online=0; gauge='Not charging' ;;
+            1) online=1; gauge=Charging; test "$enabled" = 1 ;;
+            2) online=1; gauge=Full ;;
+            *) echo "Charger status unavailable or faulted" >&2; exit 1 ;;
+        esac
+        expect "$charger/online" "$online"
+        expect "$battery/status" "$gauge" ;;
+    *) exit 1 ;;
+esac
+for cpu in 0 6; do
+    policy=/sys/devices/system/cpu/cpufreq/policy$cpu
+    expect "$policy/scaling_governor" schedutil
+    read -r floor < "$policy/cpuinfo_min_freq"
+    case "$floor" in ''|*[!0-9]*) exit 1 ;; esac
+    test "$floor" -gt 0
+    expect "$policy/scaling_min_freq" "$floor"
+done
+expect /sys/class/devfreq/60000000.gpu/governor simple_ondemand
+
+# Bind each sensor to its passive trip and the correct cooling device.
+# Device, trip and binding indices can vary independently.
+seen=' '
+for zone in /sys/class/thermal/thermal_zone*; do
+    read -r name < "$zone/type"
+    case "$name" in
+        cputop0-thermal|ank[0-5]-thermal) cooling=cpufreq-cpu0 ;;
+        cputop1-thermal|prometheus[67]-thermal) cooling=cpufreq-cpu6 ;;
+        gpu-thermal) cooling=devfreq-60000000.gpu ;;
+        *) continue ;;
+    esac
+    case "$seen" in *" $name "*) exit 1 ;; esac
+    seen="$seen$name "
+    expect "$zone/mode" enabled
+    grep -Eq '^-?[0-9]+$' "$zone/temp"
+    passive=
+    critical=
+    for trip in "$zone"/trip_point_*_type; do
+        read -r kind < "$trip"
+        base=${trip%_type}
+        case "$kind" in
+            passive)
+                expect "${base}_temp" 70000
+                passive=${base##*_} ;;
+            critical)
+                expect "${base}_temp" 110000
+                critical=yes ;;
+        esac
+    done
+    test -n "$passive" && test -n "$critical" || exit 1
+    found=
+    for link in "$zone"/cdev[0-9]*; do
+        [ -d "$link" ] || continue
+        read -r index < "${link}_trip_point"
+        [ "$index" = "$passive" ] || continue
+        expect "$link/type" "$cooling"
+        grep -Eq '^[1-9][0-9]*$' "$link/max_state"
+        found=yes
+    done
+    test "$found" = yes
+done
+set -- $seen
+test "$#" = 11
+echo "PASS charger, governors and 11 thermal zones"

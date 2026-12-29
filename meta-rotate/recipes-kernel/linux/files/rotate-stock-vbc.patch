@@ -1,0 +1,110 @@
+Subject: [PATCH] Accept the stock FAST profile and replay it after sleep
+
+Upstream-Status: Inappropriate [Rotate V1.44 tuning table]
+
+--- a/sound/soc/sprd/vendor/vbc-dai.c
++++ b/sound/soc/sprd/vendor/vbc-dai.c
+@@ -3437,11 +3437,28 @@
+ 	if (ret) {
+ 		pr_err("%s load firmware %s fail %d\n", __func__,
+ 		       vbc_get_profile_name(profile_id), ret);
++		p_profile_setting->is_loading[profile_id] = 0;
+ 		mutex_unlock(&vbc_codec->load_mutex);
+ 		return ret;
+ 	}
+ 
+ 	fw_data = fw->data;
++	if (profile_id == SND_VBC_PROFILE_DSP) {
++		struct vbc_fw_header header;
++
++		/* Do not change the live table on a failed or partial load. */
++		ret = -EINVAL;
++		if (fw->size != sizeof(header) + 65 * 1732)
++			goto profile_out;
++		memcpy(&header, fw_data, sizeof(header));
++		if (header.num_mode != 65 || header.len_mode != 1732 ||
++		    strncmp(header.magic, VBC_PROFILE_FIRMWARE_MAGIC_ID,
++			    sizeof(header.magic)))
++			goto profile_out;
++		if (p_profile_setting->data[profile_id] &&
++		    memcmp(&p_profile_setting->hdr[profile_id], &header, sizeof(header)))
++			goto profile_out;
++	}
+ 	unalign_memcpy(&p_profile_setting->hdr[profile_id], fw_data,
+ 		       sizeof(p_profile_setting->hdr[profile_id]));
+ 	sp_asoc_pr_dbg("&p_profile_setting->hdr[profile_id(%d)]",
+@@ -3489,6 +3506,7 @@
+ 
+ 	//audio_release_firmware_data(&fw);
+ 	release_firmware(fw);
++	p_profile_setting->is_loading[profile_id] = 0;
+ 	mutex_unlock(&vbc_codec->load_mutex);
+ 	sp_asoc_pr_info("%s, return %i\n", __func__, ret);
+ 
+@@ -4889,7 +4907,7 @@
+ 		       vbc_profile_get, vbc_profile_put),
+ 	SOC_SINGLE_EXT("DSP VBC Profile Select",
+ 		       SND_VBC_PROFILE_DSP, 0,
+-		       VBC_PROFILE_CNT_MAX, 0,
++		       0x40ffffff, 0, /* 65 modes, index in bits 31:24 */
+ 		       vbc_profile_get, vbc_profile_put),
+ 	SOC_SINGLE_EXT("NXP Profile Select",
+ 		       SND_VBC_PROFILE_NXP, 0,
+@@ -6332,6 +6350,33 @@
+ 	para->voice_record_type = vbc_codec->voice_capture_type + 1;
+ }
+ 
++/* The DSP can lose the selected table entry when its domain powers
++ * down. Restore on the next FAST start, leaving an idle resume idle.
++ */
++static bool fast_profile_pending;
++
++static int restore_fast_profile(struct vbc_codec_priv *priv)
++{
++	struct vbc_profile *profile = &priv->vbc_profile_setting;
++	int id = SND_VBC_PROFILE_DSP;
++	int ret = 0;
++	u32 mode, index;
++
++	mutex_lock(&priv->load_mutex);
++	mode = profile->now_mode[id];
++	index = mode >> 24;
++	if (mode) {
++		if (!priv->codec || !profile->data[id] ||
++		    index >= profile->hdr[id].num_mode)
++			ret = -ENODATA;
++		else
++			ret = vbc_profile_set(priv->codec, (u8 *)profile->data[id] +
++					      index * profile->hdr[id].len_mode, id, mode);
++	}
++	mutex_unlock(&priv->load_mutex);
++	return ret;
++}
++
+ static int dsp_startup(struct vbc_codec_priv *vbc_codec,
+ 		       int scene_id, int stream)
+ {
+@@ -6344,6 +6389,15 @@
+ 	if (ret) {
+ 		pr_err("%s:agdsp_access_enable:error:%d", __func__, ret);
+ 		return ret;
++	}
++	if (scene_id == VBC_DAI_ID_FAST_P && stream == SNDRV_PCM_STREAM_PLAYBACK &&
++	    READ_ONCE(fast_profile_pending)) {
++		ret = restore_fast_profile(vbc_codec);
++		if (ret) {
++			agdsp_access_disable();
++			return ret;
++		}
++		WRITE_ONCE(fast_profile_pending, false);
+ 	}
+ 	memset(&startup_info, 0,
+ 	       sizeof(struct sprd_vbc_stream_startup_shutdown));
+@@ -13002,6 +13056,7 @@
+ 
+ 	agdsp_slept = !ret;
+ 	agdsp_restore_needed = true;
++	WRITE_ONCE(fast_profile_pending, true);
+ 	if (ret) {
+ 		/* The failing device does not get its own resume_noirq. */
+ 		int undo = agdsp_sleep_exit();

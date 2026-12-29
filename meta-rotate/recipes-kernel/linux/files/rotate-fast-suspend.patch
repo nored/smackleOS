@@ -1,0 +1,20 @@
+Subject: [PATCH] arm64: dts: sprd: suspend the FAST playback stream
+
+ALSA skipped FAST at system suspend and left it running. The audio DMA
+loses its registers in deep sleep, so an open stream never moved again
+after wake and reported positions outside its buffer. Suspend it like the
+NORMAL stream. The client then prepares it again, which rebuilds the DMA.
+
+Upstream-Status: Inappropriate [vendor audio stack]
+
+--- a/arch/arm64/boot/dts/sprd/sprd-sound-fe-be.dtsi
++++ b/arch/arm64/boot/dts/sprd/sprd-sound-fe-be.dtsi
+@@ -89,7 +89,7 @@
+ 		sprd-audio-card,dai-link@3 {
+ 			link-name = "FE_FAST";
+ 			stream-name = "FE_ST_FAST";
+-			ignore-suspend = <1>;
++			ignore-suspend = <0>;
+ 			dynamic = <1>;
+ 			trigger = <1 1>;
+ 			dpcm-playback = <1>;

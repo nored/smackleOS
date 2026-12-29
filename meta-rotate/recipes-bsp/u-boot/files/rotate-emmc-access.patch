@@ -1,0 +1,265 @@
+Subject: [PATCH] Preserve eMMC boot selection and check version read transport
+
+Use only the low three access bits of PARTITION_CONFIG. Leave the boot
+partition and acknowledgement untouched. Confirm the selected area before
+a version request and require user area restoration before returning data.
+
+Upstream-Status: Inappropriate [Rotate R11 storage and recovery policy]
+
+--- a/drivers/mmc/sprd_mmc_r11.c
++++ b/drivers/mmc/sprd_mmc_r11.c
+@@ -996,31 +996,36 @@
+ }
+ 
+ 
++/* PARTITION_CONFIG[2:0] is the access selector. Preserve boot selection,
++ * acknowledgement and the reserved bit. Never infer them from slot A/B. */
+ int mmc_switch_part(int dev_num, unsigned int part_num)
+ {
+ 	struct mmc *mmc = find_mmc_device(dev_num);
++	ALLOC_CACHE_ALIGN_BUFFER(u8, ext, MMC_MAX_BLOCK_LEN);
++	u8 current_config, target;
+ 	int ret;
+ 
+-	if (!mmc)
++	if (!mmc || dev_num != EMMC || IS_SD(mmc) || part_num > 7 ||
++	    mmc->part_config == MMCPART_NOAVAILABLE || !mmc->read_bl_len)
+ 		return -1;
+-
+-/*
+- * We must write EXT_CSD_BOOT_PARTITION_ENABLE to EXT_CSD_PART_CONF,
+- * if not, the device can't boot partition 1.
+- */
+-	ret = mmc_switch(mmc, EXT_CSD_CMD_SET_NORMAL, EXT_CSD_PART_CONF,
+-			(mmc->part_config & ~PART_ACCESS_MASK) |
+-			(part_num & PART_ACCESS_MASK) |
+-			EXT_CSD_BOOT_PARTITION_ENABLE);
+-
+-	/*
+-	 * Set the capacity if the switch succeeded or was intended
+-	 * to return to representing the raw device.
+-	 */
+-	if ((ret == 0) || ((ret == -ENODEV) && (part_num == 0)))
+-		ret = mmc_set_capacity(mmc, part_num);
+-
+-	return ret;
++	if (mmc_send_ext_csd(mmc, ext))
++		return -1;
++	current_config = ext[EXT_CSD_PART_CONF];
++	target = (current_config & ~0x07U) | part_num;
++	if (target != current_config) {
++		mmc->part_num = MMCPART_NOAVAILABLE;
++		ret = mmc_switch(mmc, EXT_CSD_CMD_SET_NORMAL,
++				 EXT_CSD_PART_CONF, target);
++		if (ret || mmc_send_ext_csd(mmc, ext) ||
++		    ext[EXT_CSD_PART_CONF] != target)
++			return -1;
++	}
++
++	if (mmc_set_capacity(mmc, part_num))
++		return -1;
++	mmc->part_config = target;
++	mmc->part_num = part_num;
++	return 0;
+ }
+ 
+ int mmc_hwpart_config(struct mmc *mmc,
+@@ -2575,9 +2580,11 @@
+ 		return -1;
+ 	}
+ 
+-	/* code as below for emmc test */
+-	if (!ret)
+-		mmc_switch_part(EMMC, 0);
++	/* Only publish the device after confirming user-area access. */
++	if (ret || mmc_switch_part(EMMC, 0)) {
++		mmc->has_init = 0;
++		return -1;
++	}
+ 
+ #ifdef CONFIG_MMC_TEST
+ 	board_mmc_test(mmc);
+@@ -2854,10 +2861,8 @@
+ 	if (!mmc)
+ 		return 0;
+ 
+-	if (mmc->part_num != part_num)
+-		mmc_switch_part(EMMC, part_num);
+-
+-	mmc->part_num = part_num;
++	if (!mmc->has_init || mmc_select_hwpart(EMMC, part_num))
++		return 0;
+ 	ret = mmc_bwrite_backstage(EMMC, start_block, num, buf);
+ 
+ 	return ret;
+@@ -2871,16 +2876,14 @@
+ 	if (!mmc)
+ 		return 0;
+ 
+-	if (mmc->part_num != part_num)
+-		mmc_switch_part(EMMC, part_num);
+-
+-	mmc->part_num = part_num;
++	if (!mmc->has_init || mmc_select_hwpart(EMMC, part_num))
++		return 0;
+ 
+ 	ret = mmc_query_bwrite_backstage(EMMC, num, buf);
+-	if (part_num) {
+-		mmc->part_num = 0;
+-		mmc_switch_part(EMMC, 0);
+-	 }
++	if (part_num && mmc_select_hwpart(EMMC, 0)) {
++		mmc->has_init = 0;
++		return 0;
++	}
+ 
+ 	return ret;
+ }
+--- a/drivers/mmc/sprd_rpmb.c
++++ b/drivers/mmc/sprd_rpmb.c
+@@ -54,11 +54,11 @@
+ 	*(bytes + 3) = (uint8_t) u32;
+ }
+ 
+-void rpmb_write_cmd(struct mmc *mmc, lbaint_t blkcnt, uint blocksize,
++int rpmb_write_cmd(struct mmc *mmc, lbaint_t blkcnt, uint blocksize,
+ 		    const void *src)
+ {
+-	struct mmc_cmd cmd;
+-	struct mmc_data data;
++	struct mmc_cmd cmd = { 0 };
++	struct mmc_data data = { 0 };
+ 	int timeout = 1000;
+ 	cmd.cmdidx = MMC_CMD_WRITE_MULTIPLE_BLOCK;
+ 	cmd.resp_type = MMC_RSP_R1;
+@@ -68,15 +68,13 @@
+ 	data.blocksize = blocksize;
+ 	data.flags = MMC_DATA_WRITE;
+ 
+-	if (mmc_send_cmd(mmc, &cmd, &data)) {
+-		printf("rpmb_write_cmd failed\n");
+-	}
+-}
+-
+-void rpmb_read_cmd(struct mmc *mmc, void *dst, lbaint_t blkcnt)
+-{
+-	struct mmc_cmd cmd;
+-	struct mmc_data data;
++	return mmc_send_cmd(mmc, &cmd, &data);
++}
++
++int rpmb_read_cmd(struct mmc *mmc, void *dst, lbaint_t blkcnt)
++{
++	struct mmc_cmd cmd = { 0 };
++	struct mmc_data data = { 0 };
+ 
+ 	cmd.cmdidx = MMC_CMD_READ_MULTIPLE_BLOCK;
+ 	cmd.resp_type = MMC_RSP_R1;
+@@ -86,8 +84,7 @@
+ 	data.blocksize = mmc->read_bl_len;
+ 	data.flags = MMC_DATA_READ;
+ 
+-	if (mmc_send_cmd(mmc, &cmd, &data))
+-		printf("rpmb_read_cmd error \n");
++	return mmc_send_cmd(mmc, &cmd, &data);
+ }
+ 
+ int mmc_set_blockcount(struct mmc *mmc, unsigned int blockcount,
+@@ -241,56 +238,50 @@
+ */
+ uint8_t mmc_rpmb_blk_read(char *blk_data, uint16_t blk_index, uint8_t block_count)
+ {
+-	struct rpmb_data_frame *data_frame;
++	struct mmc *mmc = find_mmc_device(EMMC);
+ 	struct rpmb_data_frame *resp_buf;
+-	uint16_t msg_type;
+-	uint16_t op_result;
+-	struct mmc *mmc = find_mmc_device(0);	//0 is emmc
+-	if (NULL == mmc)
+-		return 1;
+-
+-	if (blk_data == NULL) {
+-		printf("rpmb_blk_read null \n");
+-		return 1;
+-	}
+-	msg_type = RPMB_MSG_TYPE_REQ_AUTH_DATA_READ;
+-	data_frame = (uint8_t *) malloc(RPMB_DATA_FRAME_SIZE);
+-	memset(data_frame, 0, RPMB_DATA_FRAME_SIZE);
+-	u16_to_bytes(msg_type, data_frame->msg_type);
+-	u16_to_bytes(blk_index, data_frame->address);
+-	mmc_switch_part(EMMC, RPMB_PARTITION);
+-	mmc_set_blockcount(mmc, RPMB_BLOCK_COUNT, 0);
+-	rpmb_write_cmd(mmc, RPMB_BLOCK_COUNT, BLOCK_SIZE, data_frame);
+-	resp_buf = (uint8_t *) malloc(RPMB_DATA_FRAME_SIZE * block_count);
+-	memset(resp_buf, 0, RPMB_DATA_FRAME_SIZE * block_count);
+-	mmc_set_blockcount(mmc, block_count, 0);
+-	rpmb_read_cmd(mmc, resp_buf, block_count);
+-
+-/*result check*/
+-	bytes_to_u16((resp_buf + block_count - 1)->op_result, &op_result);
+-	bytes_to_u16((resp_buf + block_count - 1)->msg_type, &msg_type);
+-	if ((op_result == RPMB_RESULT_OK)
+-	    && (msg_type == RPMB_MSG_TYPE_RESP_AUTH_DATA_READ)) {
+-		uint8_t i = 0;
++	ALLOC_CACHE_ALIGN_BUFFER(struct rpmb_data_frame, request, 1);
++	uint16_t msg_type, op_result;
++	unsigned i;
++	int failed = 1;
++
++	if (!mmc || !mmc->has_init || IS_SD(mmc) || mmc->part_num ||
++	    mmc->read_bl_len != BLOCK_SIZE || !blk_data || !block_count ||
++	    sizeof(*request) != RPMB_DATA_FRAME_SIZE ||
++	    blk_index + (unsigned)block_count > mmc->capacity_rpmb / RPMB_DATA_SIZE)
++		return 1;
++	resp_buf = memalign(ARCH_DMA_MINALIGN, sizeof(*resp_buf) * block_count);
++	if (!resp_buf)
++		return 1;
++	memset(resp_buf, 0, sizeof(*resp_buf) * block_count);
++	memset(request, 0, sizeof(*request));
++	u16_to_bytes(RPMB_MSG_TYPE_REQ_AUTH_DATA_READ, request->msg_type);
++	u16_to_bytes(blk_index, request->address);
++
++	/* The read request travels as a write command. Do not send it until
++	 * R11 has confirmed the access selector, even for a single record. */
++	if (mmc_switch_part(EMMC, RPMB_PARTITION) ||
++	    mmc_set_blockcount(mmc, RPMB_BLOCK_COUNT, 0) ||
++	    rpmb_write_cmd(mmc, RPMB_BLOCK_COUNT, BLOCK_SIZE, request) ||
++	    mmc_set_blockcount(mmc, block_count, 0) ||
++	    rpmb_read_cmd(mmc, resp_buf, block_count))
++		goto restore;
++	bytes_to_u16(resp_buf[block_count - 1].op_result, &op_result);
++	bytes_to_u16(resp_buf[block_count - 1].msg_type, &msg_type);
++	if (op_result == RPMB_RESULT_OK &&
++	    msg_type == RPMB_MSG_TYPE_RESP_AUTH_DATA_READ)
++		failed = 0;
++restore:
++	if (mmc_switch_part(EMMC, USER_PARTITION)) {
++		mmc->has_init = 0;
++		failed = 1;
++	}
++	if (!failed)
+ 		for (i = 0; i < block_count; i++)
+-			memcpy((blk_data + i * RPMB_DATA_SIZE),
+-			       ((uint8_t *) (resp_buf + i) +
+-				RPMB_STUFF_DATA_SIZE + RPMB_KEY_MAC_SIZE),
+-			       RPMB_DATA_SIZE);
+-		printf("read  successed\n");
+-		free(resp_buf);
+-		free(data_frame);
+-		mmc_switch_part(EMMC, USER_PARTITION);
+-		return 0;
+-	}
+-
+-	else
+-		printf(" read write count:0x%x ,msg_type:0x%x\n", op_result,
+-		       msg_type);
++			memcpy(blk_data + i * RPMB_DATA_SIZE,
++			       resp_buf[i].data, RPMB_DATA_SIZE);
+ 	free(resp_buf);
+-	free(data_frame);
+-	mmc_switch_part(EMMC, USER_PARTITION);
+-	return 1;		//should not run here;
++	return failed;
+ }
+ 
+ /**

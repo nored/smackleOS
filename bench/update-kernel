@@ -1,0 +1,22 @@
+#!/bin/bash
+# Send a kernel to the bench handheld over the USB cable and put it on the SD
+# card.   update-kernel <Image.gz>     Restart the handheld afterwards.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+kernel=$1; image=$(gzip -dc "$kernel" | shasum -a 256 | cut -c1-64); sum=$(shasum -a 256 "$kernel" | cut -c1-64)
+chunks=$(( ($(stat -f %z "$kernel") + 399) / 400 ))
+# The gadget network is a /30 with exactly two hosts.
+mac=$(ifconfig | sed -n 's/.*inet \(10\.42\.[0-9]*\.[0-9]*\) netmask 0xfffffffc.*/\1/p' | head -n 1)
+[[ -n $mac ]] || { echo "no cable network" >&2; exit 1; }
+last=${mac##*.}; base=$((last & ~3)); peer=${mac%.*}.$((last == base + 1 ? base + 2 : base + 1))
+receive=$(gzip -9c out/bench/tools/receive | base64 | tr -d '\n'); install=$(base64 < bench/set-kernel | tr -d '\n')
+start="mkdir -p /root/bench && cd /root/bench && echo $receive | base64 -d | gzip -d > receive && echo $install | base64 -d > set-kernel && chmod 700 set-kernel receive || exit 1
+[ -e first.log ] || (dmesg; cat /proc/interrupts) > first.log 2>&1
+setsid nohup ./receive $peer $chunks $sum /root/bench/Image.gz ./set-kernel Image.gz $image > receive.log 2>&1 < /dev/null &
+sleep 1; echo started"
+for way in net net serial; do
+    if [[ $way = net ]]; then export BENCH_NET=$peer; else unset BENCH_NET; fi
+    [[ $(perl -e 'alarm 15; exec @ARGV' bench/login "$start" || true) = started ]] && { python3 -I bench/send.py "$peer" "$kernel"; exit; }
+    echo "no login over $way" >&2
+done
+exit 1
