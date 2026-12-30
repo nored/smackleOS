@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+# Test the first stage package of a release with a simulated handheld.
+name: First stage package
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+permissions:
+  contents: write # drafts are only visible with write access
+jobs:
+  simulate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      SMACKLE_NO_PAUSE: 1
+    steps:
+      - name: Download and unpack
+        shell: bash
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'smackleos-*-first-stage.zip' -O p.zip
+          if command -v 7z >/dev/null; then 7z x p.zip >/dev/null; else unzip -q p.zip; fi
+      - name: Install and restore, simulated
+        shell: bash
+        working-directory: smackleos-first-stage
+        run: |
+          run() { if [[ $RUNNER_OS == Windows ]]; then cmd //c install.bat "$@"; else sh install.sh "$@"; fi; }
+          printf '1\nWRITE\n' | run --simulate mirror | tee log
+          grep -q 'DONE AND VERIFIED' log
+          printf '2\nWRITE\n' | run --simulate ok | tee log
+          grep -q 'DONE AND VERIFIED' log
+          printf '1\nWRITE\n' | run --simulate fail | tee log || true
+          grep -q 'VERIFY FAILED' log
+      - name: Start the USB program without a handheld
+        shell: bash
+        working-directory: smackleos-first-stage
+        run: |
+          case $RUNNER_OS in
+            Windows) cp python/vcruntime140*.dll parts/; program=parts/spd_dump.exe ;;
+            Linux) program=parts/spd_dump-linux ;;
+            macOS) program=parts/spd_dump-macos ;;
+          esac
+          chmod +x "$program"
+          { "$program" --wait 1 </dev/null 2>&1 || true; } | tee log
+          grep -q 'libusb_open_device failed' log

@@ -9,10 +9,33 @@ Yocto. It boots from an SD card and leaves Android on the internal storage.
 The menu is a fork of [ZyperOS](https://github.com/tarikbc/ZyperOS). This
 project is independent of ZyperOS and Anbernic, and neither supports it.
 
-An SD image has been built and runs on one handheld. There is no public image
-yet. The build downloads vendor firmware for the audio processor, the radios
-and the power controller. Its redistribution rights are unconfirmed, so it is
-not in this repository.
+This is a project for education and research. Everything here, the code, the
+image and the first stage installer, is provided as is, without any warranty.
+You use it at your own risk. It runs on one handheld so far.
+
+## Install
+
+You need an Anbernic RG Rotate, an SD card of 8 GB or more and a computer with
+macOS, Linux or Windows. Both files are in the
+[releases](https://github.com/nored/smackleOS/releases).
+
+1. **First stage loader, once per handheld.** Unpack
+   `smackleos-1.0-first-stage.zip` and follow its `README.txt`. The installer
+   saves the original loader, checks the copy, writes ours over USB and reads it
+   back. It can also put the original back. A wrong write can leave the handheld
+   unable to start.
+2. **SD card.** Write `smackleos-1.0-sd.img.xz` to the card with
+   [Raspberry Pi Imager](https://github.com/raspberrypi/rpi-imager/releases), option Use
+   custom, or with `xz` and `dd`. This erases the card.
+3. Switch the handheld off, put in the card and switch it on.
+
+Without the card the handheld starts Android. Never write the SD image to the
+internal storage. It can leave the handheld unable to start.
+
+The image contains no games, no console BIOS files and no music. It does contain
+vendor firmware for the audio processor, the radios and the power controller, and
+the installer contains two vendor download loaders. No license for these files is
+known. They are not in this repository.
 
 ## Thank you
 
@@ -136,10 +159,8 @@ layout, how to change the kernel, the hardware rules and the deep sleep checks.
 | meta-smackleos | SDL, ZyperOS, Diatom, the emulators and the port helpers |
 | meta-distro | Distro settings, initramfs, root filesystem, image checks and the SD card image |
 
-The image contains no games, no console BIOS files and no music.
+## First stage package
 
-## SD card and internal storage
-
-A card image starts only on a handheld that already has the matching first
-stage loader. Never write the SD image to the internal storage. There is no
-installer for it, and a wrong write can leave the handheld unable to start.
+`first-stage/make-package out/release/images/rotate-spl.img FILE.zip` builds the
+installer package on a Mac with the Xcode command line tools. `install.sh
+--simulate ok` runs the installer with a simulated handheld.

@@ -12,8 +12,8 @@ changing code or touching a handheld.
 
 - [README.md](../../README.md) explains how to build the image. Never claim that
   you built or booted an image if you did not.
-- There is no public image. Hardware tests need a handheld that already runs
-  this system.
+- Hardware tests need a handheld that runs this system. README.md explains how
+  to install it.
 - Never add vendor firmware, game files, console BIOS files, private keys,
   Wi-Fi passwords or device serial numbers.
 
@@ -154,4 +154,4 @@ menu's Auto Off can switch an idle handheld off after a test.
 
 Good places to start are reports from a second handheld, sleep current over a
 whole night, and a script that copies the vendor firmware from the user's own
-handheld, so that a public image does not have to contain it.
+handheld, so that the image does not have to contain it.

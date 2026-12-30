@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Build the USB program for macOS, for Apple and Intel processors.
+# Usage: first-stage/build-macos OUTPUT
+set -euo pipefail
+out=$(cd "$(dirname "${1:?usage: build-macos OUTPUT}")" && pwd)/$(basename "$1")
+rev=67304bcca3ecfeb8a6118463e2c5eee9c2a1190e
+usb=1.0.30
+work=$(mktemp -d); trap 'rm -rf "${work:?}"' EXIT
+cd "$work"
+curl -fsSL -o usb.tar.bz2 "https://github.com/libusb/libusb/releases/download/v$usb/libusb-$usb.tar.bz2"
+echo "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf  usb.tar.bz2" | shasum -a 256 -c -
+mkdir usb src
+tar -xjf usb.tar.bz2 -C usb --strip-components 1
+git -C src init -q
+git -C src fetch -q --depth 1 https://github.com/TomKing062/spreadtrum_flash "$rev"
+git -C src checkout -q FETCH_HEAD
+printf '#define GIT_VER "main"\n#define GIT_SHA1 "%s"\n' "$rev" > src/GITVER.h
+sdk=$(xcrun --show-sdk-path)
+for arch in arm64 x86_64; do
+    host=${arch/arm64/aarch64}-apple-darwin
+    mkdir "$arch"
+    (cd "$arch"
+     ../usb/configure --host="$host" --disable-shared --enable-static --prefix="$work/$arch/root" \
+        CFLAGS="-O2 -arch $arch -mmacosx-version-min=11.0" LDFLAGS="-arch $arch" > log
+     make -j4 >> log 2>&1 && make install >> log 2>&1)
+    clang -w -arch "$arch" -mmacosx-version-min=11.0 -O2 -std=c99 -D_DARWIN_C_SOURCE \
+        -DUSE_LIBUSB=1 -DLIBUSB_DETACH=0 -I"$arch/root/include" -I"$arch/root/include/libusb-1.0" \
+        -I"$sdk/usr/include/libxml2" src/spd_dump.c src/common.c "$arch/root/lib/libusb-1.0.a" \
+        -lxml2 -framework IOKit -framework CoreFoundation -framework Security -o "spd-$arch"
+done
+lipo -create spd-arm64 spd-x86_64 -output "$out"
+codesign -f -i spd_dump -s - "$out" 2>/dev/null
+shasum -a 256 "$out"

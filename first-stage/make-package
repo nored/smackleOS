@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Put the installer, the loader and all parts into one zip file. Runs on macOS.
+# Usage: first-stage/make-package rotate-spl.img OUTPUT.zip
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+image=${1:?usage: make-package rotate-spl.img OUTPUT.zip}
+out=$(cd "$(dirname "${2:?usage: make-package rotate-spl.img OUTPUT.zip}")" && pwd)/$(basename "$2")
+[[ ! -e $out ]] || { echo "$out exists" >&2; exit 1; }
+work=$(mktemp -d); trap 'rm -rf "${work:?}"' EXIT
+fetch() {
+    curl -fsSL -o "$work/$1" "$3"
+    echo "$2  $work/$1" | shasum -a 256 -c - >/dev/null
+}
+fetch parts.zip 9f033ec25e312a868922fa7f1bbd20b5a14a1a593b2eafa79629350baae2037a \
+    https://github.com/beebono/distribution/releases/download/beta-20260818/spl-flasher.zip
+fetch python.zip 4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3 \
+    https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
+top=$work/smackleos-first-stage
+mkdir -p "$top/parts" "$top/python"
+cp "$here"/{flash.py,install.sh,install.bat,README.txt} "$top/"
+cp "$image" "$top/rotate-spl.img"
+unzip -q -j "$work/parts.zip" spl-flasher/{fdl1-dl.bin,fdl2-dl.bin,spd_dump-linux,spd_dump.exe,libusb-1.0.dll} -d "$top/parts"
+unzip -q "$work/python.zip" -d "$top/python"
+"$here/build-macos" "$top/parts/spd_dump-macos" >/dev/null
+# Every part has to match the checksum in flash.py.
+python3 -B - "$top" <<'END'
+import sys
+sys.path.insert(0, sys.argv[1])
+import flash
+flash.parts(flash.PARTS)
+flash.boot_area("rotate-spl.img", flash.verified("rotate-spl.img", (flash.HERE/"rotate-spl.img").read_bytes(), flash.IMAGE))
+END
+(cd "$work" && zip -q -r -X "$out" smackleos-first-stage)
+echo "$out"
