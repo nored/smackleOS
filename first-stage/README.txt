@@ -34,10 +34,10 @@ WINDOWS DRIVER, ONCE
 
 1. Download Zadig from https://zadig.akeo.ie and start it.
 2. Choose Options, List All Devices.
-3. Switch the handheld off, slide the screen open, hold Home/Back (the button
-   between the sticks) and plug in the USB cable. The screen stays completely
-   black. Zadig then lists the handheld. If it is gone from the list, connect it
-   again in the same way.
+3. Switch the handheld off, slide the screen open, hold Home/Back
+   and plug in the USB cable. The screen stays completely black. Zadig then
+   lists the handheld. If it is gone from the list, connect it again in the
+   same way.
 4. Select the device with the USB ID 1782 4D00, choose WinUSB and install it.
    Do not change any other device.
 5. Unplug the handheld.
@@ -58,9 +58,10 @@ installer again. It keeps using the backup it already made.
 
 TESTED
 
-The loader runs on one handheld. The write was done there from a Mac with an
-earlier version of this tool. This version has been tested with a simulated
-handheld on Windows, macOS and Linux.
+The loader runs on one handheld. The Mac version of this installer has saved the
+original loader there, written it back and installed ours. The progress display
+came later and is tested with a simulated handheld only, as are the Windows and
+Linux versions.
 
 
 SOURCES

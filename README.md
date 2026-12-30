@@ -37,11 +37,11 @@ The tool explains and checks. You confirm every write yourself.
 The short version:
 
 1. **First stage loader, once per handheld.** Unpack
-   `smackleos-1.0-first-stage.zip` and follow its `README.txt`. The installer
+   `smackleos-1.1-first-stage.zip` and follow its `README.txt`. The installer
    saves the original loader, checks the copy, writes ours over USB and reads it
    back. It can also put the original back. A wrong write can leave the handheld
    unable to start.
-2. **SD card.** Write `smackleos-1.0-sd.img.xz` to the card with
+2. **SD card.** Write `smackleos-1.1-sd.img.xz` to the card with
    [Raspberry Pi Imager](https://github.com/raspberrypi/rpi-imager/releases), option Use
    custom, or on macOS and Linux with `write-card.py`, which accepts only
    removable cards and reads back what it wrote. This erases the card.
@@ -54,6 +54,33 @@ The image contains no games, no console BIOS files and no music. It does contain
 vendor firmware for the audio processor, the radios and the power controller, and
 the installer contains two vendor download loaders. No license for these files is
 known. They are not in this repository.
+
+**Updating from an earlier version?** The first stage loader is the same as in
+1.0, so only the card has to be written. That erases it. Copy your games and
+saves from the drive `SMACKLEOS` to the computer first.
+
+## PokeDaisy
+
+![The PokeDaisy shelf on the home screen](.github/images/pokedaisy-shelf.png)
+
+Put your Pokémon games into the Game Boy, Game Boy Color, Game Boy Advance or DS
+folder and a PokeDaisy shelf appears on the home screen. It reads the header
+inside each file, so zipped games and ROM hacks are found too. Games started
+from this shelf run on [PokeDaisy](https://pokedaisy.com). The same game started
+from its console's shelf runs on the core of that shelf.
+
+- **Full screen map.** In Game Boy, Game Boy Color and Game Boy Advance games
+  the map continues above and below the picture and fills the square screen.
+  The switch is Aspect in the Companion's settings, and Zoom shows more of the
+  map. PokeDaisy has to know the game's version. For other games Aspect says N/A.
+- **Companion.** X opens it in Game Boy and Game Boy Advance games, L2 in DS
+  games. It works with buttons and touch.
+- **Quick menu.** Y opens it in Game Boy and Game Boy Advance games. In DS
+  games, hold L2.
+
+Saves made inside a game work on both cores. Save states belong to the core that
+made them, so save inside the game before you change shelves. To hide the shelf,
+open Settings, Display, Home Systems.
 
 ## Thank you
 
@@ -101,10 +128,6 @@ in the image.
 Three of the cores, for the Game Boy, the Game Boy Advance and the DS, are
 PokeDaisy's:
 Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
-
-Pokémon games in the Game Boy, Game Boy Advance and DS folders also appear on
-a PokeDaisy shelf on the home screen, and games started there run on these
-cores.
 
 Thank you as well to [ROCKNIX](https://github.com/ROCKNIX/distribution),
 whose core versions ZyperOS follows for several systems, to

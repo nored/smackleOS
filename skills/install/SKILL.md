@@ -19,8 +19,9 @@ happens, in their language, and wait for their answer.
 - The SD card is erased completely. Ask what is on it and whether they have a
   copy.
 - Android stays on the handheld and starts when no card is in it.
-- The installer has been tested with a simulated handheld. A real one was
-  written with an earlier version of it, from a Mac.
+- The installer has written the loader and the original on one real handheld,
+  from a Mac. The Windows and Linux versions have only been tested with a
+  simulated one.
 
 Go on only after a clear yes.
 
@@ -50,7 +51,7 @@ Go on only after a clear yes.
 
 Make a new folder, for example `smackleos` in Downloads. Download all of these
 from the [latest release](https://github.com/nored/smackleOS/releases/latest):
-`SHA256SUMS`, `smackleos-1.0-first-stage.zip`, `smackleos-1.0-sd.img.xz`, and on macOS
+`SHA256SUMS`, `smackleos-1.1-first-stage.zip`, `smackleos-1.1-sd.img.xz`, and on macOS
 and Linux also `write-card.py`.
 
 Compare the checksums:
@@ -67,7 +68,7 @@ Each value has to match its line in `SHA256SUMS`.
 
 Needed once per handheld. Skip it if smackleOS already ran on this handheld.
 
-1. Unpack `smackleos-1.0-first-stage.zip` completely and read its `README.txt`.
+1. Unpack `smackleos-1.1-first-stage.zip` completely and read its `README.txt`.
 2. Windows only, once: install the WinUSB driver with Zadig as `README.txt`
    describes. Check that they selected USB ID `1782 4D00` before they click.
 3. They start the installer: `sh install.sh` in a terminal in the unpacked folder,
@@ -75,13 +76,13 @@ Needed once per handheld. Skip it if smackleOS already ran on this handheld.
 4. They choose `1`. When it says CONNECT THE HANDHELD NOW, they
    1. unplug the handheld and hold Power until it is off,
    2. slide the screen open,
-   3. hold Home/Back, the button between the sticks, and plug in the cable.
+   3. hold Home/Back and plug in the cable.
 
    The handheld is then in download mode. Its screen stays completely black.
    Tell them this before they connect, so that they do not think it is broken or
-   press Power. The installer says HANDHELD FOUND when the
-   connection works. It has to be waiting before they connect, because download
-   mode ends quickly on its own.
+   press Power. The installer says HANDHELD FOUND when the connection works. It
+   has to be waiting before they connect, because download mode ends quickly on
+   its own.
 5. It saves the original loader in the folder `backup`. Have them unplug the
    handheld and copy that folder to a second place.
 6. They type `WRITE` and connect the handheld the same way once more. The cable
@@ -98,7 +99,7 @@ The card goes into the computer, not into the handheld.
 
 ```sh
 python3 write-card.py list
-sudo python3 write-card.py write DISK smackleos-1.0-sd.img.xz
+sudo python3 write-card.py write DISK smackleos-1.1-sd.img.xz
 ```
 
 [write-card.py](write-card.py) is next to this file and in the release. Put it into
@@ -116,7 +117,7 @@ Success: `CARD WRITTEN AND VERIFIED`.
 
 Use [Raspberry Pi Imager](https://github.com/raspberrypi/rpi-imager/releases).
 They choose Use custom as the operating system, then the file
-`smackleos-1.0-sd.img.xz`, then their card. No extra settings are applied. Imager
+`smackleos-1.1-sd.img.xz`, then their card. No extra settings are applied. Imager
 checks the card after writing. Windows may offer to format the card afterwards.
 They must decline.
 
@@ -136,6 +137,9 @@ handheld has to be switched off before the card is taken out. The image contains
 games. Do not help to find copies of games they do not own.
 
 Wi-Fi is off until they switch it on in the menu.
+
+Pokémon games also appear on a PokeDaisy shelf on the home screen, shortly after
+the next start. The [README](../../README.md#pokedaisy) describes it.
 
 ## If something goes wrong
 

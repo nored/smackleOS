@@ -273,7 +273,7 @@ CONNECT = """
 CONNECT THE HANDHELD NOW
   1. Unplug it and hold Power until it is off.
   2. Slide the screen open.
-  3. Hold Home/Back, the button between the sticks, and plug in the USB cable.
+  3. Hold Home/Back and plug in the USB cable.
 This starts the download mode. The screen of the handheld stays completely black.
 That is correct. Watch this window instead. It says HANDHELD FOUND as soon as the
 connection works.
