@@ -114,18 +114,14 @@ Apple Silicon Mac, with Docker running arm64 Linux.
 ```sh
 git clone https://github.com/nored/smackleOS.git
 cd smackleOS
-git submodule update --init --depth 1
 ./prepare
 ./run fetch
 ./run build
 ```
 
-Do not clone with `--recursive`. One of the submodules links to a repository
-that no longer exists.
-
 | Command | What it does |
 | --- | --- |
-| `./prepare` | Packs the pinned sources, downloads the two firmware files without a repository, checks everything against `inputs.sha256` and creates the Docker build host |
+| `./prepare` | Fetches the submodules, packs the pinned sources, downloads the two firmware files without a repository, checks everything against `inputs.sha256` and creates the Docker build host |
 | `./run fetch` | Downloads the source archives of all packages |
 | `./run build` | Builds without network access |
 

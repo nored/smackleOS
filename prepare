@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Check the submodules, create the Docker build host, pack the pinned sources
+# Fetch and check the submodules, create the Docker build host, pack the pinned sources
 # and download the two firmware files that have no repository.
 set -euo pipefail
 cd "$(dirname "$0")"
 source tools/common
+# A submodule that is already there and at the right commit is left alone.
+# --checkout also fetches sources/rg-rotate-linux, which .gitmodules excludes from
+# a recursive clone: it links to a repository that no longer exists, and only its
+# firmware folder is used here.
+for path in "${submodules[@]}"; do
+    [[ -e $path/.git ]] || git submodule update --init --checkout --depth 1 "$path"
+done
 for path in "${submodules[@]}"; do
     want=$(git ls-files -s "$path" | cut -d' ' -f2)
     have=$(git -C "$path" rev-parse HEAD 2>/dev/null || :)
     if [[ ! -e $path/.git || $have != "$want" ]]; then
-        echo "$path is not at $want. Run: git submodule update --init --depth 1" >&2
+        echo "$path is not at $want. Run: git submodule update --init --checkout --depth 1 $path" >&2
         exit 1
     fi
 done

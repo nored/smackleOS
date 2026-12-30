@@ -25,6 +25,7 @@
 	url = https://github.com/beebono/rg-rotate-linux.git
 	shallow = true
 	fetchRecurseSubmodules = false
+	update = none
 [submodule "sources/ZyperOS"]
 	path = sources/ZyperOS
 	url = https://github.com/tarikbc/ZyperOS.git
