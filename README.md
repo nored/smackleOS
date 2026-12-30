@@ -102,6 +102,10 @@ Three of the cores, for the Game Boy, the Game Boy Advance and the DS, are
 PokeDaisy's:
 Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 
+Pokémon games in the Game Boy, Game Boy Advance and DS folders also appear on
+a PokeDaisy shelf on the home screen, and games started there run on these
+cores.
+
 Thank you as well to [ROCKNIX](https://github.com/ROCKNIX/distribution),
 whose core versions ZyperOS follows for several systems, to
 [PortMaster](https://portmaster.games), [SDL](https://www.libsdl.org),

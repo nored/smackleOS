@@ -1,0 +1,1245 @@
+smackleOS: a shelf on the home for PokeDaisy
+
+The Pokemon games of the Game Boy, Game Boy Advance and DS folders, told by
+their headers, on a shelf of their own that starts them on PokeDaisy. Each
+system keeps its own shelf and core. The headers are read once, behind the
+home.
+
+Upstream-Status: Inappropriate [smackleOS feature]
+
+diff --color -ruN pa/src/config.c pb/src/config.c
+--- a/src/config.c
++++ b/src/config.c
+@@ -395,6 +395,13 @@
+ 	return list_at(s->cores, i, out, cap);
+ }
+ 
++bool cfg_pokedaisy(const system_cfg *s, char *out, int cap)
++{
++	for (int i = 0; cfg_core_at(s, i, out, cap); i++)
++		if (cfg_own_screen(out)) return true;
++	return false;
++}
++
+ bool cfg_es_at(const system_cfg *s, int i, char *out, int cap)
+ {
+ 	return s->es[0] && list_at(s->es, i, out, cap);
+diff --color -ruN pa/src/config.h pb/src/config.h
+--- a/src/config.h
++++ b/src/config.h
+@@ -255,6 +255,8 @@
+ {
+ 	return core && !strncmp(core, "pokedaisy_", 10);
+ }
++/* The PokeDaisy core among the ones `s` offers, into `out`; false with none */
++bool cfg_pokedaisy(const system_cfg *s, char *out, int cap);
+ /* Whether a late frame of `s` can be left undrawn: a frameskip line, or the
+  * DS core that lays out its own screens */
+ static inline bool cfg_late_skips(const system_cfg *s)
+diff --color -ruN pa/src/gameinfo_screen.c pb/src/gameinfo_screen.c
+--- a/src/gameinfo_screen.c
++++ b/src/gameinfo_screen.c
+@@ -89,7 +89,8 @@
+ 
+ 			/* Live where the game has a choice: a game only one of the
+ 			 * shelf's cores opens says that core, as a fact */
+-			gi->core_live = core_game_choices(s, g->file, ch, GAME_CORES, NULL) > 1;
++			gi->core_live = !shelf_poke_core(s, g->file, own, sizeof own) &&
++			                core_game_choices(s, g->file, ch, GAME_CORES, NULL) > 1;
+ 		}
+ 	}
+ 	/* Its file, brackets and all (DESIGN.md 11.69), and a set's discs.
+diff --color -ruN pa/src/home.c pb/src/home.c
+--- a/src/home.c
++++ b/src/home.c
+@@ -110,6 +110,7 @@
+     if (key && !strcmp(key, "COLL")) return T(S_HOME_COLLECTIONS);
+     if (key && !strcmp(key, "SHOT")) return T(S_HOME_SCREENSHOTS);
+     if (key && !strcmp(key, "ALL")) return T(S_HOME_ALL_GAMES);
++    if (key && !strcmp(key, "PDAISY")) return T(S_POKEDAISY_NAME);
+     for (unsigned i = 0; key && i < sizeof labels / sizeof *labels; i++)
+         if (!strcmp(key, labels[i].key)) return labels[i].name;
+     /* Unknown long names use their tag at the same readable size. */
+@@ -165,6 +166,7 @@
+     if (!strcmp(tag, "COLL")) return 4;
+     if (!strcmp(tag, "SHOT")) return 5;
+     if (!strcmp(tag, "ALL")) return 6;
++    if (!strcmp(tag, "PDAISY")) return 7;
+     if (!strcmp(core, "port")) return 2;
+     for (const char *p = name; *p; p++) {
+         unsigned char c = (unsigned char)*p;
+@@ -219,6 +221,7 @@
+     else if (key && !strcmp(key,"COLL")) key="COLLECTIONS";
+     else if (key && !strcmp(key,"SHOT")) key="SCREENSHOTS";
+     else if (key && !strcmp(key,"ALL")) key="ALLGAMES";
++    else if (key && !strcmp(key,"PDAISY")) key="POKEDAISY";
+     for (int i=0; i<(int)SA_ASSET_COUNT; i++)
+         if (key && !strcmp(key,SA_ASSETS[i].key)) return i;
+     return -1;
+diff --color -ruN pa/src/homesys.h pb/src/homesys.h
+--- a/src/homesys.h
++++ b/src/homesys.h
+@@ -45,6 +45,11 @@
+  * it is off. homesys_shown and homesys_set take its tag as the others'. */
+ #define HOMESYS_ALL     "ALL"
+ #define HOMESYS_ALL_KEY "home.all"
++/* PokeDaisy's shelf: the card's Pokemon games of the Game Boy, the Game Boy
++ * Advance and the DS (src/pokegames.h), after the other groups, once the card
++ * has one. A game started from it runs on PokeDaisy; on its system's own
++ * shelf it runs as it always did. */
++#define HOMESYS_POKE    "PDAISY"
+ /* What Recents holds: the games played last, newest first */
+ #define HOMESYS_RECENTS 10
+ /* Tags the word can hold, and the word's longest */
+diff --color -ruN pa/src/homesys_screen.c pb/src/homesys_screen.c
+--- a/src/homesys_screen.c
++++ b/src/homesys_screen.c
+@@ -33,7 +33,7 @@
+ static int hs_build(void *ctx, menu_row *rows, int max, const char **heading)
+ {
+ 	homesys_page *pg = ctx;
+-	homesys_ui u = { pg->names, pg->tags, pg->n, coll_count() > 0, shelf_shots_have() };
++	homesys_ui u = { pg->names, pg->tags, pg->n, coll_count() > 0, shelf_shots_have(), shelf_poke_have() };
+ 	const char *ids[HS_ROWS];
+ 	int n, i;
+ 
+@@ -47,7 +47,7 @@
+ static menu_result hs_key(app *a, void *ctx, in_button key, int sel)
+ {
+ 	homesys_page *pg = ctx;
+-	homesys_ui u = { pg->names, pg->tags, pg->n, coll_count() > 0, shelf_shots_have() };
++	homesys_ui u = { pg->names, pg->tags, pg->n, coll_count() > 0, shelf_shots_have(), shelf_poke_have() };
+ 	menu_row rows[HS_ROWS];
+ 	const char *ids[HS_ROWS];
+ 	int n = sys_menu_homesys_rows(&u, rows, ids);
+@@ -131,12 +131,13 @@
+ 	const shelf_have *have;
+ 	/* Collections is one of them once the card has a collection, and
+ 	 * Screenshots once it has a shot */
+-	bool shots = shelf_shots_have();
+-	int groups = HS_COUNTED - (coll_count() > 0 ? 0 : 1) - (shots ? 0 : 1);
++	bool shots = shelf_shots_have(), poke = shelf_poke_have();
++	int groups = HS_COUNTED - (coll_count() > 0 ? 0 : 1) - (shots ? 0 : 1) - (poke ? 0 : 1);
+ 	int total = shelf_have_list(&have) + groups, on = groups, i;
+ 
+ 	on -= !homesys_shown(HOMESYS_FAV) + !homesys_shown(HOMESYS_RECENT) +
+-	      (coll_count() > 0 && !homesys_shown(HOMESYS_COLL)) + (shots && !homesys_shown(HOMESYS_SHOT));
++	      (coll_count() > 0 && !homesys_shown(HOMESYS_COLL)) + (shots && !homesys_shown(HOMESYS_SHOT)) +
++	      (poke && !homesys_shown(HOMESYS_POKE));
+ 	for (i = 0; i < total - groups; i++) on += homesys_shown(have[i].tag);
+ 	if (on >= total) return T(S_SYSMENU_HOME_SYSTEMS_ALL);
+ 	snprintf(out, n, T(S_SYSMENU_HOME_SYSTEMS_SOME), on, total);
+diff --color -ruN pa/src/main.c pb/src/main.c
+--- a/src/main.c
++++ b/src/main.c
+@@ -979,6 +979,8 @@
+ 	int k, n = cfg_core_count(s);
+ 
+ 	if (!file || !*file || n < 2) return false;
++	/* On PokeDaisy's shelf the shelf says it, over the game's own */
++	if (shelf_poke_core(s, file, out, cap)) return true;
+ 	core_game_kind(s, file, kind, sizeof kind);
+ 	if (core_game_own(s, file, kind, out, cap)) return true;
+ 	if (cfg_core_takes(s, s->core, kind)) return false;
+diff --color -ruN pa/src/place.c pb/src/place.c
+--- a/src/place.c
++++ b/src/place.c
+@@ -173,6 +173,12 @@
+ 				playing_clear();
+ 				return false;
+ 			}
++			/* Started from PokeDaisy's shelf, it goes on there: its state
++			 * is that core's (restore_place stood on the shelf) */
++			if (a->sys_cursor >= 0 && a->sys_cursor < a->sys.count &&
++			    !strcmp(a->sys.systems[a->sys_cursor].tag, HOMESYS_POKE) &&
++			    group_take(a, a->sys_cursor, i, file))
++				return true;
+ 			if (i >= a->sys.count) {
+ 				if (resume_on_group(a, i, file)) return true;
+ 				playing_clear();      /* on no shelf of the home */
+diff --color -ruN pa/src/pokegames.c pb/src/pokegames.c
+--- a/src/pokegames.c
++++ b/src/pokegames.c
+@@ -0,0 +1,291 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++#include "pokegames.h"
++
++#include "atomic.h"
++#include "card2io.h"
++
++#include <pthread.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/stat.h>
++#include <zlib.h>
++
++#define HEAD 0x150
++
++typedef struct {
++	uint64_t  key;            /* of folder and file; 0 an empty place */
++	long long size, mtime;
++	bool      is;
++} answer;
++
++static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
++static answer *g_all;             /* open addressing, a power of two */
++static size_t  g_cap, g_n;
++static bool    g_new;
++static char    g_path[1024];
++
++static uint64_t key_of(const char *folder, const char *file)
++{
++	uint64_t h = 1469598103934665603ull;
++
++	for (int part = 0; part < 2; part++) {
++		for (const char *p = part ? file : folder; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
++		h = (h ^ '/') * 1099511628211ull;
++	}
++	return h ? h : 1;
++}
++
++/* Its place, or the empty one it would take; NULL with no table */
++static answer *place(answer *all, size_t cap, uint64_t key)
++{
++	size_t i;
++
++	if (!cap) return NULL;
++	for (i = key & (cap - 1); all[i].key && all[i].key != key; i = (i + 1) & (cap - 1)) {}
++	return &all[i];
++}
++
++static answer *find(uint64_t key)
++{
++	answer *a = place(g_all, g_cap, key);
++
++	return a && a->key ? a : NULL;
++}
++
++static bool put(uint64_t key, long long size, long long mtime, bool is)
++{
++	answer *a;
++
++	if ((g_n + 1) * 2 > g_cap) {
++		size_t cap = g_cap ? g_cap * 2 : 1024;
++		answer *more = calloc(cap, sizeof *more);
++
++		if (!more) return false;
++		for (size_t i = 0; i < g_cap; i++)
++			if (g_all[i].key) *place(more, cap, g_all[i].key) = g_all[i];
++		free(g_all);
++		g_all = more;
++		g_cap = cap;
++	}
++	a = place(g_all, g_cap, key);
++	g_n += !a->key;
++	*a = (answer){ key, size, mtime, is };
++	return true;
++}
++
++bool pokegames_header(const char *ext, const unsigned char *h, size_t n)
++{
++	/* Retail's first three letters, the fourth being the language; a hack
++	 * with a code of its own, whole */
++	static const char *const gba[] = { "BPR", "BPG", "BPE", "AXV", "AXP", "MONE", "PUVV", NULL };
++	static const char *const nds[] = { "ADA", "APA", "CPU", "IPK", "IPG", "IRB", "IRA", "IRE", "IRD",
++	                                   "IMWE", "JAK7", NULL };
++	static const char *const others[] = { "POKECARD", "POKEPINBALL", "POKEMON PC", "POKEMONPC",
++	                                      "POKEMON-CG", "POKEMON PINB", NULL };
++	const char *const *codes = NULL;
++	const unsigned char *at = h;
++	char title[17] = "";
++
++	if (!strcasecmp(ext, "gba") || !strcasecmp(ext, "agb")) {
++		codes = gba;
++		at = h + 0xAC;
++		if (n < 0xB0) return false;
++	} else if (!strcasecmp(ext, "nds")) {
++		codes = nds;
++		at = h + 0x0C;
++		if (n < 0x10) return false;
++	}
++	if (codes) {
++		for (; *codes; codes++)
++			if (!memcmp(at, *codes, strlen(*codes))) return true;
++		return false;
++	}
++	if (strcasecmp(ext, "gb") && strcasecmp(ext, "gbc") && strcasecmp(ext, "dmg") && strcasecmp(ext, "cgb"))
++		return false;
++	if (n < 0x144) return false;
++	memcpy(title, h + 0x134, 16);
++	for (codes = others; *codes; codes++)
++		if (!strncmp(title, *codes, strlen(*codes))) return false;
++	return !strncmp(title, "POKE", 4) || !strncmp(title, "PM_", 3) || !strncmp(title, "PK", 2);
++}
++
++static unsigned rd16(const unsigned char *p) { return p[0] | (unsigned)p[1] << 8; }
++static unsigned rd32(const unsigned char *p) { return rd16(p) | rd16(p + 2) << 16; }
++
++static void ext_of(const char *name, char *ext, size_t n)
++{
++	const char *base = strrchr(name, '/'), *dot = strrchr(base ? base : name, '.');
++
++	snprintf(ext, n, "%s", dot ? dot + 1 : "");
++}
++
++/* The largest entry's first bytes, the one Diatom plays (diatom/src/zip.c) */
++static size_t zip_head(FILE *f, char *ext, size_t en, unsigned char *out, size_t n)
++{
++	unsigned char *tail = NULL, *cd = NULL, lh[30], in[1024];
++	unsigned count, cd_size, cd_off, best = 0, off = 0, method = 0, csize = 0, i, at;
++	long size, len;
++	size_t got = 0;
++	z_stream z;
++
++	if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 22) return 0;
++	len = size < 65557 ? size : 65557;
++	if (!(tail = malloc((size_t)len)) || fseek(f, size - len, SEEK_SET) != 0 ||
++	    fread(tail, 1, (size_t)len, f) != (size_t)len)
++		goto out;
++	for (at = (unsigned)len - 22; rd32(tail + at) != 0x06054b50; at--)
++		if (!at) goto out;
++	count = rd16(tail + at + 10);
++	cd_size = rd32(tail + at + 12);
++	cd_off = rd32(tail + at + 16);
++	if (cd_size > (4u << 20) || (long)cd_off + (long)cd_size > size || !(cd = malloc(cd_size + 1)) ||
++	    fseek(f, (long)cd_off, SEEK_SET) != 0 || fread(cd, 1, cd_size, f) != cd_size)
++		goto out;
++	for (i = 0, at = 0; i < count && at + 46 <= cd_size && rd32(cd + at) == 0x02014b50; i++) {
++		unsigned usize = rd32(cd + at + 24), nlen = rd16(cd + at + 28);
++		char name[1024];
++
++		if (at + 46 + nlen > cd_size) break;
++		if (nlen && nlen < sizeof name && usize > best && cd[at + 46 + nlen - 1] != '/') {
++			best = usize;
++			memcpy(name, cd + at + 46, nlen);
++			name[nlen] = '\0';
++			ext_of(name, ext, en);
++			method = rd16(cd + at + 10);
++			csize = rd32(cd + at + 20);
++			off = rd32(cd + at + 42);
++		}
++		at += 46 + nlen + rd16(cd + at + 30) + rd16(cd + at + 32);
++	}
++	if (!best || fseek(f, (long)off, SEEK_SET) != 0 || fread(lh, 1, sizeof lh, f) != sizeof lh ||
++	    rd32(lh) != 0x04034b50 || fseek(f, (long)(rd16(lh + 26) + rd16(lh + 28)), SEEK_CUR) != 0)
++		goto out;
++	if (method == 0) {
++		got = fread(out, 1, n, f);
++	} else if (method == 8) {
++		memset(&z, 0, sizeof z);
++		if (inflateInit2(&z, -15) != Z_OK) goto out;
++		z.next_out = out;
++		z.avail_out = (unsigned)n;
++		while (z.avail_out && csize) {
++			size_t take = fread(in, 1, csize < sizeof in ? csize : sizeof in, f);
++			int rc;
++
++			if (!take) break;
++			csize -= (unsigned)take;
++			z.next_in = in;
++			z.avail_in = (unsigned)take;
++			rc = inflate(&z, Z_NO_FLUSH);
++			if (rc != Z_OK) break;
++		}
++		got = n - z.avail_out;
++		inflateEnd(&z);
++	}
++out:
++	free(tail);
++	free(cd);
++	return got;
++}
++
++size_t pokegames_head(const char *path, char *ext, size_t en, unsigned char *out, size_t n)
++{
++	FILE *f = card2io_fopen(path, "rb");
++	size_t got;
++
++	ext_of(path, ext, en);
++	if (!f) return 0;
++	got = strcasecmp(ext, "zip") ? fread(out, 1, n, f) : zip_head(f, ext, en, out, n);
++	fclose(f);
++	return got;
++}
++
++bool pokegames_is(const char *folder, const char *file)
++{
++	const answer *a;
++	bool is;
++
++	pthread_mutex_lock(&g_lock);
++	a = find(key_of(folder, file));
++	is = a && a->is;
++	pthread_mutex_unlock(&g_lock);
++	return is;
++}
++
++int pokegames_read(const char *roms, const char *folder, const game_list *list)
++{
++	int changed = 0;
++
++	for (int i = 0; i < list->count; i++) {
++		const game_entry *g = &list->items[i];
++		uint64_t key = key_of(folder, g->file);
++		unsigned char head[HEAD];
++		char path[4096], ext[32];
++		struct stat st;
++		answer was = { 0 };
++		const answer *a;
++		bool is;
++
++		if (g->folder || g->card) continue;
++		snprintf(path, sizeof path, "%s/%s/%s", roms, folder, g->file);
++		if (card2io_stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
++		pthread_mutex_lock(&g_lock);
++		if ((a = find(key))) was = *a;
++		pthread_mutex_unlock(&g_lock);
++		if (was.key && was.size == (long long)st.st_size && was.mtime == (long long)st.st_mtime) continue;
++		is = pokegames_header(ext, head, pokegames_head(path, ext, sizeof ext, head, sizeof head));
++		pthread_mutex_lock(&g_lock);
++		if (put(key, st.st_size, st.st_mtime, is)) g_new = true;
++		pthread_mutex_unlock(&g_lock);
++		changed += is != was.is;
++	}
++	return changed;
++}
++
++void pokegames_moved(const char *folder, const char *from, const char *to)
++{
++	const answer *a;
++
++	pthread_mutex_lock(&g_lock);
++	if ((a = find(key_of(folder, from)))) {
++		const answer was = *a;
++
++		if (put(key_of(folder, to), was.size, was.mtime, was.is)) g_new = true;
++	}
++	pthread_mutex_unlock(&g_lock);
++}
++
++void pokegames_load(const char *path)
++{
++	unsigned long long key;
++	long long size, mtime;
++	int is;
++	FILE *f;
++
++	pthread_mutex_lock(&g_lock);
++	snprintf(g_path, sizeof g_path, "%s", path);
++	if ((f = fopen(path, "r"))) {
++		while (fscanf(f, "%llx %lld %lld %d", &key, &size, &mtime, &is) == 4)
++			if (key) put(key, size, mtime, is == 1);
++		fclose(f);
++	}
++	pthread_mutex_unlock(&g_lock);
++}
++
++void pokegames_save(void)
++{
++	FILE *f;
++
++	pthread_mutex_lock(&g_lock);
++	if (g_new && g_path[0] && (f = atomic_open(g_path, 0644))) {
++		for (size_t i = 0; i < g_cap; i++)
++			if (g_all[i].key)
++				fprintf(f, "%llx %lld %lld %d\n", (unsigned long long)g_all[i].key, g_all[i].size,
++				        g_all[i].mtime, g_all[i].is);
++		if (atomic_commit(f, g_path)) g_new = false;
++		else fprintf(stderr, "pokedaisy: could not write %s\n", g_path);
++	}
++	pthread_mutex_unlock(&g_lock);
++}
+diff --color -ruN pa/src/pokegames.h pb/src/pokegames.h
+--- a/src/pokegames.h
++++ b/src/pokegames.h
+@@ -0,0 +1,41 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++/* Which games on the card are PokeDaisy's: the Pokemon games of the Game Boy,
++ * the Game Boy Advance and the DS, told by the game's own header and not by
++ * its name, so a ROM hack is one and a card game is none. The rule is the one
++ * PokeDaisy's own game list uses for a firmware's folders (linux/main.c,
++ * pokemon_rom).
++ *
++ * A header is read once and its answer kept, by the file with its size and
++ * time: in a file beside the saved library, so a start opens no game. The
++ * games new since are read behind the home, with the card (lib_check_run in
++ * src/shelfbuild.c). Safe from any thread. */
++#ifndef ZYPEROS_POKEGAMES_H
++#define ZYPEROS_POKEGAMES_H
++
++#include "library.h"
++
++#include <stdbool.h>
++
++/* The answers kept in `path`; none when there is no such file */
++void pokegames_load(const char *path);
++
++/* Whether the game is one; false too for a game not read yet */
++bool pokegames_is(const char *folder, const char *file);
++
++/* Every game of `list` read that is new or has changed. How many answers the
++ * shelf shows are different now. */
++int pokegames_read(const char *roms, const char *folder, const game_list *list);
++
++/* A renamed game keeps its answer */
++void pokegames_moved(const char *folder, const char *from, const char *to);
++
++/* Written back to the file they came from, when there is something new */
++void pokegames_save(void);
++
++/* The header's own judgement, for `ext` without its dot (tools/pokegames-check.c) */
++bool pokegames_header(const char *ext, const unsigned char *head, size_t n);
++
++/* A game file's first bytes, a zip's largest entry's; how many */
++size_t pokegames_head(const char *path, char *ext, size_t en, unsigned char *out, size_t n);
++
++#endif
+diff --color -ruN pa/src/premap_home.c pb/src/premap_home.c
+--- a/src/premap_home.c
++++ b/src/premap_home.c
+@@ -97,11 +97,32 @@
+ 	return n;
+ }
+ 
++/* PokeDaisy's shelf (src/shelfbuild.c): one game of each system on it, on
++ * the core the shelf starts it on */
++static int poke_games(app *a, premap_game *out, int n)
++{
++	static char core[8][CFG_STR];
++	int i, k, m, at = 0;
++
++	for (i = 0; i < a->sys.count; i++) {
++		const sysview *v = &a->view[i];
++
++		if (!v->owner || strcmp(a->sys.systems[i].tag, HOMESYS_POKE)) continue;
++		for (k = 0; k < v->list.count && at < 8 && n < OWN_MAX; k++) {
++			for (m = n - at; m < n && out[m].sys != v->owner[k]; m++) {}
++			if (m < n || !cfg_pokedaisy(&a->sys.systems[v->owner[k]], core[at], CFG_STR)) continue;
++			out[n++] = (premap_game){ v->owner[k], core[at++] };
++		}
++		break;
++	}
++	return n;
++}
++
+ static void gather(app *a, premap_list *out)
+ {
+ 	static premap_sys sys[CFG_MAX_SYSTEMS];
+ 	static premap_game first[HOMESYS_RECENTS + FAV_MAX], own[OWN_MAX];
+-	int i, n = sys_kept(a), nfirst = 0, homes = 0;
++	int i, n = sys_kept(a), nfirst = 0, homes = 0, nown;
+ 	/* All Games on the home (DESIGN.md 11.88) holds every system's games,
+ 	 * the systems turned off it too: each of them is the home's then */
+ 	bool all = false;
+@@ -128,7 +149,8 @@
+ 	nfirst = group_games(a, HOMESYS_RECENT, first, nfirst, (int)(sizeof first / sizeof first[0]));
+ 	nfirst = group_games(a, HOMESYS_FAV, first, nfirst, (int)(sizeof first / sizeof first[0]));
+ 	for (i = 0; i < g_nown; i++) own[i] = (premap_game){ g_own[i].sys, g_own[i].core };
+-	premap_build(out, sys, n, first, nfirst, own, g_nown);
++	nown = poke_games(a, own, g_nown);
++	premap_build(out, sys, n, first, nfirst, own, nown);
+ 	fprintf(stderr, "premap: %s (%d core%s for the %d system%s on the home)\n",
+ 	        out->n ? out->names : "none", out->n, out->n == 1 ? "" : "s", homes, homes == 1 ? "" : "s");
+ }
+diff --color -ruN pa/src/shelfbuild.c pb/src/shelfbuild.c
+--- a/src/shelfbuild.c
++++ b/src/shelfbuild.c
+@@ -18,6 +18,7 @@
+ #include "pico8.h"
+ #include "pminstall.h"
+ #include "savedlib.h"
++#include "pokegames.h"
+ #include "shelf_draw.h"   /* no_games */
+ #include "shelfdir.h"
+ #include "shots_screen.h"
+@@ -1540,6 +1541,115 @@
+ 	v->gm.set = false;
+ }
+ 
++/* ---- PokeDaisy -------------------------------------------------------------
++ *
++ * The card's Pokemon games of the three systems PokeDaisy has a core for,
++ * told by their headers (src/pokegames.h), in one shelf after the other
++ * groups; systems turned off the home too, as Favorites keeps theirs. The
++ * shelf is what picks the core (shelf_poke_core): the same game started from
++ * its system's own shelf runs on that shelf's core. A second card's games
++ * are not read for it. */
++static const app *g_poke_app;
++static bool g_poke_have;
++
++bool shelf_poke_have(void)
++{
++	return g_poke_have;
++}
++
++bool shelf_poke_core(const system_cfg *s, const char *file, char *out, int cap)
++{
++	const app *a = g_poke_app;
++	const sysview *v;
++	int at = a ? group_at(a, HOMESYS_POKE) : -1;
++
++	if (at < 0 || a->sys_cursor != at) return false;
++	v = &a->view[at];
++	return v->cursor >= 0 && v->cursor < v->list.count &&
++	       !strcmp(a->sys.systems[v->owner[v->cursor]].tag, s->tag) &&
++	       !strcmp(sv_game(v, v->cursor)->file, file) && cfg_pokedaisy(s, out, cap);
++}
++
++static void build_poke_shelf(app *a)
++{
++	game_entry *items = NULL;
++	int *owner = NULL, n = 0, at, i;
++
++	g_poke_app = a;
++	g_poke_have = false;
++	if (sys_kept(a) <= 0) return;
++	/* Counted, then taken */
++	for (int take = 0; take < 2; take++) {
++		int k = 0;
++
++		for (int si = 0; si < sys_kept(a); si++) {
++			const system_cfg *s = &a->sys.systems[si];
++			const game_list *gl = sys_games(&a->view[si]);
++			char core[CFG_STR];
++
++			if (a->view[si].owner || !cfg_pokedaisy(s, core, sizeof core) || !core_ready(s, core)) continue;
++			for (i = 0; i < gl->count; i++) {
++				const game_entry *g = &gl->items[i];
++
++				if (g->folder || g->card || !pokegames_is(game_folder(s, g), g->file)) continue;
++				if (take) {
++					items[k] = *g;
++					owner[k] = si;
++				}
++				k++;
++			}
++		}
++		if (take) break;
++		n = k;
++		g_poke_have = n > 0;
++		if (!n || !homesys_shown(HOMESYS_POKE)) return;
++		if (sys_kept(a) >= CFG_MAX_SYSTEMS) {
++			fprintf(stderr, "scan: no room for PokeDaisy's shelf\n");
++			return;
++		}
++		items = calloc((size_t)n, sizeof *items);
++		owner = calloc((size_t)n, sizeof *owner);
++		if (!items || !owner) { free(items); free(owner); return; }
++	}
++	at = allgames_place(a);
++	if ((i = group_at(a, HOMESYS_ALL)) >= at) at = i + 1;
++	shelf_insert(a, at);
++	for (i = 0; i < n; i++)
++		if (owner[i] >= at) owner[i]++;
++	if (!group_fill(a, at, T(S_POKEDAISY_NAME), HOMESYS_POKE, "POKEDAISY.png", items, owner, n)) return;
++	fprintf(stderr, "scan: %-16s %d game%s\n", "PokeDaisy", n, n == 1 ? "" : "s");
++}
++
++static void drop_poke_shelf(app *a)
++{
++	group_drop(a, HOMESYS_POKE);
++}
++
++/* Built again after a rename, the shelf stood on kept by its tag */
++static void refresh_poke_shelf(app *a)
++{
++	char tag[sizeof a->sys.systems[0].tag];
++	group_keep k;
++	int i;
++
++	if (a->sys.count <= 0) return;
++	texload_bump();
++	snprintf(tag, sizeof tag, "%s", a->sys.systems[a->sys_cursor].tag);
++	group_note(a, HOMESYS_POKE, &k);
++	drop_poke_shelf(a);
++	build_poke_shelf(a);
++	group_put_back(a, HOMESYS_POKE, &k);
++	for (i = 0; i < a->sys.count; i++)
++		if (!strcmp(a->sys.systems[i].tag, tag)) break;
++	if (i < a->sys.count) {
++		a->sys_cursor = i;
++	} else {
++		a->sys_cursor = 0;
++		a->screen = SCREEN_SYSTEMS;
++	}
++	home_reset(&a->home, a->sys_cursor, a->sys.count, plat_now_ms());
++}
++
+ /* The names of the groups, Favorites, Recents and Collections, in the
+  * language that is on: they are words, where every other shelf's name is a
+  * system's */
+@@ -1958,6 +2068,7 @@
+ 	bool     in_file;
+ 	bool     pm;              /* the Ports shelf, listed with PortMaster's entry */
+ 	bool     splore;          /* the PICO-8 shelf, listed with Splore's entry */
++	bool     poke;            /* a system PokeDaisy has a core for */
+ } g_shown[CFG_MAX_SYSTEMS];
+ static int g_nshown;
+ /* The same of each shelf's sibling folders (src/library.h, "The folders of
+@@ -2293,6 +2404,16 @@
+ 	return -1;
+ }
+ 
++/* The headers of a system's games, each in the folder it is in */
++static void poke_read(const system_cfg *s, const game_list *all)
++{
++	for (int i = 0; i < all->count; i++) {
++		const game_list one = { .items = &all->items[i], .count = 1 };
++
++		pokegames_read(P_ROMS, game_folder(s, &all->items[i]), &one);
++	}
++}
++
+ int scan_all_from(app *a, saved_lib *saved, bool save)
+ {
+ 	int from_saved = 0;
+@@ -2358,6 +2479,11 @@
+ 			g_shown[g_nshown].in_file = kept;
+ 			g_shown[g_nshown].pm = pm;
+ 			g_shown[g_nshown].splore = sp;
++			{
++				char core[CFG_STR];
++
++				g_shown[g_nshown].poke = cfg_pokedaisy(sc, core, sizeof core);
++			}
+ 			row = g_nshown++;
+ 		}
+ 		from_saved += kept;
+@@ -2433,6 +2559,16 @@
+ 			log_left_out(g_sibs[k].folder, a->sys.systems[i].exts, &g_sibs[k].left);
+ 		}
+ 	}
++	/* A rescan is waited for: its new games' headers with it */
++	if (save) {
++		for (int i = 0; i < a->sys.count; i++) {
++			char core[CFG_STR];
++
++			if (!cfg_pokedaisy(&a->sys.systems[i], core, sizeof core)) continue;
++			poke_read(&a->sys.systems[i], sys_games(&a->view[i]));
++		}
++		pokegames_save();
++	}
+ 	hide_empty_systems(a);
+ 	build_favorites_shelf(a);
+ 	build_recents_shelf(a);
+@@ -2443,6 +2579,7 @@
+ 	build_shots_shelf(a);
+ 	/* After the other groups (DESIGN.md 11.88) */
+ 	build_allgames_shelf(a);
++	build_poke_shelf(a);
+ 	/* Before show_off_systems: a Ports shelf with PortMaster's entry alone
+ 	 * is no game (no_games, pm_only_offer) */
+ 	pm_offer_refresh(a);
+@@ -2457,6 +2594,8 @@
+ 	char path[LIB_PATH];
+ 	bool have = false;
+ 
++	snprintf(path, sizeof path, "%s/pokemon-games", P_USERDATA);
++	pokegames_load(path);
+ 	if (use_saved) {
+ 		saved_path(path, sizeof path);
+ 		have = savedlib_load(path, ZYPEROS_VERSION, &saved);
+@@ -2486,7 +2625,7 @@
+ 	int         nsibs;
+ 	uint64_t    shown[CFG_MAX_SYSTEMS], saved[CFG_MAX_SYSTEMS];
+ 	bool        in_file[CFG_MAX_SYSTEMS];
+-	bool        pm[CFG_MAX_SYSTEMS], splore[CFG_MAX_SYSTEMS];
++	bool        pm[CFG_MAX_SYSTEMS], splore[CFG_MAX_SYSTEMS], poke[CFG_MAX_SYSTEMS];
+ 	/* Each shelf's folder systems.cfg names and its EmulationStation names,
+ 	 * and whether the check chose another folder than the one shown */
+ 	char        home[CFG_MAX_SYSTEMS][LIB_NAME], es[CFG_MAX_SYSTEMS][160];
+@@ -2538,6 +2677,7 @@
+ 		c->in_file[k] = g_shown[k].in_file;
+ 		c->pm[k] = g_shown[k].pm;
+ 		c->splore[k] = g_shown[k].splore;
++		c->poke[k] = g_shown[k].poke;
+ 		memcpy(c->home[k], g_shown[k].home, sizeof c->home[k]);
+ 		memcpy(c->es[k], g_shown[k].es, sizeof c->es[k]);
+ 		memcpy(c->core[k], g_shown[k].core, sizeof c->core[k]);
+@@ -2653,6 +2793,15 @@
+ 		if (d != c->shown[k] || c->moved[k]) check_behind(c, k, c->fresh[k].folder);
+ 		if (c->es[k][0]) check_sibs(c, k, &sibs);
+ 	}
++	/* The headers of the games new since, for PokeDaisy's shelf: a game that
++	 * is one is a change of what the home shows, though its folder is not */
++	for (int k = 0; k < c->nfresh; k++) {
++		int row = k < c->n ? k : c->side[k - c->n].row;
++
++		if (c->poke[row] && pokegames_read(P_ROMS, c->fresh[k].folder, &c->fresh[k].list))
++			check_behind(c, row, c->fresh[k].folder);
++	}
++	pokegames_save();
+ 	c->got = calloc((size_t)c->nfresh, sizeof *c->got);
+ 	if (c->rewrite) {
+ 		savedlib_row *rows = calloc((size_t)c->nfresh, sizeof *rows);
+@@ -2765,6 +2914,7 @@
+ 
+ 	/* First, and on their own: their lists and owner maps are this file's
+ 	 * allocations rather than lib_scan's, and their textures are their own. */
++	drop_poke_shelf(a);
+ 	drop_allgames_shelf(a);
+ 	drop_shots_shelf(a);
+ 	drop_collections_shelf(a);
+@@ -3067,7 +3217,7 @@
+ void shelf_drop_game(app *a, const char *tag, const char *file)
+ {
+ 	char stand[sizeof a->sys.systems[0].tag], folder[CFG_STR] = "";
+-	group_keep fav, rec, all;
++	group_keep fav, rec, all, poke;
+ 	coll_keep col;
+ 	shots_keep shot;
+ 	int was_sys, si, k, i;
+@@ -3083,9 +3233,11 @@
+ 	group_note(a, HOMESYS_FAV, &fav);
+ 	group_note(a, HOMESYS_RECENT, &rec);
+ 	group_note(a, HOMESYS_ALL, &all);
++	group_note(a, HOMESYS_POKE, &poke);
+ 	coll_note(a, &col);
+ 	shots_note(a, &shot);
+ 	/* All Games' places are in the games about to move: gone first */
++	drop_poke_shelf(a);
+ 	drop_allgames_shelf(a);
+ 	drop_shots_shelf(a);
+ 	drop_collections_shelf(a);
+@@ -3163,11 +3315,13 @@
+ 	/* its shots stay, with no game (a picture is the player's) */
+ 	build_shots_shelf(a);
+ 	build_allgames_shelf(a);
++	build_poke_shelf(a);
+ 	group_put_back(a, HOMESYS_FAV, &fav);
+ 	group_put_back(a, HOMESYS_RECENT, &rec);
+ 	coll_put_back(a, &col);
+ 	shots_put_back(a, &shot);
+ 	group_put_back(a, HOMESYS_ALL, &all);
++	group_put_back(a, HOMESYS_POKE, &poke);
+ 
+ 	/* Back where the player stood. On the game's own shelf its cursor was
+ 	 * the game, and moved above to the next one or the one before at the
+@@ -3252,6 +3406,8 @@
+ 	if (was[0] && (at = lib_find_entry(&v->list, NULL, 0, was)) >= 0) v->cursor = at;
+ 	cf_reset(&v->cf, v->cursor);
+ 	fprintf(stderr, "rename: %s %s is %s on its shelf\n", tag, file, new_file);
++	pokegames_moved(folder, file, new_file);
++	pokegames_save();
+ 	saved_follow(a, folder);
+ 	refresh_favorites_shelf(a);
+ 	/* Its sessions moved with it (src/gamern.c), so Recents has it again */
+@@ -3262,6 +3418,7 @@
+ 	refresh_shots_shelf(a);
+ 	/* All Games' places, its system's games sorted again */
+ 	allgames_follow(a);
++	refresh_poke_shelf(a);
+ 	return true;
+ }
+ 
+diff --color -ruN pa/src/shelfbuild.h pb/src/shelfbuild.h
+--- a/src/shelfbuild.h
++++ b/src/shelfbuild.h
+@@ -153,6 +153,12 @@
+ /* Recents, the games played last (src/homesys.h), built again after a game
+  * ended, keeping the shelf stood on */
+ void refresh_recents_shelf(app *a);
++
++/* PokeDaisy's shelf (HOMESYS_POKE). Whether the card has a game for it, its
++ * switch on or off; and the core for a game started from it: PokeDaisy's for
++ * `s`, into `out`, when the player stands on `file` there. */
++bool shelf_poke_have(void);
++bool shelf_poke_core(const system_cfg *s, const char *file, char *out, int cap);
+ /* Collections (src/collect.h, DESIGN.md 11.56), the group after them, made
+  * again after a collection or a game in one changed, keeping the shelf stood
+  * on and its place in Collections */
+diff --color -ruN pa/src/sys_menu.c pb/src/sys_menu.c
+--- a/src/sys_menu.c
++++ b/src/sys_menu.c
+@@ -296,14 +296,15 @@
+ int sys_menu_homesys_rows(const homesys_ui *u, menu_row *out, const char **ids)
+ {
+ 	static const char *const groups[HS_GROUPS] = { HOMESYS_FAV, HOMESYS_RECENT, HOMESYS_COLL, HOMESYS_SHOT,
+-	                                               HOMESYS_ALL };
++	                                               HOMESYS_POKE, HOMESYS_ALL };
+ 	static const str_id names[HS_GROUPS] = { S_LIBRARY_FAVORITES, S_LIBRARY_RECENTS, S_LIBRARY_COLLECTIONS,
+-	                                         S_LIBRARY_SCREENSHOTS, S_LIBRARY_ALL_GAMES };
++	                                         S_LIBRARY_SCREENSHOTS, S_POKEDAISY_NAME, S_LIBRARY_ALL_GAMES };
+ 	int n = 0, i, on = 0;
+ 
+ 	for (i = 0; i < HS_GROUPS; i++) {
+ 		if (!u->coll && !strcmp(groups[i], HOMESYS_COLL)) continue;
+ 		if (!u->shots && !strcmp(groups[i], HOMESYS_SHOT)) continue;
++		if (!u->poke && !strcmp(groups[i], HOMESYS_POKE)) continue;
+ 		ids[n] = groups[i];
+ 		out[n++] = (menu_row){ T(names[i]),
+ 		                       homesys_shown(groups[i]) ? T(S_MENU_ON_TITLE) : T(S_MENU_OFF_TITLE),
+diff --color -ruN pa/src/sys_menu.h pb/src/sys_menu.h
+--- a/src/sys_menu.h
++++ b/src/sys_menu.h
+@@ -819,13 +819,16 @@
+ 	bool coll;
+ 	/* The card has a screenshot (shelf_shots_have): Screenshots has its row */
+ 	bool shots;
++	/* The card has a game for PokeDaisy (shelf_poke_have): so has it */
++	bool poke;
+ } homesys_ui;
+-/* The groups' rows first: Favorites, Recents, Collections, Screenshots and
++/* The groups' rows first: Favorites, Recents, Collections, Screenshots,
++ * PokeDaisy and
+  * All Games (DESIGN.md 11.88), in the home's order. Home Systems' value
+- * counts the first four and the systems: All Games is Off as it ships, so a
++ * counts all but the last and the systems: All Games is Off as it ships, so a
+  * new card's value is All, as before it came (my pick in its lab). */
+-#define HS_GROUPS 5
+-#define HS_COUNTED 4
++#define HS_GROUPS 6
++#define HS_COUNTED 5
+ #define HS_ROWS (CFG_MAX_SYSTEMS + HS_GROUPS + 4)
+ int sys_menu_homesys_rows(const homesys_ui *u, menu_row *out, const char **ids);
+ 
+diff --color -ruN pa/src/systemart_data.h pb/src/systemart_data.h
+--- a/src/systemart_data.h
++++ b/src/systemart_data.h
+@@ -260,6 +260,10 @@
+     { 0, 563 }, { 1, 94 }, { 2, 93 }, { 3, 94 }, { 4, 94 }, { 5, 1969 },
+ };
+ 
++static const sa_frame SA_FRAMES_POKEDAISY[] = {
++    { 0, 400 }, { 1, 400 },
++};
++
+ static const sa_frame SA_FRAMES_PORTS[] = {
+     { 1, 400 }, { 0, 400 },
+ };
+@@ -417,6 +421,7 @@
+     { "PCE", "system-icons/PCE.png", "system-icons/PCE-still.png", 256, 5, 6, 27, 141, 125, 52, 45, 6000, SA_FRAMES_PCE },
+     { "PICO8", "system-icons/PICO8.png", "system-icons/PICO8-still.png", 256, 2, 1, 2, 153, 92, 42, 44, 800, SA_FRAMES_PICO8 },
+     { "PKMINI", "system-icons/PKMINI.png", "system-icons/PKMINI-still.png", 256, 4, 3, 14, 101, 93, 55, 29, 6000, SA_FRAMES_PKMINI },
++    { "POKEDAISY", "system-icons/POKEDAISY.png", "system-icons/POKEDAISY-still.png", 256, 2, 1, 2, 56, 16, 152, 144, 800, SA_FRAMES_POKEDAISY },
+     { "PORTS", "system-icons/PORTS.png", "system-icons/PORTS-still.png", 256, 2, 1, 2, 63, 37, 126, 192, 800, SA_FRAMES_PORTS },
+     { "PS1", "system-icons/PS1.png", "system-icons/PS1-still.png", 256, 3, 9, 27, 93, 10, 108, 121, 6000, SA_FRAMES_PS1 },
+     { "PSP", "system-icons/PSP.png", "system-icons/PSP-still.png", 256, 3, 15, 46, 74, 95, 109, 62, 6000, SA_FRAMES_PSP },
+diff --color -ruN pa/tools/pokegames-check.c pb/tools/pokegames-check.c
+--- a/tools/pokegames-check.c
++++ b/tools/pokegames-check.c
+@@ -0,0 +1,96 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++/* PokeDaisy's shelf: which games are its (src/pokegames.h). Made-up headers,
++ * loose and zipped, read once and kept, read again when a file changed.
++ *
++ *     cc -std=gnu11 -o pokegames-check tools/pokegames-check.c src/pokegames.c \
++ *        src/card2io.c src/pathat.c src/atomic.c -lz -lpthread */
++#include "../src/pokegames.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <utime.h>
++#include <unistd.h>
++
++static int bad;
++static void ck(bool ok, const char *what)
++{
++	printf("  %s %s\n", ok ? "ok  " : "FAIL", what);
++	bad += !ok;
++}
++static void rom(const char *dir, const char *name, size_t at, const char *text)
++{
++	static unsigned char b[1 << 16];
++	char p[512];
++	FILE *f;
++
++	memset(b, 0x5a, sizeof b);
++	memset(b + 0x134, 0, 16);
++	memcpy(b + at, text, strlen(text));
++	snprintf(p, sizeof p, "%s/%s", dir, name);
++	if (!(f = fopen(p, "wb")) || fwrite(b, 1, sizeof b, f) != sizeof b || fclose(f)) exit(2);
++}
++
++int main(void)
++{
++	static const struct { const char *name; size_t at; const char *text; bool is; } G[] = {
++		{ "Fire Red (USA).gba", 0xAC, "BPRE", true }, { "Smaragd.gba", 0xAC, "BPED", true },
++		{ "hack.gba", 0xAC, "BPRE", true }, { "Ruby.agb", 0xAC, "AXVE", true },
++		{ "Mario Kart.gba", 0xAC, "AMKE", false }, { "Pinball.gba", 0xAC, "BPPE", false },
++		{ "Pokemon Mystery Dungeon.gba", 0xAC, "B24E", false },
++		{ "red.gb", 0x134, "POKEMON RED", true }, { "gold.gbc", 0x134, "POKEMON_GLDAAUE", true },
++		{ "crystal.gbc", 0x134, "PM_CRYSTAL", true }, { "polished.gbc", 0x134, "PKPCRYSTAL", true },
++		{ "tcg.gbc", 0x134, "POKECARD", false }, { "pinball.gbc", 0x134, "POKEPINBALL", false },
++		{ "tetris.gb", 0x134, "TETRIS", false },
++		{ "Platinum.nds", 0x0C, "CPUE", true }, { "Schwarz 2.nds", 0x0C, "IRED", true },
++		{ "Ranger.nds", 0x0C, "ARGE", false },
++	};
++	enum { N = sizeof G / sizeof G[0] };
++	char dir[] = "/tmp/pokegames-XXXXXX", sub[64], keep[64], cmd[512], p[600];
++	game_entry e[N + 3];
++	game_list l = { .items = e, .count = N };
++	struct utimbuf old = { 1000000, 1000000 };
++
++	if (!mkdtemp(dir)) return 2;
++	snprintf(sub, sizeof sub, "%s/GBA", dir);
++	snprintf(keep, sizeof keep, "%s/kept", dir);
++	mkdir(sub, 0755);
++	memset(e, 0, sizeof e);
++	for (int i = 0; i < N; i++) {
++		rom(sub, G[i].name, G[i].at, G[i].text);
++		snprintf(e[i].file, sizeof e[i].file, "%s", G[i].name);
++	}
++	snprintf(cmd, sizeof cmd, "cd '%s' && python3 -c \"import zipfile as z\n"
++	         "a=z.ZipFile('deflated.zip','w',z.ZIP_DEFLATED);a.writestr('read me.txt','x'*99);a.write('hack.gba','in/hack.gba');a.close()\n"
++	         "a=z.ZipFile('stored.zip','w');a.write('red.gb');a.close()\n"
++	         "a=z.ZipFile('other.zip','w',z.ZIP_DEFLATED);a.write('Mario Kart.gba');a.close()\"", sub);
++	if (system(cmd)) return 2;
++	snprintf(e[N].file, sizeof e[0].file, "deflated.zip");
++	snprintf(e[N + 1].file, sizeof e[0].file, "stored.zip");
++	snprintf(e[N + 2].file, sizeof e[0].file, "other.zip");
++	l.count = N + 3;
++
++	pokegames_load(keep);
++	ck(!pokegames_is("GBA", G[0].name), "a game not read yet is none");
++	ck(pokegames_read(dir, "GBA", &l) == 12, "12 of the 20 are PokeDaisy's");
++	for (int i = 0; i < N; i++) ck(pokegames_is("GBA", G[i].name) == G[i].is, G[i].name);
++	ck(pokegames_is("GBA", "deflated.zip") && pokegames_is("GBA", "stored.zip"), "zipped, packed and stored");
++	ck(!pokegames_is("GBA", "other.zip"), "another game zipped");
++	ck(!pokegames_is("GB", "red.gb"), "the same name in another folder is another game");
++	ck(pokegames_read(dir, "GBA", &l) == 0, "read again: nothing new");
++	pokegames_save();
++	ck(access(keep, R_OK) == 0, "kept in its file");
++	pokegames_load(keep);
++	ck(pokegames_is("GBA", "red.gb") && pokegames_read(dir, "GBA", &l) == 0, "and read back from it");
++	rom(sub, "tetris.gb", 0x134, "POKEMON BLUE");
++	snprintf(p, sizeof p, "%s/tetris.gb", sub);
++	utime(p, &old);
++	ck(pokegames_read(dir, "GBA", &l) == 1 && pokegames_is("GBA", "tetris.gb"), "a file replaced is read again");
++	pokegames_moved("GBA", "red.gb", "Rot.gb");
++	ck(pokegames_is("GBA", "Rot.gb"), "a renamed game stays one");
++	snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
++	if (system(cmd)) return 2;
++	printf(bad ? "pokegames: %d failed\n" : "pokegames: ok\n", bad);
++	return bad != 0;
++}
+diff --color -ruN pa/tools/pokeshelf-check.py pb/tools/pokeshelf-check.py
+--- a/tools/pokeshelf-check.py
++++ b/tools/pokeshelf-check.py
+@@ -0,0 +1,221 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-only
++"""PokeDaisy's shelf on the real host launcher: a card with Pokemon games and
++others for the GB, GBC, GBA and DS. The shelf comes by itself, holds the
++Pokemon games alone, starts them on PokeDaisy, and leaves each system's own
++shelf on its own core."""
++import atexit
++import os
++import shutil
++import sqlite3
++import re
++import subprocess
++import sys
++import tempfile
++from contextlib import closing
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'tools'))
++import deskwalk as dw  # noqa: E402
++import fakediatom  # noqa: E402
++
++OUT = ROOT / 'build-native/pokeshelf-shots'
++BIN = Path(os.environ.get('ZYPEROS_BIN', ROOT / 'build-native/zyperos'))
++STATUS = '10:08 24h wifi=3 bt batt=82'
++ROWS = {l.split('|')[4]: l for l in (ROOT / 'config/systems.cfg').read_text().splitlines() if l.startswith('sys|')}
++GAMES = {'GBA': [('Emerald.gba', 0xAC, b'BPEE'), ('Hacks/Unbound.gba', 0xAC, b'BPRE'), ('Metroid.gba', 0xAC, b'AMTE')],
++         'GBC': [('Crystal.gbc', 0x134, b'PM_CRYSTAL'), ('Zelda.gbc', 0x134, b'ZELDA')],
++         'GB': [('Tetris.gb', 0x134, b'TETRIS')],
++         'NDS': [('Platinum.nds', 0x0C, b'CPUE')]}
++fails = []
++
++
++def ck(ok, what):
++    print(('ok   ' if ok else 'FAIL ') + str(what))
++    if not ok:
++        fails.append(what)
++
++
++def rom(base, tag, name, at, text):
++    b = bytearray(b'\x5a' * 4096)
++    b[0x134:0x144] = bytes(16)
++    b[at:at + len(text)] = text
++    p = base / 'Roms' / tag / name
++    p.parent.mkdir(parents=True, exist_ok=True)
++    p.write_bytes(b)
++
++
++def run(env, *args):
++    r = subprocess.run([str(BIN), *args], env=env, cwd=ROOT, capture_output=True, text=True, timeout=60)
++    assert r.returncode == 0, (args, r.returncode, r.stderr[-1500:])
++    return r.stderr
++
++
++def card(name, games=GAMES, cores=True, **settings):
++    base = OUT / name
++    shutil.rmtree(base, ignore_errors=True)
++    for d in ('root/cores', 'Roms', 'userdata', 'shared'):
++        (base / d).mkdir(parents=True)
++    rows = []
++    for tag in games:
++        f = ROWS[tag].split('|')
++        f[2] = tag
++        rows.append('|'.join(f))
++        for core in f[3].split(','):
++            if cores or 'pokedaisy' not in core:
++                (base / f'root/cores/{core}_libretro.so').write_bytes(b'')
++        for g in games[tag]:
++            rom(base, tag, *g)
++    (base / 'root/systems.cfg').write_text('\n'.join(rows) + '\n')
++    (base / 'root/system-icons').symlink_to(ROOT / 'design/systems/system-icons', target_is_directory=True)
++    fakediatom.install(base / 'root')
++    env = os.environ | {'ZYPEROS_HEADLESS': '1', 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy',
++                        'SDL_RENDER_DRIVER': 'software', 'ZYPEROS_ROOT': str(base / 'root'),
++                        'ZYPEROS_CARD': str(base), 'ZYPEROS_ROMS': str(base / 'Roms'),
++                        'ZYPEROS_USERDATA': str(base / 'userdata'), 'ZYPEROS_SHARED': str(base / 'shared'),
++                        'ZYPEROS_WEB': str(base), 'ZYPEROS_FONT': str(ROOT / 'design/fonts/menu.ttf'),
++                        'ZYPEROS_DIATOM_SOCKET': str(SOCKS / f'{name}-d.sock'),
++                        'ZYPEROS_DIATOM_PIDFILE': str(SOCKS / f'{name}-d.pid')}
++    run(env, '--set', 'tour.done=1')
++    with closing(sqlite3.connect(base / 'userdata/zyperos.db')) as dev, dev:
++        for k, v in settings.items():
++            dev.execute('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)', (k.replace('__', '.'), v))
++    return base, env
++
++
++def poke(log):
++    m = re.search(r'^scan: PokeDaisy\s+(\d+) games?$', log, re.M)
++    return int(m.group(1)) if m else None
++
++
++def walk(base, env, name):
++    sock = SOCKS / f'{name}.sock'
++    log = OUT / f'{name}.log'
++    e = dict(env, ZYPEROS_DESK_SOCK=str(sock), ZYPEROS_DESK_FORCE='1')
++    e.pop('ZYPEROS_HEADLESS', None)
++    return dw.Walk(sock, subprocess.Popen([str(BIN), '--device', 'pixel2'], env=e, cwd=ROOT, stdout=open(log, 'w'),
++                                          stderr=subprocess.STDOUT), log)
++
++
++def over(w):
++    if w.proc.poll() is None:
++        w.proc.kill()
++    w.proc.wait()
++
++
++def start(base, env, shelf, game):
++    (base / 'root/diatom-args.txt').unlink(missing_ok=True)
++    run(env | {'ZYPEROS_AUTOLAUNCH': f'{shelf}\t{game}'})
++    g = [r for r in fakediatom.games(base / 'root') if '--rom' in r]
++    return (Path(g[0]['--rom']).name, Path(g[0]['--core']).name.replace('_libretro.so', '')) if g else None
++
++
++OUT.mkdir(parents=True, exist_ok=True)
++SOCKS = Path(tempfile.mkdtemp(prefix='zypk-', dir='/tmp'))
++atexit.register(shutil.rmtree, SOCKS, ignore_errors=True)
++
++base, env = card('card')
++w = walk(base, env, 'card')
++try:
++    ck(w.up('systems'), 'the launcher is up on the home')
++    ck(dw.until(lambda: poke((OUT / 'card.log').read_text()) == 4, 20),
++       'the check behind the home finds the four Pokemon games, no restart')
++    ck(w.to('right', 'PDAISY', 'systems'), f'PokeDaisy is on the home ({w.state()})')
++    ck(w.step('a', 'games'), 'A opens it')
++    seen = set()
++    for _ in range(4):
++        seen.add(w.state().get('focus'))
++        w.press('down')
++        dw.until(lambda: False, .2)
++    ck(seen == {'Crystal', 'Emerald', 'Platinum', 'Unbound'}, f'the Pokemon games alone ({seen})')
++finally:
++    over(w)
++
++log = run(env, '--shot', str(OUT / 'home.png'), '--screen', 'systems', '--status', STATUS)
++ck(poke(log) == 4, f'the next start has it from the first frame ({poke(log)})')
++run(env, '--set', 'startup_system=PokeDaisy')
++run(env, '--shot', str(OUT / 'home-poke.png'), '--screen', 'systems', '--status', STATUS)
++run(env, '--shot', str(OUT / 'list.png'), '--screen', 'games', '--status', STATUS)
++
++for shelf, game, core in (('PDAISY', 'Emerald.gba', 'pokedaisy_gba'), ('PDAISY', 'Unbound.gba', 'pokedaisy_gba'),
++                          ('PDAISY', 'Crystal.gbc', 'pokedaisy_gbc'), ('PDAISY', 'Platinum.nds', 'pokedaisy_ds'),
++                          ('GBA', 'Emerald.gba', None), ('GBC', 'Crystal.gbc', None), ('NDS', 'Platinum.nds', None)):
++    core = core or ROWS[shelf].split('|')[3].split(',')[0]
++    got = start(base, env, shelf, game)
++    ck(got == (Path(game).name, core), f'{game} from {shelf} runs on {core} ({got})')
++
++# A power off in a game started from the shelf: it goes on there
++(base / 'root/.last').write_text('PDAISY\nEmerald.gba\n\n')
++(base / 'root/.playing').write_text('GBA\nEmerald.gba\n')
++(base / 'root/diatom-args.txt').unlink(missing_ok=True)
++start(base, env, 'PDAISY', 'Emerald.gba')
++state = next(Path(r[k]) for r in fakediatom.games(base / 'root') for k in r if k in ('--exit_state',))
++for shelf, core in (('PDAISY', 'pokedaisy_gba'), ('GBA', 'mgba')):
++    state.parent.mkdir(parents=True, exist_ok=True)
++    state.write_bytes(b'state')
++    (base / 'root/diatom-args.txt').unlink(missing_ok=True)
++    (base / 'root/.last').write_text(f'{shelf}\nEmerald.gba\n\n')
++    (base / 'root/.playing').write_text('GBA\nEmerald.gba\noff\n')
++    w = walk(base, env, 'resume')
++    try:
++        dw.until(lambda: any('--rom' in r for r in fakediatom.games(base / 'root')), 10)
++        g = [Path(r['--core']).name for r in fakediatom.games(base / 'root') if '--rom' in r]
++        ck(g[:1] == [core + '_libretro.so'], f'powered off in a game from {shelf}, it goes on in {core} ({g})')
++    finally:
++        over(w)
++
++# Switched off in Home Systems
++base, env = card('off', home__hidden='PDAISY')
++w = walk(base, env, 'off')
++try:
++    ck(w.up('systems'), 'up with the shelf switched off')
++    dw.until(lambda: (base / 'userdata/pokemon-games').exists(), 20)
++    dw.until(lambda: False, 1)
++    ck(poke((OUT / 'off.log').read_text()) is None, 'no shelf while it is off')
++    ck(w.step('menu') and w.step('r1', 'Display') and w.to('down', 'Home Systems', 'Display', 24) and
++       w.step('a', 'Home Systems') and w.to('down', 'PokeDaisy', 'Home Systems', 24),
++       f'its row is in Home Systems ({w.state()})')
++    w.press('a')
++    ck(w.step('b', 'Display') and w.step('b', 'systems'), 'turned on, back on the home')
++    ck(w.to('right', 'PDAISY', 'systems'), f'and it is there ({w.state()})')
++finally:
++    over(w)
++
++# None without such a game, none without the cores
++for name, games, cores in (('none', {'GBA': GAMES['GBA'][2:], 'GB': GAMES['GB']}, True), ('nocore', GAMES, False)):
++    base, env = card(name, games, cores)
++    w = walk(base, env, name)
++    try:
++        w.up('systems')
++        dw.until(lambda: (base / 'userdata/pokemon-games').exists(), 20)
++        dw.until(lambda: False, 1)
++        ck(poke((OUT / f'{name}.log').read_text()) is None, f'{name}: no shelf')
++    finally:
++        over(w)
++
++# Delete, and a game copied on while it was off
++base, env = card('change')
++w = walk(base, env, 'change')
++try:
++    w.up('systems')
++    dw.until(lambda: poke((OUT / 'change.log').read_text()) == 4, 20)
++finally:
++    over(w)
++(base / 'root/.last').write_text('PDAISY\nEmerald.gba\n\n')
++run(env, '--set', 'startup_system=PokeDaisy')
++log = run(env, '--shot', str(OUT / 'delete.png'), '--screen', 'games', '--delete-now', '--status', STATUS)
++ck(not (base / 'Roms/GBA/Emerald.gba').exists() and (base / 'Roms/GBC/Crystal.gbc').exists(),
++   'Delete Game on it deletes that game')
++ck(poke(run(env, '--shot', str(OUT / 'after.png'), '--screen', 'systems', '--status', STATUS)) == 3, '...and it is off the shelf')
++rom(base, 'GB', 'Red.gb', 0x134, b'POKEMON RED')
++w = walk(base, env, 'added')
++try:
++    ck(w.up('systems') and dw.until(lambda: poke((OUT / 'added.log').read_text()) == 3) and
++       dw.until(lambda: re.findall(r'^scan: PokeDaisy\s+4 ', (OUT / 'added.log').read_text(), re.M), 20),
++       'a game copied on joins it at the next start')
++finally:
++    over(w)
++
++print(f'{len(fails)} failed' if fails else 'pokeshelf: ok')
++sys.exit(bool(fails))

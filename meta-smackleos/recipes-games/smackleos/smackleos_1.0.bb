@@ -49,6 +49,8 @@ SRC_URI += "file://rotate-developer.patch"
 SRC_URI += "file://rotate-port-unmount.patch;patchdir=../zyperos-helpers"
 SRC_URI += "file://rotate-port-lock.patch;patchdir=../zyperos-helpers"
 SRC_URI += "file://pokedaisy.txt file://pokedaisy.patch"
+# pokedaisy-icon.py draws the two pictures
+SRC_URI += "file://pokedaisy-shelf.patch file://POKEDAISY.png file://POKEDAISY-still.png"
 # After every other launcher patch
 SRC_URI += "file://smackle-name.patch file://smackle-brand.py file://smackle-art.patch file://smackle-art.py file://smackle"
 FILES:${PN} += "${libexecdir}/rotate/dac"
@@ -144,6 +146,7 @@ do_install() {
     install -m 0644 config/systems.cfg config/coreopts-show.cfg design/fonts/*.ttf design/fonts/*.otf $app/
     install -d $app/system-icons $app/res/tour $app/res/loading
     install -m 0644 design/systems/system-icons/*.png $app/system-icons/
+    install -m 0644 ${WORKDIR}/POKEDAISY.png ${WORKDIR}/POKEDAISY-still.png $app/system-icons/
     install -m 0644 design/illustrations/tour/*.png $app/res/tour/
     install -m 0644 design/illustrations/loading/smackle-*.png $app/res/loading/
     install -m 0644 design/illustrations/singles.png $app/

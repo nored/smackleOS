@@ -36,3 +36,16 @@ ja = L2 長押し
 it = Tieni L2
 vi = Giữ L2
 ko = L2 길게
+
+[pokedaisy.name]
+note = The name of PokeDaisy, a program: its shelf on the home and its row in Home Systems. A name, never translated.
+en = PokeDaisy
+zh-Hans = PokeDaisy
+es = PokeDaisy
+pt-BR = PokeDaisy
+fr = PokeDaisy
+de = PokeDaisy
+ja = PokeDaisy
+it = PokeDaisy
+vi = PokeDaisy
+ko = PokeDaisy
