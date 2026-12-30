@@ -294,18 +294,18 @@ class Update:
             pass
 
     def repair(self):
-        subprocess.run(['/usr/bin/python3', '-IB', self.root/'usr/lib/zyperos/rotate-recover.py', '--repair'], check=True)
+        subprocess.run(['/usr/bin/python3', '-IB', self.root/'usr/lib/smackleos/rotate-recover.py', '--repair'], check=True)
 
     def application(self):
         """The launcher folder follows the system's own copy of it."""
-        index = 'usr/share/zyperos/card/rotate-files.json'
+        index = 'usr/share/smackleos/card/rotate-files.json'
         if not (self.root/index).exists():
             # A bench image has no such copy.
             (self.work/'app-changed').unlink()
             return
-        card = self.root/'var/lib/rotate-card/ZyperOS'
+        card = self.root/'var/lib/rotate-card/smackleOS'
         if not os.path.ismount(self.root/'var/lib/rotate-card'):
-            card = self.root/'mnt/SDCARD/ZyperOS'
+            card = self.root/'mnt/SDCARD/smackleOS'
         old = self.work/'other'/index
         if old.exists():
             for name in set(json.loads(old.read_text())) - set(json.loads((self.root/index).read_text())):

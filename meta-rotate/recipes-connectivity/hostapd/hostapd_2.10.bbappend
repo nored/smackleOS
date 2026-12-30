@@ -1,4 +1,4 @@
-# ZyperOS starts hostapd only while a hotspot, a Link Cable or a second
+# smackleOS starts hostapd only while a hotspot, a Link Cable or a second
 # player needs it. A boot service would take wlan0 from the supplicant.
 INHIBIT_UPDATERCD_BBCLASS:rg-rotate = "1"
 do_configure:append:rg-rotate() {

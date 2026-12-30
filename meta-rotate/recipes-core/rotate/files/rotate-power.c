@@ -256,7 +256,7 @@ release:
     return outcome;
 }
 
-/* Let ZyperOS own its normal save and shutdown sequence. */
+/* Let smackleOS own its normal save and shutdown sequence. */
 static void request_shutdown(void)
 {
     int file = open("/run/rotate-shutdown", O_CREAT | O_WRONLY | O_CLOEXEC, 0600);

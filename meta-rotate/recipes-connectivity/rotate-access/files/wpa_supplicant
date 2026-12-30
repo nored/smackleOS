@@ -1,5 +1,5 @@
 #!/bin/sh
-# ZyperOS launch.sh and wifi.c use this same service.
+# smackleOS launch.sh and wifi.c use this same service.
 set -eu
 umask 077
 conf=/etc/rotate-wifi.conf

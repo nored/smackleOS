@@ -8,7 +8,7 @@ IMAGE_INSTALL = "packagegroup-core-boot rotate-firmware rotate-firmware-radio ro
     rotate-power rotate-display rotate-access rotate-bench packagegroup-rotate-diagnostics \
     kernel-modules kmod mesa-megadriver libegl-mesa libglvnd hostapd \
     strace gdb fio memtester stress-ng iperf3 tcpdump i2c-tools dtc e2fsprogs-resize2fs util-linux-sfdisk"
-IMAGE_INSTALL:remove = "diatom-save-check diatom-rumble-check diatom-pad-check zyperos-eq-check zyperos-input-check"
+IMAGE_INSTALL:remove = "diatom-save-check diatom-rumble-check diatom-pad-check smackleos-eq-check smackleos-input-check"
 PACKAGE_EXCLUDE:remove = "gdb fio memtester stress-ng tcpdump iperf3 strace"
 IMAGE_FEATURES = "package-management"
 IMAGE_ROOTFS_EXTRA_SPACE = "2097152"

@@ -4,7 +4,7 @@
 set -eu
 daemon=/usr/libexec/bluetooth/bluetoothd
 audio=/usr/bin/bluealsa
-player=/mnt/SDCARD/ZyperOS/btplayer
+player=/mnt/SDCARD/smackleOS/btplayer
 ready=/run/rotate-bt.ready
 
 stop_stack() {

@@ -17,19 +17,19 @@ making=$T/state/new
 filled=$T/state/id
 kmsg=/dev/kmsg
 C
-mount ${L}p3 $T/linux && mkdir -p $C || exit 1; cd $C; mkdir -p ZyperOS .userdata/rgrotate "Roms/Game Boy" Bios/prboom Saves; echo app > ZyperOS/launch.sh; echo db > .userdata/rgrotate/zyperos.db; echo cfg > Bios/prboom/prboom.cfg; echo old > "Roms/Game Boy/a b.gb"; cd /
+mount ${L}p3 $T/linux && mkdir -p $C || exit 1; cd $C; mkdir -p smackleOS .userdata/rgrotate "Roms/Game Boy" Bios/prboom Saves; echo app > smackleOS/launch.sh; echo db > .userdata/rgrotate/smackleos.db; echo cfg > Bios/prboom/prboom.cfg; echo old > "Roms/Game Boy/a b.gb"; cd /
 t0=$(cut -d. -f1 /proc/uptime); $G start; echo "first start $(( $(cut -d. -f1 /proc/uptime)-t0 )) s"
 ok "partition 4 made" "[ -b ${L}p4 ]"
 ok "table valid" "sfdisk -V $L >/dev/null 2>&1"
 ok "partitions 1 to 3 unchanged" "[ \"\$(sfdisk -d $L | grep -c -E 'start= *(2048, size= *32768|34816, size= *262144|296960, size= *1024000)')\" = 3 ]"
 ok "exFAT mounted" "grep -q ' $C exfat ' /proc/mounts"
-ok "label" "[ \"\$(blkid -p -s LABEL -o value ${L}p4)\" = ZYPEROS ]"
+ok "label" "[ \"\$(blkid -p -s LABEL -o value ${L}p4)\" = SMACKLEOS ]"
 ok "packaged BIOS copied" "[ \"\$(cat $C/Bios/prboom/prboom.cfg)\" = cfg ]"
 ok "file name with blank copied" "[ \"\$(cat \"$C/Roms/Game Boy/a b.gb\")\" = old ]"
-ok "app from Linux side" "[ \"\$(stat -c %d $C/ZyperOS)\" = \"\$(stat -c %d $T/own)\" ] && [ \"\$(cat $C/ZyperOS/launch.sh)\" = app ]"
-ok "settings from Linux side" "[ \"\$(cat $C/.userdata/rgrotate/zyperos.db)\" = db ]"
+ok "app from Linux side" "[ \"\$(stat -c %d $C/smackleOS)\" = \"\$(stat -c %d $T/own)\" ] && [ \"\$(cat $C/smackleOS/launch.sh)\" = app ]"
+ok "settings from Linux side" "[ \"\$(cat $C/.userdata/rgrotate/smackleos.db)\" = db ]"
 echo mine > $C/Saves/x.srm; rm "$C/Roms/Game Boy/a b.gb"
-ok "stop" "$G stop && ! grep -q '$C exfat' /proc/mounts && [ -f $C/ZyperOS/launch.sh ]"
+ok "stop" "$G stop && ! grep -q '$C exfat' /proc/mounts && [ -f $C/smackleOS/launch.sh ]"
 ok "clean after stop" "[ \$(( \$(od -An -tu1 -j106 -N1 ${L}p4) & 2 )) = 0 ]"
 $G start
 ok "second start keeps the save" "[ \"\$(cat $C/Saves/x.srm)\" = mine ]"
@@ -45,5 +45,5 @@ ok "stop after the holder left" "! grep -q '$C exfat' /proc/mounts"
 : > $T/state/new; dd if=/dev/zero of=${L}p4 bs=1M count=4 conv=notrunc 2>/dev/null; $G start
 ok "interrupted format repeated" "grep -q ' $C exfat ' /proc/mounts && [ ! -e $T/state/new ] && [ -f $C/Bios/prboom/prboom.cfg ]"
 $G stop; mkfs.ext4 -qF ${L}p4; $G start
-ok "foreign partition left alone" "! grep -q '$C exfat' /proc/mounts && [ \"\$(blkid -p -s TYPE -o value ${L}p4)\" = ext4 ] && [ -f $C/ZyperOS/launch.sh ]"
+ok "foreign partition left alone" "! grep -q '$C exfat' /proc/mounts && [ \"\$(blkid -p -s TYPE -o value ${L}p4)\" = ext4 ] && [ -f $C/smackleOS/launch.sh ]"
 dmesg | grep rotate-games | tail -8; cd /; umount $T/linux && losetup -d $L && [ "$(grep -c vcard /proc/mounts)" = 0 ] && rm -rf $T; ls -d $T 2>&1; losetup; echo VDONE

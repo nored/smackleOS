@@ -1,4 +1,4 @@
-# Bench card only: the installed zyper-meshnet against tools/nord-fake.py, no account used.
+# Bench card only: the installed smackle-meshnet against tools/nord-fake.py, no account used.
 import json, os, select, socket, subprocess, sys, tempfile, time
 W = tempfile.mkdtemp(dir='/run'); os.chmod(W, 0o700)
 fake = subprocess.Popen([sys.executable, '-u', '/root/bench/nord-fake.py', '0'], stdout=subprocess.PIPE, text=True)
@@ -6,7 +6,7 @@ port = [w for w in fake.stdout.readline().replace('/', ' ').replace(':', ' ').sp
 srv = socket.socket(socket.AF_UNIX); srv.bind(W + '/s'); srv.listen(1)
 sh = lambda c: subprocess.run(c, shell=True, capture_output=True, text=True).stdout
 before = sh('ip route show default'), open('/etc/resolv.conf').read()
-prog = subprocess.Popen(['/usr/bin/zyper-meshnet', '--socket', W + '/s', '--state', W + '/state.json', '--name', 'rotate-test',
+prog = subprocess.Popen(['/usr/bin/smackle-meshnet', '--socket', W + '/s', '--state', W + '/state.json', '--name', 'rotate-test',
                          '--api', 'http://127.0.0.1:' + port + '/v1'], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 srv.settimeout(10); c, _ = srv.accept(); c.setblocking(False); buf = b''; last = {}
 def until(ok, secs=20):

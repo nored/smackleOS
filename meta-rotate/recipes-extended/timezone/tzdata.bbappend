@@ -1,4 +1,4 @@
-# Keep the locked Poky 2026f checksums, matching the ZyperOS zoneinfo pin.
+# Keep the locked Poky 2026f checksums, matching the smackleOS zoneinfo pin.
 DEFAULT_TIMEZONE = "Etc/UTC"
 ZIC_FMT = "fat"
 require rotate-tz.inc

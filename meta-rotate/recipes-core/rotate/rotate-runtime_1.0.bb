@@ -7,12 +7,12 @@ S = "${WORKDIR}"
 inherit update-rc.d
 INITSCRIPT_NAME = "rotate-session"
 INITSCRIPT_PARAMS = "start 98 2 3 4 5 . stop 02 0 1 6 ."
-RDEPENDS:${PN} += "${PN}-watchdogs zyperos alsa-utils-amixer alsa-utils-aplay coreutils rotate-power rotate-display util-linux-unshare"
-FILES:${PN} += "${libdir}/zyperos/rotate-recover.py ${libdir}/zyperos/rotate-memory.py"
+RDEPENDS:${PN} += "${PN}-watchdogs smackleos alsa-utils-amixer alsa-utils-aplay coreutils rotate-power rotate-display util-linux-unshare"
+FILES:${PN} += "${libdir}/smackleos/rotate-recover.py ${libdir}/smackleos/rotate-memory.py"
 RDEPENDS:${PN} += "python3-core python3-crypt python3-json rotate-game"
 do_install() {
-    install -Dm0644 rotate-memory.py ${D}${libdir}/zyperos/rotate-memory.py
-    install -Dm0644 rotate-recover.py ${D}${libdir}/zyperos/rotate-recover.py
+    install -Dm0644 rotate-memory.py ${D}${libdir}/smackleos/rotate-memory.py
+    install -Dm0644 rotate-recover.py ${D}${libdir}/smackleos/rotate-recover.py
     install -Dm0755 rotate-audio ${D}${sbindir}/rotate-audio
     sed -i 's/@PROFILE_PIN@/${ROTATE_DSP_VBC_SHA256}/' ${D}${sbindir}/rotate-audio
     install -Dm0755 rotate-sample ${D}${bindir}/rotate-sample

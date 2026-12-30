@@ -28,7 +28,7 @@ for file in /proc/[0-9]*/comm; do
 done
 echo 'PASS native Linux userspace'
 rotate-wireless-report
-/usr/bin/python3 -IB /usr/lib/zyperos/rotate-memory.py
+/usr/bin/python3 -IB /usr/lib/smackleos/rotate-memory.py
 ip -4 addr show dev wlan0 | grep -q 'inet '
 # The UI confirmed its actual GLES renderer. The render node number varies.
 test -s /run/rotate-ui-gpu
@@ -74,8 +74,8 @@ awk -v key="$device:$inode" -v pid="$diatom_pid" '
     END { exit !(n == 1 && ok == 1) }' /proc/locks
 grep -qx diatom "/proc/$diatom_pid/comm"
 echo 'PASS exclusive Diatom resident'
-test -x /mnt/SDCARD/ZyperOS/zyperos.elf
-test -x /mnt/SDCARD/ZyperOS/diatom
+test -x /mnt/SDCARD/smackleOS/smackleos.elf
+test -x /mnt/SDCARD/smackleOS/diatom
 test -s /run/rotate-first-present
 read -r power_pid < /run/rotate-power.pid
 case "$power_pid" in ''|*[!0-9]*) exit 1 ;; esac
@@ -117,14 +117,14 @@ for cpu in 0 1 2 3 4 5 6 7; do
         grep -qx "$cluster" "$cpus/cpu$cpu/cpufreq/$mask"
     done
 done
-app=/mnt/SDCARD/ZyperOS
+app=/mnt/SDCARD/smackleOS
 routes=$(mktemp /tmp/rotate-routes.XXXXXXXX)
 trap 'rm -f "$routes"' EXIT
-"$app/zyperos.elf" --rotate-routes "$app/systems.cfg" > "$routes"
+"$app/smackleos.elf" --rotate-routes "$app/systems.cfg" > "$routes"
 test "$(wc -l < "$routes")" -eq 54
 cmp "$routes" /usr/share/rotate/routes.tsv
 echo "PASS 54 launcher choices"
-set -- /mnt/SDCARD/ZyperOS/cores/*_libretro.so
+set -- /mnt/SDCARD/smackleOS/cores/*_libretro.so
 test "$#" -eq 38
 for core do
     rotate-core-check "$core"

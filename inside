@@ -33,9 +33,9 @@ configure_dir() {
         *) printf 'DL_DIR = "%s"\nSOURCE_MIRROR_URL = "file://%s/"\nBB_NO_NETWORK = "1"\n' "$downloads" "$downloads" >> "$output/conf/local.conf" ;;
     esac
 }
-mapfile -t cores < <(sed -n 's/^    \(libretro-[a-z0-9-]*\) .*/\1/p' /work/meta-zyperos/recipes-games/libretro/packagegroup-rotate-cores.bb)
+mapfile -t cores < <(sed -n 's/^    \(libretro-[a-z0-9-]*\) .*/\1/p' /work/meta-smackleos/recipes-games/libretro/packagegroup-rotate-cores.bb)
 [[ ${#cores[@]} == 38 ]]
-ports=(zyperos-eq rotate-ports rotate-ports-jpeg rotate-ports-icu rotate-ports-icu-native rotate-ports-sdl2-gfx libglvnd)
+ports=(smackleos-eq rotate-ports rotate-ports-jpeg rotate-ports-icu rotate-ports-icu-native rotate-ports-sdl2-gfx libglvnd)
 ds_graph() {
     local dep version compiler
     for dep in gcc-cross-ds-aarch64 gcc-cross-aarch64 gcc-runtime vulkan-headers python3-native; do
@@ -61,7 +61,7 @@ ds_graph() {
 validate() {
     bitbake -g rotate-image
     ds_graph
-    for target in rotate-spl u-boot-rotate rotate-cboot-entry linux-rotate rotate-firmware rotate-initramfs rotate-internal-initramfs rotate-init-internal rotate-internal-rootfs rotate-runtime libsdl2 mesa diatom zyperos "${ports[@]}" rotate-access rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check packagegroup-rotate-cores packagegroup-rotate-diagnostics openbor "${cores[@]}" rotate-image; do
+    for target in rotate-spl u-boot-rotate rotate-cboot-entry linux-rotate rotate-firmware rotate-initramfs rotate-internal-initramfs rotate-init-internal rotate-internal-rootfs rotate-runtime libsdl2 mesa diatom smackleos "${ports[@]}" rotate-access rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check packagegroup-rotate-cores packagegroup-rotate-diagnostics openbor "${cores[@]}" rotate-image; do
         grep -Fx "$target" pn-buildlist
     done
     for task in rotate-cboot-entry.do_deploy rotate-spl.do_deploy u-boot-rotate.do_deploy linux-rotate.do_deploy rotate-initramfs.do_image_complete rotate-lab.do_image_complete rotate-internal-rootfs.do_image_complete rotate-internal-initramfs.do_image_complete; do
@@ -141,8 +141,8 @@ case "$mode" in
     check) validate ;;
     stage)
         validate
-        bitbake -c patch "${cores[@]}" "${ports[@]}" openbor rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check libsdl2 zyperos diatom mesa rotate-spl u-boot-rotate
-        bitbake -c populate_lic "${cores[@]}" "${ports[@]}" openbor rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check libsdl2 zyperos diatom mesa rotate-spl u-boot-rotate rotate-firmware rotate-init rotate-runtime
+        bitbake -c patch "${cores[@]}" "${ports[@]}" openbor rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check libsdl2 smackleos diatom mesa rotate-spl u-boot-rotate
+        bitbake -c populate_lic "${cores[@]}" "${ports[@]}" openbor rotate-power rotate-keeper rotate-core-check rotate-ds-check rotate-small-check libsdl2 smackleos diatom mesa rotate-spl u-boot-rotate rotate-firmware rotate-init rotate-runtime
         ;;
     fetch)
         validate

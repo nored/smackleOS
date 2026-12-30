@@ -1,0 +1,507 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-only
+"""Local diagnostic client. The launcher's private helper runs only on test cards."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import select
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+CARD = Path('/mnt/SDCARD')
+ROMS = CARD/'Roms'
+PROFILE = Path('/etc/rotate-test-games')
+ROUTES = Path('/usr/share/rotate/routes.tsv')
+KEY = Path('/etc/ssh/rotate_authorized_keys')
+SNAPS = Path('/mnt/rotate-snapshots')
+TOOLS = Path('/usr/libexec/rotate/game')
+SOCKET = '/run/rotate-game.sock'
+DIATOM_PID = Path('/tmp/diatom.pid')
+PROC = Path('/proc')
+PPM = b'P6\n720 720\n255\n'
+MAX_REPLY = 720*720*3 + len(PPM)
+BUTTONS = set('up down left right a b x y l1 r1 l2 r2 select start menu r3 volup voldown power'.split())
+USAGE = ('rotate-game status | list | requirements ID ROUTE | open ID [ROUTE] [fresh] | quit | input BUTTON[+BUTTON][:MS] ... '
+         '| shot | threads | disc-resources | perf SECONDS | snapshot save|restore|delete ID')
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, reason='invalid request'):
+    if not condition:
+        raise Refused(reason)
+
+
+def trusted(path, directory=False):
+    for node in (*reversed(path.parents), path):
+        st = node.lstat()
+        kind = stat.S_ISDIR if node != path or directory else stat.S_ISREG
+        require(kind(st.st_mode) and not st.st_uid and not st.st_mode & 0o022, 'untrusted path')
+    return st
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024*1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_profile(text, routes):
+    systems = {}
+    for line in routes.splitlines():
+        tag, priority, folder, core, _, exts, *rest = line.split('\t')
+        systems.setdefault(folder, {})[priority] = (core, exts.split(','))
+    games = {}
+    paths = set()
+    for line in text.splitlines():
+        row = line.split('\t')
+        require(len(row) == 3)
+        name, sha, rel = row
+        require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}', name) and name not in games)
+        require(re.fullmatch('[a-f0-9]{64}', sha) and rel not in paths)
+        parts = rel.split('/')
+        require(len(parts) >= 2 and parts[0] in systems and all(
+            part and not part.startswith('.') and part.isprintable() and '\\' not in part for part in parts))
+        path = ROMS/rel
+        require(len(os.fsencode(path)) < 1024 and '.' in parts[-1])
+        extension = parts[-1].rsplit('.',1)[1].lower()
+        choices = {n:core for n,(core,exts) in systems[parts[0]].items() if extension in exts}
+        require(choices)
+        games[name] = (path, sha, choices)
+        paths.add(rel)
+    require(0 < len(games) <= 128)
+    return games
+
+
+def requirement_state(rel, sizes=None):
+    # Only the installed route table supplies relative names. Never open
+    # owner firmware or execute a runtime during a requirements query.
+    parts = rel.split('/')
+    require(len(parts) >= 2 and parts[0] == 'Bios' and
+            all(part and not part.startswith('.') for part in parts))
+    try:
+        st = trusted(CARD/rel)
+    except FileNotFoundError:
+        return 'missing'
+    except (OSError, Refused):
+        return 'untrusted'
+    if not st.st_size or (sizes and str(st.st_size) not in sizes.split(',')):
+        return 'wrong_size'
+    return 'present'
+
+
+def requirements(game, priority):
+    path, _, choices = game
+    require(priority in choices)
+    trusted(ROUTES)
+    folder = path.relative_to(ROMS).parts[0]
+    ext = path.suffix[1:].lower()
+    rows = [line.split('\t') for line in ROUTES.read_text().splitlines()]
+    matches = [r for r in rows if len(r) == 14 and r[1:4] == [priority, folder, choices[priority]]]
+    require(len(matches) == 1 and ext in matches[0][5].split(','))
+    tag, _, _, _, _, _, bios, _, typed, types, needs, sizes, typed_sizes, owner = matches[0]
+    result = {'bios': 'undeclared', 'runtime': 'undeclared'}
+    if ext in needs.split(','):
+        if ext in types.split(','):
+            bios, sizes = typed, typed_sizes
+        names, groups = bios.split(','), sizes.split('/')
+        require(bios and sizes and len(names) == len(groups))
+        states = [requirement_state('Bios/'+name, group) for name,group in zip(names,groups)]
+        if tag == 'SEGACD':
+            # The disc region is known only at load time. Do not treat
+            # a single present file as satisfying every region.
+            require(names == ['bios_CD_U.bin','bios_CD_E.bin','bios_CD_J.bin'])
+            result['bios'] = dict(zip('UEJ', states))
+        else:
+            result['bios'] = next((state for state in states if state != 'missing'), 'missing')
+    if owner:
+        statuses = [requirement_state(name) for name in owner.split(',')]
+        result['runtime'] = next((s for s in statuses if s != 'present'), 'present')
+    return result
+
+
+def validate_buttons(steps):
+    require(1 <= len(steps) <= 32)
+    total = 0
+    for step in steps:
+        buttons, sep, duration = step.partition(':')
+        require(not sep or re.fullmatch('[0-9]{1,4}',duration))
+        ms = int(duration) if sep else 80
+        require(1 <= ms <= 5000)
+        chord = buttons.split('+')
+        if buttons != 'wait':
+            require(1 <= len(chord) <= 8 and len(set(chord)) == len(chord) and set(chord) <= BUTTONS)
+        total += ms + 150
+    require(total <= 15000)
+
+
+def tool(name, *args, timeout=30, expected=''):
+    # No inherited shell, PATH, library overrides or caller-chosen executable.
+    env = dict(PATH=str(TOOLS)+':/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C',
+               HOME='/root', ROTATE_EXPECT_ROM=expected,
+               SDL_KMSDRM_DEVICE_INDEX=os.environ.get('SDL_KMSDRM_DEVICE_INDEX',''))
+    result = subprocess.run([str(TOOLS/('px2-'+name)), *args], cwd='/', env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=timeout)
+    require(result.returncode == 0, name+' failed')
+    return result.stdout
+
+
+def parse_fields(data):
+    fields = {}
+    for line in data.decode().splitlines():
+        key, sep, value = line.partition('=')
+        require(sep and key not in fields)
+        fields[key] = value
+    return fields
+
+
+def state(games):
+    fields = parse_fields(tool('open','--status',timeout=10))
+    mode = fields.get('state')
+    require(mode in ('shelf','screen','running','starting','paused','stopping','port'))
+    selected = next((name for name,(path,_,_) in games.items() if str(path) == fields.get('path')),None)
+    if mode not in ('shelf','screen') and not selected:
+        return {'state':'other'}
+    result = {'state':mode, 'id':selected}
+    if selected and fields.get('core') in games[selected][2].values():
+        result['core'] = fields['core']
+    if fields.get('next'):
+        result['pending'] = True
+    return result
+
+
+def snapshot(action, name, path):
+    # The upstream helper can restore save data. Only the matching test
+    # fixture may be restored, with its own immutable candidate list.
+    require(action in ('save','restore','delete'))
+    SNAPS.mkdir(mode=0o700,exist_ok=True)
+    require(trusted(SNAPS,True).st_mode & 0o077 == 0)
+    folder = SNAPS/name
+    if action == 'save':
+        require(not folder.exists() and not folder.is_symlink(),'snapshot already exists')
+        tool('snap','save',str(path),name,timeout=120)
+    trusted(folder,True)
+    trusted(folder/'meta')
+    require('rom='+str(path) in (folder/'meta').read_text().splitlines(),'wrong snapshot')
+    # Seal all files (including rows and list) before offering restore.
+    seal = folder/'.checksums'
+    if action == 'delete':
+        tool('snap','delete',name)
+        return
+    hashes = {}
+    for entry in sorted(folder.rglob('*')):
+        if entry != seal:
+            trusted(entry, entry.is_dir())
+            if entry.is_file():
+                hashes[str(entry.relative_to(folder))] = digest(entry)
+    require({'meta','list','rows'} <= hashes.keys(), 'incomplete snapshot')
+    if action == 'save':
+        with seal.open('x') as out:
+            json.dump(hashes,out,sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        os.sync()
+        return
+    trusted(seal)
+    require(json.loads(seal.read_text()) == hashes,'damaged snapshot')
+    tool('snap','restore',name,timeout=120,expected=str(path))
+
+
+def resident_id():
+    fd = os.open(DIATOM_PID, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                'untrusted resident record')
+        value = os.read(fd, 16)
+        require(re.fullmatch(rb'[1-9][0-9]{0,6}\n', value) and int(value) > 1, 'resident unavailable')
+        return int(value)
+    finally:
+        os.close(fd)
+
+
+def sample_resident(reader):
+    # Read only the state of the resident in the launcher's private namespace.
+    # Never accept a process number from the client or report task names.
+    pid = resident_id()
+    fd = os.pidfd_open(pid)
+    try:
+        owner = PROC/str(pid)
+        binary = CARD/'smackleOS/diatom'
+        require((owner/'exe').samefile(binary), 'resident unavailable')
+        result = reader(owner, pid)
+        require(resident_id() == pid and (owner/'exe').samefile(binary) and
+                not select.select([fd],[],[],0)[0], 'resident changed during sample')
+        return result
+    finally:
+        os.close(fd)
+
+
+def thread_sample():
+    def read(owner, pid):
+        folder = owner/'task'
+        ids = sorted(folder.iterdir())
+        require(0 < len(ids) <= 256 and folder/str(pid) in ids, 'invalid thread inventory')
+        workers = {}
+        for task in ids:
+            status = (task/'status').read_bytes()
+            mask = re.findall(rb'^Cpus_allowed:[ \t]*([0-9a-f]{1,8}(?:,[0-9a-f]{8})*)$', status, re.M)
+            require(len(mask) == 1, 'missing CPU mask')
+            allowed = int(mask[0].replace(b',',b''), 16)
+            # comm can contain spaces, newlines and parentheses. After its
+            # closing parenthesis the first field is state (field 3).
+            fields = (task/'stat').read_bytes().rpartition(b') ')[2].split()
+            require(len(fields) >= 39, 'invalid scheduling record')
+            cpu, priority, policy = map(int, fields[36:39])
+            require(0 < allowed < 256 and 0 <= cpu < 8 and 0 <= priority < 100 and
+                    policy in (0,1,2,3,5,6), 'unexpected CPU or scheduler')
+            if task.name == str(pid):
+                leader = dict(mask=allowed, last_cpu=cpu, policy=policy, rt_priority=priority)
+            else:
+                key = (allowed, policy, priority)
+                workers[key] = workers.get(key, 0) + 1
+        require(ids == sorted(folder.iterdir()), 'thread inventory changed during sample')
+        return dict(leader=leader, workers=[
+            dict(mask=mask, policy=policy, rt_priority=priority, count=count)
+            for (mask,policy,priority),count in sorted(workers.items())])
+    return sample_resident(read)
+
+
+def disc_resources():
+    # Report only counts. Include deleted CHDs still held open by the core.
+    # A mapped anonymous object can survive closing the original descriptor.
+    def read(owner, pid):
+        ram = '/memfd:rotate-flycast-ram'
+        def collect():
+            handles = chd = 0
+            for entry in (owner/'fd').iterdir():
+                try:
+                    name = str(entry.readlink()).removesuffix(' (deleted)')
+                except FileNotFoundError:
+                    continue
+                handles += name == ram
+                chd += name.lower().endswith('.chd')
+            mappings = 0
+            with (owner/'maps').open('rb') as maps:
+                for line in maps:
+                    fields = line.rstrip(b'\n').split(None, 5)
+                    if len(fields) == 6 and fields[5].removesuffix(b' (deleted)') == ram.encode():
+                        mappings += 1
+            return dict(chd_files=chd, flycast_ram_files=handles, flycast_ram_maps=mappings)
+        counts = collect()
+        require(counts == collect(), 'disc resources changed during sample')
+        return counts
+    return sample_resident(read)
+
+
+def dispatch(words, games):
+    require(words and all(isinstance(s,str) for s in words))
+    if words == ['list']:
+        return {name:choices for name,(_,_,choices) in games.items()}
+    if words[0] == 'requirements':
+        require(len(words) == 3 and words[1] in games)
+        return requirements(games[words[1]], words[2])
+    current = state(games)
+    if words == ['status']:
+        return current
+    require(current['state'] != 'other' and not current.get('pending'),'unlisted game or transition')
+    if words == ['disc-resources']:
+        require(current['state'] == 'shelf' or
+                (current['state'] in ('running','paused') and
+                 current.get('core') in ('pcsx_rearmed','yabasanshiro','flycast2021')),
+                'disc core or shelf required')
+        counts = disc_resources()
+        require(state(games) == current, 'game changed during sample')
+        return dict(state=current['state'], **counts)
+    if words == ['threads']:
+        require(current['state'] == 'shelf' or
+                (current['state'] in ('running','paused') and current.get('core') and
+                 current['core'] != 'port' and not current['core'].startswith('run:')), 'resident game or shelf required')
+        sample = thread_sample()
+        require(state(games) == current, 'game changed during sample')
+        return sample
+    if words == ['shot']:
+        with tempfile.TemporaryDirectory(dir='/run') as work:
+            output = Path(work)/'frame.ppm'
+            tool('shot',str(output),timeout=10)
+            require(output.stat().st_size == MAX_REPLY)
+            data = output.read_bytes()
+            require(data.startswith(PPM))
+            return data
+    if words[0] == 'perf' and len(words) == 2:
+        require(re.fullmatch('[1-9][0-9]{0,2}',words[1]) and 2 <= int(words[1]) <= 300)
+        stats = json.loads(tool('perf',words[1],'--json',timeout=int(words[1])+10))
+        require(state(games) == current,'game changed during sample')
+        game = stats.get('game')
+        if game:
+            require(current.get('id') and game['rom'] == str(games[current['id']][0]),'game mismatch')
+            game = {k:game[k] for k in ('fps','speed_step','of_the_clock','audio_dropped')}
+        return dict(seconds=stats['seconds'], panel=stats['panel'], game=game,
+                    cpu=stats['cpu'],devfreq=stats['devfreq'],thermal=stats['thermal'],
+                    memory_kb=stats['memory_kb'])
+    if words == ['quit'] or words[0] == 'input':
+        require(current.get('id') and current['state'] in ('running','paused','port'),'no active test game')
+        if words == ['quit']:
+            tool('open','--quit',timeout=60)
+            require(state(games)['state'] in ('shelf','screen'),'launcher did not return')
+        else:
+            validate_buttons(words[1:])
+            tool('input',*words[1:])
+        return {'ok':True}
+    require(current['state'] == 'shelf','return to the shelf first')
+    require((words[0]=='open' and 2<=len(words)<=4) or (words[0]=='snapshot' and len(words)==3))
+    name = words[1] if words[0]=='open' else words[2]
+    require(name in games)
+    path, sha, routes = games[name]
+    require(trusted(path).st_size and digest(path)==sha,'test game missing or changed')
+    if words[0]=='snapshot':
+        snapshot(words[1],name,path)
+        return {'ok':True}
+    options = words[2:]
+    fresh = options[-1:] == ['fresh']
+    if fresh:
+        options = options[:-1]
+    require(len(options)<=1 and (not options or options[0] in routes))
+    args = ['--fresh'] if fresh else []
+    if options:
+        args.extend(['--core',routes[options[0]]])
+    answer = parse_fields(tool('open',*args,'--wait-running','45',str(path),timeout=110))
+    require(answer.get('opening') == answer.get('path') == str(path),'unexpected launch path')
+    require(answer.get('core') in routes.values(),'unlisted core')
+    if options:
+        require(answer['core'] == routes[options[0]],'unexpected core')
+    actual = state(games)
+    require(actual.get('id') == name and actual['state'] in ('running','port'),'launch not confirmed')
+    if actual['state']=='running':
+        require(actual.get('core') == answer['core'],'unexpected core')
+    else:
+        require(answer.get('port') == '1','unexpected port')
+        actual['core'] = answer['core']
+    return actual
+
+
+def peer(conn):
+    return struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
+
+
+def reply(conn, words, games, lock):
+    with conn:
+        try:
+            require(lock.acquire(False),'busy')
+            try:
+                result = dispatch(words,games)
+                data = result if isinstance(result,bytes) else json.dumps(
+                    result,sort_keys=True,allow_nan=False).encode()+b'\n'
+                require(len(data)<=MAX_REPLY)
+            finally:
+                lock.release()
+            packet = b'+'+data
+        except Refused as e:
+            packet = b'-'+str(e).encode()+b'\n'
+        except (OSError,ValueError,KeyError,subprocess.SubprocessError,TypeError):
+            packet = b'-diagnostic failed\n'
+        try:
+            conn.sendall(packet)
+        except OSError:
+            pass
+
+
+def serve(parent):
+    require(os.geteuid()==0 and os.getppid()==parent and parent>1)
+    account = pwd.getpwnam('tester')
+    require(account.pw_uid>0 and trusted(KEY).st_size>0)
+    profile = trusted(PROFILE)
+    require(profile.st_mode & 0o077 == 0 and 0<profile.st_size<=65536)
+    trusted(ROUTES)
+    games = read_profile(PROFILE.read_text(),ROUTES.read_text())
+    os.umask(0o077)
+    control, perf = threading.Lock(), threading.Lock()
+    parent_fd = os.pidfd_open(parent)
+    if os.getppid() != parent:
+        os.close(parent_fd)
+        raise Refused('launcher exited')
+    with socket.socket(socket.AF_UNIX) as server:
+        Path(SOCKET).unlink(missing_ok=True)
+        server.bind(SOCKET)
+        os.chown(SOCKET,0,account.pw_gid)
+        os.chmod(SOCKET,0o660)
+        server.listen(4)
+        try:
+            while True:
+                ready = select.select([server,parent_fd],[],[])[0]
+                if parent_fd in ready or Path('/run/rotate-session.stop').exists():
+                    break
+                conn,_ = server.accept()
+                conn.settimeout(3)
+                try:
+                    require(peer(conn)==account.pw_uid)
+                    data = bytearray()
+                    while len(data)<=512:
+                        chunk = conn.recv(513-len(data))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    require(0<len(data)<=512)
+                    words = data.decode('ascii').split()
+                    if not words:
+                        raise Refused()
+                    if select.select([parent_fd],[],[],0)[0] or Path('/run/rotate-session.stop').exists():
+                        conn.close()
+                        break
+                    lock = perf if words[0]=='perf' else control
+                    if lock.locked():
+                        conn.sendall(b'-busy\n')
+                        conn.close()
+                        continue
+                    threading.Thread(target=reply,args=(conn,words,games,lock),daemon=True).start()
+                except (Refused,OSError,UnicodeError):
+                    conn.close()
+        finally:
+            Path(SOCKET).unlink(missing_ok=True)
+            os.close(parent_fd)
+
+
+def client(words):
+    require(words and all(s and s.isascii() and s.isprintable() and ' ' not in s for s in words), USAGE)
+    data = ' '.join(words).encode()
+    require(len(data)<=512)
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(330)
+        conn.connect(SOCKET)
+        require(peer(conn)==0)
+        conn.sendall(data)
+        conn.shutdown(socket.SHUT_WR)
+        with conn.makefile('rb') as reader:
+            packet = reader.read(MAX_REPLY+2)
+    require(1<len(packet)<=MAX_REPLY+1,'no reply')
+    if packet[:1] == b'-':
+        raise Refused(packet[1:].decode().strip())
+    require(packet[:1]==b'+')
+    if words==['shot']:
+        require(len(packet)==MAX_REPLY+1 and packet[1:].startswith(PPM) and not sys.stdout.isatty())
+    sys.stdout.buffer.write(packet[1:])
+
+
+if __name__ == '__main__':
+    try:
+        if len(sys.argv)==3 and sys.argv[1]=='--serve':
+            serve(int(sys.argv[2]))
+        else:
+            client(sys.argv[1:])
+    except Refused as e:
+        sys.exit(str(e))
+    except (OSError,ValueError,KeyError):
+        sys.exit('test service unavailable')

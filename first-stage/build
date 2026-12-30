@@ -9,7 +9,7 @@ oe=$PWD/sources/meta-openembedded
 [[ -z $(git -C sources/poky status --porcelain) && -z $(git -C "$oe" status --porcelain) ]]
 mkdir -p out/first-stage
 snap=$(mktemp -d "$PWD/.cache/first-stage.XXXXXXXX")
-cp -R meta-rotate meta-zyperos meta-distro conf first-stage "$snap/"
+cp -R meta-rotate meta-smackleos meta-distro conf first-stage "$snap/"
 grep '  spl-.*tar$' inputs.sha256 | (cd .cache/sources && sha256 -c -)
 image=$(docker image inspect --format '{{.Id}}' "$image")
 if docker inspect oe-first-stage >/dev/null 2>&1; then
@@ -25,7 +25,7 @@ exec docker run --rm --name oe-first-stage --network none --init --pull=never --
     -v "$PWD/sources/poky:/work/poky:ro" \
     -v "$PWD/.cache/sources:/work/sources:ro" \
     -v "$snap/meta-rotate:/work/meta-rotate:ro" \
-    -v "$snap/meta-zyperos:/work/meta-zyperos:ro" \
+    -v "$snap/meta-smackleos:/work/meta-smackleos:ro" \
     -v "$snap/meta-distro:/work/meta-distro:ro" \
     -v "$oe/meta-oe:/work/meta-oe:ro" \
     -v "$oe/meta-python:/work/meta-python:ro" \

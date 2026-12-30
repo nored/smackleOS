@@ -2,7 +2,7 @@
 """Draw rotate-logo.h, the boot picture U-Boot, the kernel and rotate-splash share.
 rotate-logo.py PICTURES FONT.ttf rotate-logo.h    Needs Pillow.
 
-PICTURES is meta-zyperos/recipes-games/zyperos/files/smackle: the mascot's head
+PICTURES is meta-smackleos/recipes-games/smackleos/files/smackle: the mascot's head
 over the name from the logo. U-Boot and rotate-splash move the head. FONT is
 sources/ZyperOS/design/fonts/title.ttf, for the messages of U-Boot."""
 import pathlib

@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+pidfile=/run/rotate-battlog.pid
+logger=/usr/lib/smackleos/battlog
+watching() {
+    [ -r "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ -r "/proc/$pid/cmdline" ] &&
+        [ "$(tr '\000' ' ' < "/proc/$pid/cmdline")" = "/bin/sh $logger watch " ]
+}
+case "$1" in
+    start)
+        /usr/lib/smackleos/zram start || echo "rotate: compressed swap unavailable" >&2
+        if ! watching; then
+            start-stop-daemon -S -b -m -p "$pidfile" -x /bin/sh -- "$logger" watch
+        fi ;;
+    stop)
+        if watching; then kill "$pid" || :; fi
+        rm -f "$pidfile"
+        "$logger" off ;;
+    *) exit 2 ;;
+esac

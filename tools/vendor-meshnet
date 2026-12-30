@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs in the build container. Reads LICENSE and meshnet of ZyperOS as a
 # tar on stdin and writes them to stdout with every Rust crate of the lock file.
-# The compiler version is the one the zyper-meshnet recipe uses.
+# The compiler version is the one the smackle-meshnet recipe uses.
 set -euo pipefail
 stamp=$1
 rust=rust-1.89.0-aarch64-unknown-linux-gnu

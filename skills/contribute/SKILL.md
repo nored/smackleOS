@@ -1,6 +1,6 @@
 ---
 name: contribute-to-rotate-linux
-description: Work on smackleOS, the Yocto system for the Anbernic RG Rotate (Unisoc T618, UMS512). Use for kernel, device tree, power, sleep, sound, input, ZyperOS, Diatom or emulator changes in this repository, for hardware tests on the handheld, and for preparing a pull request.
+description: Work on smackleOS, the Yocto system for the Anbernic RG Rotate (Unisoc T618, UMS512). Use for kernel, device tree, power, sleep, sound, input, smackleOS, Diatom or emulator changes in this repository, for hardware tests on the handheld, and for preparing a pull request.
 ---
 
 # Contributing to smackleOS
@@ -25,8 +25,8 @@ changing code or touching a handheld.
 | `meta-rotate/recipes-bsp` | First stage loader and U-Boot |
 | `meta-rotate/recipes-core/rotate/files` | Services for power, sleep, USB, storage and updates |
 | `meta-rotate/recipes-connectivity` | Wi-Fi, Bluetooth and SSH |
-| `meta-zyperos/recipes-games/zyperos` | ZyperOS and Diatom patches, port helpers |
-| `meta-zyperos/recipes-games/libretro` | Emulator cores |
+| `meta-smackleos/recipes-games/smackleos` | smackleOS and Diatom patches, port helpers |
+| `meta-smackleos/recipes-games/libretro` | Emulator cores |
 | `meta-distro` | Distro settings, initramfs, image and its checks |
 | `sources` | Submodules with the pinned upstream sources. Do not edit them |
 | `tools` | Scripts used by the build |
@@ -60,13 +60,28 @@ changing code or touching a handheld.
 `do_compile` in the same recipe checks the finished device tree. If you change a
 pin, supply or address, update the matching check.
 
-## Changes to ZyperOS, Diatom and other programs
+## Changes to smackleOS, Diatom and other programs
 
 The recipe pins the upstream commit and lists the patches in order. Apply them to
 that commit before you write a new one. `patchdir=` marks patches for a second
 source tree. Keep the upstream copyright lines and [NOTICE](../../NOTICE). The
-ZyperOS name, logo and mascot are trademarks and must not be used for new
+smackleOS name, logo and mascot are trademarks and must not be used for new
 branding.
+
+The source keeps the names that ZyperOS uses, and so do the patches in
+`meta-smackleos/recipes-games/smackleos/files`. The build renames everything
+after the patches with `meta-smackleos/files/rename-upstream.py`. New files of
+this project use the smackleOS names from the start.
+
+To move to a newer ZyperOS version:
+
+1. Change the commit in `inputs` and in the recipes, and the sums in
+   `inputs.sha256`.
+2. Fix the patches that no longer apply.
+3. Run `rename-upstream.py --patches FILE...` on patches for other projects that
+   you copy from `mk/patches` of ZyperOS.
+4. If the rename stops, read the lines it names. They hold a number that depends
+   on the length of the name. Add them to `LENGTHS` or `TEXTS` in the script.
 
 ## Hardware rules
 

@@ -11,7 +11,7 @@ Upstream-Status: Inappropriate [RG Rotate shutdown policy]
 -mount -o remount,ro /
 +rotate_charge=0
 +if [ "$runlevel" = 0 ] && [ -f /run/rotate-session.poweroff ] &&
-+   /usr/lib/zyperos/lastoff prepare; then
++   /usr/lib/smackleos/lastoff prepare; then
 +    rotate_charge=1
 +fi
 +if ! mount -o remount,ro /; then

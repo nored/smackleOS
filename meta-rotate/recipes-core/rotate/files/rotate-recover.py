@@ -11,13 +11,13 @@ import sys
 CARD = 'mnt/SDCARD'
 # rotate-games binds the Linux side of the card folder here.
 LINUX_CARD = 'var/lib/rotate-card'
-SEED = 'usr/share/zyperos/card'
-APP = 'ZyperOS'
+SEED = 'usr/share/smackleos/card'
+APP = 'smackleOS'
 INDEX = 'rotate-files.json'
 PENDING = '.rotate-restore'
-ESSENTIAL = ('launch.sh', 'device.sh', 'zyperos.elf', 'systems.cfg', 'diatom',
+ESSENTIAL = ('launch.sh', 'device.sh', 'smackleos.elf', 'systems.cfg', 'diatom',
              'rotate-exit.sh', 'VERSION', 'portkeys', 'openbor/OpenBOR')
-EXEC = {'launch.sh', 'zyperos.elf', 'diatom', 'portkeys', 'openbor/OpenBOR'}
+EXEC = {'launch.sh', 'smackleos.elf', 'diatom', 'portkeys', 'openbor/OpenBOR'}
 
 
 def require(ok, detail):

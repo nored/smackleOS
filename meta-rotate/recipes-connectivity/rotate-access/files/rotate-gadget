@@ -14,7 +14,7 @@ network() {
     # The address, both MACs and the name derive from this handheld's own
     # serial or stored random value. The launcher computes the same ones.
     mkdir -p "$user"
-    ids=$(/usr/lib/zyperos/cableid rgrotate "$user" "$lease") || return 1
+    ids=$(/usr/lib/smackleos/cableid rgrotate "$user" "$lease") || return 1
     eval "$ids"
     mkdir -p "$gadget/functions/ncm.usb0" || return 1
     echo "$CABLE_DEV_MAC" > "$gadget/functions/ncm.usb0/dev_addr"

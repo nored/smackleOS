@@ -1,0 +1,54 @@
+A2600	1	Atari 2600	stella2014	a26,bin,zip	a26,bin,zip		0						
+GW	1	Game & Watch	gw	mgw	mgw		0						
+COLECO	1	ColecoVision	gearcoleco	col,cv,bin,rom,zip	col,cv,bin,rom,zip	coleco.rom,colecovision.rom,os7.u2	1			col,cv,bin,rom,zip	8192/8192/8192		
+A5200	1	Atari 5200	a5200	a52,bin,zip	a52,bin,zip		0						
+VECTREX	1	Vectrex	vecx	vec,bin,zip	vec,bin,zip		0						
+SG1000	1	SG-1000	genesis_plus_gx	sg,zip	sg,zip		0						
+NES	1	NES	fceumm	nes,fds,unf,unif,zip	nes,fds,unf,unif,zip		0	disksys.rom	fds	fds		8192	
+MSX2	1	MSX2	bluemsx	rom,mx1,mx2,dsk,cas,zip	rom,mx1,mx2,dsk,cas,zip		0						
+A7800	1	Atari 7800	prosystem	a78,bin,zip	a78,bin,zip		0						
+SMS	1	Master System	genesis_plus_gx	sms,zip	sms,zip		0						
+GB	1	Game Boy	mgba	gb,dmg,zip	gb,dmg,zip		0						
+GB	2	Game Boy	gambatte	gb,dmg,zip	gb,dmg,zip		0						
+MD	1	Genesis	genesis_plus_gx	md,gen,bin,smd,zip	md,gen,bin,smd,zip		0						
+PCE	1	TurboGrafx-16	mednafen_pce_fast	pce,sgx,cue,ccd,chd,toc,m3u,zip	pce,cue,ccd,chd,toc,m3u	syscard3.pce	0			cue,ccd,chd,toc,m3u	262144,262656		
+PCE	2	TurboGrafx-16	mednafen_supergrafx	pce,sgx,cue,ccd,chd,toc,m3u,zip	pce,sgx,cue,ccd,chd,toc,m3u,zip	syscard3.pce	0			cue,ccd,chd,toc,m3u	262144,262656		
+LYNX	1	Atari Lynx	handy	lnx,o,zip	lnx,o,zip		0						
+GG	1	Game Gear	genesis_plus_gx	gg,zip	gg,zip		0						
+NEOGEO	1	Neo Geo	fbneo	zip,7z	zip,7z		0						
+SFC	1	SNES	snes9x2010	sfc,smc,zip	sfc,smc,zip		0						
+SFC	2	SNES	snes9x	sfc,smc,zip	sfc,smc,zip		0						
+SEGACD	1	Sega CD	picodrive	chd,cue,iso,m3u	chd,cue,iso,m3u	bios_CD_U.bin,bios_CD_E.bin,bios_CD_J.bin	0			chd,cue,iso,m3u	131072/131072/131072		
+3DO	1	3DO	opera	iso,chd,cue	iso,chd,cue		0						
+DOOM	1	Doom	prboom	wad,iwad,pwad,m3u	wad,iwad,pwad,m3u		0						
+32X	1	32X	picodrive	32x,zip	32x,zip		0						
+SATURN	1	Saturn	yabasanshiro	cue,chd,iso,ccd,mds	cue,chd,iso,ccd,mds	saturn_bios.bin,sega_101.bin,mpr-17933.bin	0			cue,chd,iso,ccd,mds	524288/524288/524288		
+VB	1	Virtual Boy	mednafen_vb	vb,vboy,zip	vb,vboy,zip		0						
+PS1	1	PlayStation	pcsx_rearmed	cue,chd,pbp,m3u,ccd,toc,iso,mdf,cbn,exe	cue,chd,pbp,m3u,ccd,toc,iso,mdf,cbn,exe	scph5501.bin	0			cue,chd,pbp,m3u,ccd,toc,iso,mdf,cbn	524288		
+NEOCD	1	Neo Geo CD	neocd	chd,cue	chd,cue	neocd/neocd.bin	0			chd,cue	524288		
+N64	1	Nintendo 64	parallel_n64	n64,z64,v64,zip	n64,z64,v64,zip		0						
+N64	2	Nintendo 64	mupen64plus_next	n64,z64,v64,zip	n64,z64,v64,zip		0						
+NGP	1	Neo Geo Pocket	mednafen_ngp	ngp,ngc,ngpc,npc,zip	ngp,ngc,ngpc,npc,zip		0						
+GBC	1	Game Boy Color	mgba	gbc,cgb,zip	gbc,cgb,zip		0						
+GBC	2	Game Boy Color	gambatte	gbc,cgb,zip	gbc,cgb,zip		0						
+WS	1	WonderSwan	mednafen_wswan	ws,wsc,zip	ws,wsc,zip		0						
+NGPC	1	Neo Geo Pocket Color	mednafen_ngp	ngp,ngc,ngpc,npc,zip	ngp,ngc,ngpc,npc,zip		0						
+DC	1	Dreamcast	flycast2021	chd,cdi,gdi,cue,m3u	chd,cdi,gdi,cue,m3u	dc/dc_boot.bin	0			chd,cdi,gdi,cue,m3u	2097152		
+DC	2	Dreamcast	run:Emulators/Flycast/Flycast.sh	chd,cdi,gdi,cue,m3u	chd,cdi,gdi,cue	dc/dc_boot.bin	0			chd,cdi,gdi,cue	2097152		
+WSC	1	WonderSwan Color	mednafen_wswan	ws,wsc,zip	ws,wsc,zip		0						
+J2ME	1	J2ME	freej2me_plus	jar,kjx	jar,kjx		0						
+GBA	1	Game Boy Advance	mgba	gba,agb,zip	gba,agb,zip		0						
+GBA	2	Game Boy Advance	gpsp	gba,agb,zip	gba,agb,zip		0						
+SCUMMVM	1	ScummVM	scummvm	scummvm	scummvm		0						
+PKMINI	1	Pokemon Mini	pokemini	min,zip	min,zip		0						
+OPENBOR	1	OpenBOR	run:smackleOS/openbor/OpenBOR.sh	pak	pak		0						
+NDS	1	Nintendo DS	dsperate	nds,zip	nds,zip		0						
+PSP	1	PSP	ppsspp	iso,cso,chd,pbp	iso,cso,chd,pbp		0						
+PICO8	1	PICO-8	run:smackleOS/pico8/PICO-8.sh	p8,png	p8,png		0						Bios/PICO-8/pico8_64,Bios/PICO-8/pico8.dat
+PICO8	2	PICO-8	fake08	p8,png	p8,png		0						
+TIC80	1	TIC-80	tic80	tic,png	tic,png		0						
+ARCADE	1	Arcade	fbneo	zip,7z	zip,7z		0						
+MAME	1	MAME	mame2003_plus	zip	zip		0						
+NAOMI	1	NAOMI	flycast2021	zip,7z	zip,7z		0						
+AW	1	Atomiswave	flycast2021	zip,7z	zip,7z		0						
+PRT	1	Ports	port	sh	sh		0						

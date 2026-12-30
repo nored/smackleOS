@@ -133,7 +133,7 @@ layout, how to change the kernel, the hardware rules and the deep sleep checks.
 | Layer | Contents |
 | --- | --- |
 | meta-rotate | Machine, first stage loader, U-Boot, kernel, device tree, Mesa, init and services |
-| meta-zyperos | SDL, ZyperOS, Diatom, the emulators and the port helpers |
+| meta-smackleos | SDL, ZyperOS, Diatom, the emulators and the port helpers |
 | meta-distro | Distro settings, initramfs, root filesystem, image checks and the SD card image |
 
 The image contains no games, no console BIOS files and no music.

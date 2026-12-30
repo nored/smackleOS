@@ -1,5 +1,5 @@
 #!/bin/sh
-# One udhcpc for wlan0. ZyperOS' action mode also handles temporary joins.
+# One udhcpc for wlan0. smackleOS' action mode also handles temporary joins.
 set -eu
 [ "$1" = wlan0 ] || exit 1
 umask 077

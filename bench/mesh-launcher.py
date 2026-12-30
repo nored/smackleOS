@@ -2,7 +2,7 @@
 # stand-in for Nord's service, hands that sign-in to the launcher, then puts all back.
 import glob, json, os, re, shutil, socket, subprocess, sys, time
 sh = lambda c: subprocess.run(c, shell=True, capture_output=True, text=True).stdout
-LOG = '/mnt/SDCARD/.userdata/rgrotate/logs/zyperos.log'; DATA = sys.argv[1] + '/mesh'; DIR = DATA + '/meshnet'
+LOG = '/mnt/SDCARD/.userdata/rgrotate/logs/smackleos.log'; DATA = sys.argv[1] + '/mesh'; DIR = DATA + '/meshnet'
 if os.path.exists(DATA): sys.exit('a real sign-in exists; not touching it')
 press = lambda *k: subprocess.run([sys.executable, '/root/bench/press.py', *k])
 session = lambda v, **e: subprocess.run(['/etc/init.d/rotate-session', v], env={**os.environ, **e}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -23,16 +23,16 @@ try:
     os.makedirs(DIR, mode=0o700); W = '/run/mesh-l'; srv = socket.socket(socket.AF_UNIX)
     if os.path.exists(W): os.unlink(W)
     srv.bind(W); srv.listen(1); srv.settimeout(10)
-    prog = subprocess.Popen(['/usr/bin/zyper-meshnet', '--socket', W, '--state', DIR + '/state.json', '--name', 'rotate-test', '--api', api], stderr=subprocess.DEVNULL)
+    prog = subprocess.Popen(['/usr/bin/smackle-meshnet', '--socket', W, '--state', DIR + '/state.json', '--name', 'rotate-test', '--api', api], stderr=subprocess.DEVNULL)
     c, _ = srv.accept(); f = c.makefile('r'); f.readline(); c.sendall((json.dumps(dict(do='token', token='a' * 64)) + '\n').encode())
     c.settimeout(20)
     while json.loads(f.readline())['state'] != 'up': pass
     c.sendall(b'{"do":"quit"}\n'); prog.wait(12); ck('signed in for the test', os.path.exists(DIR + '/state.json'))
-    session('stop'); session('start', ZYPEROS_MESH_API=api); time.sleep(6); press('B')
+    session('stop'); session('start', SMACKLEOS_MESH_API=api); time.sleep(6); press('B')
     until(mesh, 6); print('     no route out:', [l.strip() for l in mesh()][-2:]); ck('waits without a network', not sh('ip -o link show mesh0'))
     sh('ip route add default via 10.42.195.98 dev usb0')
     up = until(lambda: 'mesh0' in sh('ip -o -4 addr'), 25); ck('launcher starts it once there is a network', up)
-    a = [p for p in glob.glob('/proc/[0-9]*/cmdline') if b'zyper-meshnet' in open(p, 'rb').read()]
+    a = [p for p in glob.glob('/proc/[0-9]*/cmdline') if b'smackle-meshnet' in open(p, 'rb').read()]
     ck('one program', len(a) == 1); print('     ', sh('ip -o -4 addr show mesh0').strip()[:90])
     sh('ip route del default via 10.42.195.98 dev usb0'); pid = a[0].split('/')[2]
     state = lambda: re.search(r'State:\s+(\w)', open('/proc/%s/status' % pid).read())[1]

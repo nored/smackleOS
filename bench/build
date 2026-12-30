@@ -15,13 +15,13 @@ oe=$PWD/sources/meta-openembedded
 image=$(docker image inspect --format '{{.Id}}' "$image")
 if docker inspect rotate-bench-build >/dev/null 2>&1; then echo "A bench build is already running" >&2; exit 1; fi
 snap=$(mktemp -d "$PWD/.cache/bench.XXXXXXXX")
-cp -R meta-rotate meta-zyperos meta-distro conf bench "$snap/"
+cp -R meta-rotate meta-smackleos meta-distro conf bench "$snap/"
 mkdir -p out/bench
 jobs=$(docker info --format '{{.NCPU}}')
 exec docker run --rm --name rotate-bench-build --init --pull=never --hostname builder \
     -e "ROTATE_JOBS=$jobs" -v rotate-bench-v1:/work \
     -v "$PWD/sources/poky:/work/poky:ro" -v "$PWD/.cache/sources:/work/sources:ro" \
-    -v "$snap/meta-rotate:/work/meta-rotate:ro" -v "$snap/meta-zyperos:/work/meta-zyperos:ro" \
+    -v "$snap/meta-rotate:/work/meta-rotate:ro" -v "$snap/meta-smackleos:/work/meta-smackleos:ro" \
     -v "$snap/meta-distro:/work/meta-distro:ro" -v "$oe/meta-oe:/work/meta-oe:ro" \
     -v "$oe/meta-python:/work/meta-python:ro" -v "$oe/meta-multimedia:/work/meta-multimedia:ro" \
     -v "$oe/meta-networking:/work/meta-networking:ro" -v "$snap/conf:/config:ro" \

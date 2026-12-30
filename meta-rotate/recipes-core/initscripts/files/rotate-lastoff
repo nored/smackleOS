@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # S40umountfs calls this only in runlevel 0. No direct reboot or PMIC
-# access here. launch.sh has already honored /tmp/zyperos_stay_off.
+# access here. launch.sh has already honored /tmp/smackleos_stay_off.
 set -eu
 [ "$1" = prepare ] && [ "$runlevel" = 0 ] || exit 1
 run=/run/rotate-session

@@ -2,7 +2,7 @@ SUMMARY = "RG Rotate handheld system"
 LICENSE = "MIT"
 COMPATIBLE_MACHINE = "^rg-rotate$"
 IMAGE_FSTYPES = "ext4 tar.gz"
-IMAGE_INSTALL = "packagegroup-core-boot rotate-firmware rotate-firmware-radio rotate-runtime zyperos diatom packagegroup-rotate-cores rotate-update packagegroup-rotate-diagnostics mesa-megadriver libegl-mesa libglvnd alsa-utils-aplay rotate-access bluez5 rotate-games"
+IMAGE_INSTALL = "packagegroup-core-boot rotate-firmware rotate-firmware-radio rotate-runtime smackleos diatom packagegroup-rotate-cores rotate-update packagegroup-rotate-diagnostics mesa-megadriver libegl-mesa libglvnd alsa-utils-aplay rotate-access bluez5 rotate-games"
 IMAGE_FEATURES = ""
 ROTATE_ENROLL_PACKAGE = "rotate-access-enroll"
 # SSH, the serial login and the other ways in ship switched off.
@@ -10,7 +10,7 @@ ROTATE_DEVELOPER_DEFAULT = "0"
 IMAGE_INSTALL:append = " ${ROTATE_ENROLL_PACKAGE}"
 # Keep heavy bench tools off the handheld, including indirect recommendations.
 PACKAGE_EXCLUDE:append = " packagegroup-rotate-lab gdb python3-pip fio memtester stress-ng tcpdump iperf3 strace ltrace vim tmux htop nano"
-IMAGE_INSTALL:append = " diatom-save-check diatom-rumble-check diatom-pad-check zyperos-eq-check zyperos-input-check kernel-modules kmod"
+IMAGE_INSTALL:append = " diatom-save-check diatom-rumble-check diatom-pad-check smackleos-eq-check smackleos-input-check kernel-modules kmod"
 IMAGE_LINGUAS = ""
 # Ship the license text of every installed package and the list of packages.
 COPY_LIC_MANIFEST = "1"
@@ -50,7 +50,7 @@ python rotate_seed() {
             if tool.is_symlink() or not tool.is_file() or tool.stat().st_uid != 0:
                 bb.fatal("Recovery tools must be owned by target root")
     helper = d.getVar("ROTATE_RECOVERY")
-    installed = root / "usr/lib/zyperos/rotate-recover.py"
+    installed = root / "usr/lib/smackleos/rotate-recover.py"
     if installed.is_symlink() or installed.read_bytes() != Path(helper).read_bytes():
         bb.fatal("Installed recovery helper differs from the layer")
     functions = runpy.run_path(helper)
@@ -243,7 +243,7 @@ python rotate_check_licenses() {
         bb.fatal("Unexpected packages without an open license: " + " ".join(sorted(closed)))
     if without - closed:
         bb.fatal("Packages without a license text: " + " ".join(sorted(without - closed)))
-    if not os.path.getsize(os.path.join(d.getVar("IMAGE_ROOTFS"), "usr/share/licenses/zyper-meshnet/THIRD-PARTY.txt")):
+    if not os.path.getsize(os.path.join(d.getVar("IMAGE_ROOTFS"), "usr/share/licenses/smackle-meshnet/THIRD-PARTY.txt")):
         bb.fatal("Missing notices for the Private Network libraries")
 }
 do_rotate_smoke[prefuncs] += "rotate_check_licenses"
@@ -270,8 +270,8 @@ python rotate_check_guest_paths() {
                  "usr/bin/bluealsa-cli", "usr/bin/bluealsa", "usr/libexec/bluetooth/bluetoothd",
                  "usr/bin/bluetoothctl", "usr/bin/hcitool", "usr/bin/hciconfig",
                  "usr/sbin/wpa_cli", "usr/sbin/wpa_supplicant", "sbin/udhcpc",
-                 "usr/sbin/hostapd", "usr/sbin/udhcpd", "etc/init.d/rotate-gadget", "usr/lib/zyperos/cableid", "usr/bin/syncthing",
-                 "etc/init.d/rotate-games", "usr/sbin/rotate-update", "etc/init.d/rotate-update", "bin/tar", "usr/bin/openssl", "usr/bin/zstd", "usr/sbin/usbdrive", "usr/bin/zyper-meshnet", "usr/sbin/mkfs.exfat", "usr/sbin/fsck.exfat",
+                 "usr/sbin/hostapd", "usr/sbin/udhcpd", "etc/init.d/rotate-gadget", "usr/lib/smackleos/cableid", "usr/bin/syncthing",
+                 "etc/init.d/rotate-games", "usr/sbin/rotate-update", "etc/init.d/rotate-update", "bin/tar", "usr/bin/openssl", "usr/bin/zstd", "usr/sbin/usbdrive", "usr/bin/smackle-meshnet", "usr/sbin/mkfs.exfat", "usr/sbin/fsck.exfat",
                  "usr/sbin/sfdisk", "usr/sbin/partx", "usr/bin/nsenter", "etc/udhcpc.d/60rotatephone",
                  "usr/share/udhcpc/default.script", "etc/udhcpc.d/50default",
                  "etc/udhcpc.d/90rotateclock", "usr/sbin/ntpd", "sbin/hwclock", "usr/bin/timeout",
@@ -285,8 +285,8 @@ python rotate_check_guest_paths() {
                  "usr/bin/fftest", "usr/bin/jstest", "usr/bin/evtest",
                  "usr/libexec/rotate/wifi-dhcp", "usr/bin/rotate-check", "usr/bin/rotate-storage-check", "usr/bin/rotate-layout-check", "usr/bin/rotate-access-check", "usr/bin/rotate-wireless-report",
                  "usr/bin/rotate-sample", "usr/bin/rotate-timing", "usr/sbin/rotate-controls", "usr/sbin/rotate-keeper", "etc/init.d/rotate-provision",
-                 "etc/init.d/rotate-helpers", "usr/lib/zyperos/battlog", "usr/lib/zyperos/zram",
-                 "usr/lib/zyperos/lastoff", "etc/init.d/umountfs", "etc/init.d/halt", "etc/init.d/reboot",
+                 "etc/init.d/rotate-helpers", "usr/lib/smackleos/battlog", "usr/lib/smackleos/zram",
+                 "usr/lib/smackleos/lastoff", "etc/init.d/umountfs", "etc/init.d/halt", "etc/init.d/reboot",
                  "etc/init.d/wpa_supplicant", "etc/init.d/bluetooth", "etc/init.d/rotate-power"):
         target = oe.path.realpath(os.path.join(root, path), root)
         if not os.path.isfile(target) or not os.stat(target).st_mode & 0o111:
@@ -429,15 +429,15 @@ do_rotate_smoke[cleandirs] = "${WORKDIR}/headless"
 do_rotate_smoke[dirs] = "${WORKDIR}/headless"
 do_rotate_smoke() {
     grep -Fq '/sbin/killall5 "$1" -o "$keeper"' "${IMAGE_ROOTFS}/etc/init.d/sendsigs"
-    grep -Fq '/usr/lib/zyperos/lastoff prepare' "${IMAGE_ROOTFS}/etc/init.d/umountfs"
-    grep -Fq 'ROTATE_RUN.poweroff' "${IMAGE_ROOTFS}/mnt/SDCARD/ZyperOS/rotate-exit.sh"
+    grep -Fq '/usr/lib/smackleos/lastoff prepare' "${IMAGE_ROOTFS}/etc/init.d/umountfs"
+    grep -Fq 'ROTATE_RUN.poweroff' "${IMAGE_ROOTFS}/mnt/SDCARD/smackleOS/rotate-exit.sh"
     test ! -e "${IMAGE_ROOTFS}/mnt/SDCARD/.userdata/rgrotate/off-pending"
     test "$(stat -c %a "${IMAGE_ROOTFS}/usr/libexec/rotate/game")" = 700
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/game/px2-perf-check')}
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/game/px2-open')} --help >game-cli 2>&1
     grep -Fq -- '--wait-running' game-cli
-    test -x "${IMAGE_ROOTFS}/usr/share/zyperos/card/ZyperOS/launch.sh"
-    test -s "${IMAGE_ROOTFS}/usr/share/zyperos/card/rotate-files.json"
+    test -x "${IMAGE_ROOTFS}/usr/share/smackleos/card/smackleOS/launch.sh"
+    test -s "${IMAGE_ROOTFS}/usr/share/smackleos/card/rotate-files.json"
     # Run the installed offline comparison under the target interpreter.
     # No device reads or emulated partitions in this smoke check.
     if [ -n "${ROTATE_ENROLL_PACKAGE}" ]; then
@@ -462,10 +462,10 @@ do_rotate_smoke() {
         )
     fi
     export HOME="$PWD"
-    export ZYPEROS_CARD="$PWD/card" ZYPEROS_ROOT="${IMAGE_ROOTFS}/mnt/SDCARD/ZyperOS"
-    export ZYPEROS_ROMS="$ZYPEROS_CARD/Roms" ZYPEROS_USERDATA="$ZYPEROS_CARD/.userdata/rgrotate"
-    export ZYPEROS_SHARED="$ZYPEROS_CARD/.userdata/shared" ZYPEROS_FONT="$ZYPEROS_ROOT/menu.ttf"
-    export ZYPEROS_HEADLESS=1 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy SDL_RENDER_DRIVER=software
+    export SMACKLEOS_CARD="$PWD/card" SMACKLEOS_ROOT="${IMAGE_ROOTFS}/mnt/SDCARD/smackleOS"
+    export SMACKLEOS_ROMS="$SMACKLEOS_CARD/Roms" SMACKLEOS_USERDATA="$SMACKLEOS_CARD/.userdata/rgrotate"
+    export SMACKLEOS_SHARED="$SMACKLEOS_CARD/.userdata/shared" SMACKLEOS_FONT="$SMACKLEOS_ROOT/menu.ttf"
+    export SMACKLEOS_HEADLESS=1 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy SDL_RENDER_DRIVER=software
     (
         mkdir media-test
         cd media-test
@@ -473,61 +473,61 @@ do_rotate_smoke() {
         export ALSA_CONFIG_PATH="$PWD/alsa.conf"
         unset ROTATE_NO_OUTPUT
         printf '%s\n' 'pcm.!default { type null }' >alsa.conf
-        ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/mp4d')} --rotate-check >normal.log
+        ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/mp4d')} --rotate-check >normal.log
         grep -Fxq 'PASS media sleep' normal.log || bbfatal "Media checkpoint failed"
         export ROTATE_NO_OUTPUT=1
         printf '%s\n' 'pcm.null { type null }' >alsa.conf
-        ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/mp4d')} --rotate-check >missing.log
+        ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/mp4d')} --rotate-check >missing.log
         grep -Fxq 'PASS media unavailable' missing.log || bbfatal "Media output failure skipped a track"
     )
-    export ZYPEROS_DIATOM_SOCKET="$PWD/no-game.sock"
-    export ZYPEROS_SYSTEM_FILE="${IMAGE_ROOTFS}/etc/zyperos/system"
-    export ZYPEROS_UPDATE_SYSTEM="$ZYPEROS_SYSTEM_FILE"
-    printf '%s\n' "version $(cat "$ZYPEROS_ROOT/VERSION")" 'update 0' 'device rgrotate' \
+    export SMACKLEOS_DIATOM_SOCKET="$PWD/no-game.sock"
+    export SMACKLEOS_SYSTEM_FILE="${IMAGE_ROOTFS}/etc/smackleos/system"
+    export SMACKLEOS_UPDATE_SYSTEM="$SMACKLEOS_SYSTEM_FILE"
+    printf '%s\n' "version $(cat "$SMACKLEOS_ROOT/VERSION")" 'update 0' 'device rgrotate' \
         'table gpt' 'part-boot 2' 'part-root-a 3' 'has hostapd syncthing usbdrive meshnet' >expected-system
-    cmp expected-system "$ZYPEROS_SYSTEM_FILE"
+    cmp expected-system "$SMACKLEOS_SYSTEM_FILE"
     test -s "${IMAGE_ROOTFS}/etc/default/battlog"
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/bin/busybox')} --list >applets
     for name in mkswap swapon swapoff start-stop-daemon; do
         grep -Fxq "$name" applets
     done
-    mkdir -p "$ZYPEROS_USERDATA" "$ZYPEROS_SHARED" "$ZYPEROS_ROMS"
-    test -x ${IMAGE_ROOTFS}${libdir}/zyperos/cableid
-    for app in launch.sh portkeys zyhome p2d mp4d btplayer openbor/OpenBOR.sh openbor/OpenBOR pico8/PICO-8.sh pico8/bin/wget; do
-        test -x "$ZYPEROS_ROOT/$app" || bbfatal "Missing $app"
+    mkdir -p "$SMACKLEOS_USERDATA" "$SMACKLEOS_SHARED" "$SMACKLEOS_ROMS"
+    test -x ${IMAGE_ROOTFS}${libdir}/smackleos/cableid
+    for app in launch.sh portkeys smacklehome p2d mp4d btplayer openbor/OpenBOR.sh openbor/OpenBOR pico8/PICO-8.sh pico8/bin/wget; do
+        test -x "$SMACKLEOS_ROOT/$app" || bbfatal "Missing $app"
     done
     for data in VERSION portmaster/pm-install.py portmaster/pm-fix.py portmaster/device.txt portmaster/control.txt; do
-        test -s "$ZYPEROS_ROOT/$data" || bbfatal "Missing $data"
+        test -s "$SMACKLEOS_ROOT/$data" || bbfatal "Missing $data"
     done
-    test -s ${IMAGE_ROOTFS}${libdir}/zyperos/rotate-port-libs.py
+    test -s ${IMAGE_ROOTFS}${libdir}/smackleos/rotate-port-libs.py
     test -s ${IMAGE_ROOTFS}${datadir}/rotate/ports.tsv
     test "$(readlink ${IMAGE_ROOTFS}/roms)" = mnt/SDCARD/Roms
     test "$(readlink ${IMAGE_ROOTFS}/mnt/SDCARD/Roms/ports)" = Ports
     test -d ${IMAGE_ROOTFS}/roms/ports
-    test -s ${IMAGE_ROOTFS}${datadir}/fonts/zyperos/menu.ttf
-    test -s "$ZYPEROS_ROOT/pico8/p8fx.so"
+    test -s ${IMAGE_ROOTFS}${datadir}/fonts/smackleos/menu.ttf
+    test -s "$SMACKLEOS_ROOT/pico8/p8fx.so"
     for art in cover-light cover-dark icon; do
-        test -s "$ZYPEROS_ROOT/pico8/$art.png"
-        test -s "$ZYPEROS_ROOT/portmaster/$art.png"
+        test -s "$SMACKLEOS_ROOT/pico8/$art.png"
+        test -s "$SMACKLEOS_ROOT/portmaster/$art.png"
     done
-    test -s "$ZYPEROS_ROOT/rotate-exit.sh"
+    test -s "$SMACKLEOS_ROOT/rotate-exit.sh"
     # All participants must use the same lock in the real image. The
     # on-device test checks the kernel's lock table without opening IPC.
     for participant in launch.sh rotate-exit.sh diatom; do
-        grep -aFq '/run/rotate-resident.lock' "$ZYPEROS_ROOT/$participant" ||
+        grep -aFq '/run/rotate-resident.lock' "$SMACKLEOS_ROOT/$participant" ||
             bbfatal "Missing resident lock in $participant"
     done
-    grep -aFq 'pidfd_send_signal' "$ZYPEROS_ROOT/zyperos.elf"
-    grep -aFq 'pidfd_send_signal' "$ZYPEROS_ROOT/zyhome"
-    grep -aFq '/run/rotate-session.ui' "$ZYPEROS_ROOT/zyhome"
-    cmp "${ROTATE_MEMORY_CHECK}" "${IMAGE_ROOTFS}${libdir}/zyperos/rotate-memory.py"
-    grep -Fq '/usr/bin/python3 -IB /usr/lib/zyperos/rotate-memory.py' "${IMAGE_ROOTFS}/usr/bin/rotate-check"
+    grep -aFq 'pidfd_send_signal' "$SMACKLEOS_ROOT/smackleos.elf"
+    grep -aFq 'pidfd_send_signal' "$SMACKLEOS_ROOT/smacklehome"
+    grep -aFq '/run/rotate-session.ui' "$SMACKLEOS_ROOT/smacklehome"
+    cmp "${ROTATE_MEMORY_CHECK}" "${IMAGE_ROOTFS}${libdir}/smackleos/rotate-memory.py"
+    grep -Fq '/usr/bin/python3 -IB /usr/lib/smackleos/rotate-memory.py' "${IMAGE_ROOTFS}/usr/bin/rotate-check"
     grep -Fq 'PASS exclusive Diatom resident' "${IMAGE_ROOTFS}/usr/bin/rotate-check"
-    for data in cacert.pem res/web/index.html res/web/play/index.html res/web/play/zyper.svg res/web/play/menu.ttf; do
-        test -s "$ZYPEROS_ROOT/$data" || bbfatal "Missing $data"
+    for data in cacert.pem res/web/index.html res/web/play/index.html res/web/play/smackle.svg res/web/play/menu.ttf; do
+        test -s "$SMACKLEOS_ROOT/$data" || bbfatal "Missing $data"
     done
-    test "$(find "$ZYPEROS_ROOT/res/sounds" -name '*.wav' | wc -l)" -eq 33
-    test "$(find "$ZYPEROS_ROOT/res/shaderdemo/720x720" -name '*.png' | wc -l)" -eq 52
+    test "$(find "$SMACKLEOS_ROOT/res/sounds" -name '*.wav' | wc -l)" -eq 33
+    test "$(find "$SMACKLEOS_ROOT/res/shaderdemo/720x720" -name '*.png' | wc -l)" -eq 52
     test -x ${IMAGE_ROOTFS}/usr/bin/rotate-sleep-check
     test -x ${IMAGE_ROOTFS}/usr/bin/rotate-save-check
     test -x ${IMAGE_ROOTFS}/usr/bin/rotate-ds-check
@@ -549,12 +549,12 @@ do_rotate_smoke() {
     grep -Fq 'pcm "hw:sprdphonesc2730,3"' ${IMAGE_ROOTFS}/etc/asound.conf
     grep -Fxq "profile_pin='${ROTATE_DSP_VBC_SHA256}'" ${IMAGE_ROOTFS}/usr/sbin/rotate-audio
     test -x ${IMAGE_ROOTFS}/usr/sbin/rotate-eq-check
-    grep -qx 'EQ_SLAVE=rotatevol' ${IMAGE_ROOTFS}/mnt/SDCARD/ZyperOS/device.sh
+    grep -qx 'EQ_SLAVE=rotatevol' ${IMAGE_ROOTFS}/mnt/SDCARD/smackleOS/device.sh
     # Its cost limits are shares of a real core, so the ARM64 builder runs it.
     "${IMAGE_ROOTFS}${base_libdir}/ld-linux-aarch64.so.1" \
         --library-path "${IMAGE_ROOTFS}${libdir}:${IMAGE_ROOTFS}${base_libdir}" \
         "${IMAGE_ROOTFS}/usr/libexec/rotate/eq/dsp"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/eq/plugin')} "${IMAGE_ROOTFS}/usr/lib/ladspa/zyperos_eq.so"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/eq/plugin')} "${IMAGE_ROOTFS}/usr/lib/ladspa/smackleos_eq.so"
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/save/statefile')}
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/save/resume')} --integrity >snapshot.log
     grep -Fxq 'PASS snapshot integrity' snapshot.log
@@ -567,7 +567,7 @@ do_rotate_smoke() {
     grep -Fxq 'PASS Rotate standalone pad order' input-check.log
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/pad-check')} >pad-check.log
     grep -Fxq 'PASS Rotate external gamepad' pad-check.log
-    sh "${IMAGE_ROOTFS}/mnt/SDCARD/ZyperOS/eq-port.sh" rotatevol >dac-eq.conf
+    sh "${IMAGE_ROOTFS}/mnt/SDCARD/smackleOS/eq-port.sh" rotatevol >dac-eq.conf
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/dac')} --check "${IMAGE_ROOTFS}/etc/asound.conf" dac-eq.conf >dac-check.log
     grep -Fxq 'PASS Rotate USB audio' dac-check.log
     timeout 10 env ${@qemu_wrapper_cmdline(d, d.getVar('IMAGE_ROOTFS'), [d.getVar('IMAGE_ROOTFS') + d.getVar('libdir'), d.getVar('IMAGE_ROOTFS') + d.getVar('base_libdir')])} \
@@ -587,9 +587,9 @@ do_rotate_smoke() {
     grep -Fq 'own_prefix="org.bluealsa"' "${IMAGE_ROOTFS}/etc/dbus-1/system.d/bluealsa.conf"
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/libexec/rotate/ds/stylus')}
     test -x ${IMAGE_ROOTFS}/usr/sbin/rotate-power
-    test -x ${IMAGE_ROOTFS}${libdir}/zyperos/portroot
-    test -s ${IMAGE_ROOTFS}${libdir}/zyperos/rotate-vmu.py
-    test -s ${IMAGE_ROOTFS}${libdir}/zyperos/rotate-import.py
+    test -x ${IMAGE_ROOTFS}${libdir}/smackleos/portroot
+    test -s ${IMAGE_ROOTFS}${libdir}/smackleos/rotate-vmu.py
+    test -s ${IMAGE_ROOTFS}${libdir}/smackleos/rotate-import.py
     test ! -e "${IMAGE_ROOTFS}/mnt/SDCARD/.userdata/rgrotate/.rotate-imported-v1"
     test -x ${IMAGE_ROOTFS}${sbindir}/rotate-port-check
     # Exercise the installed standalone launcher and the target's CLI with
@@ -597,51 +597,51 @@ do_rotate_smoke() {
     launcher="${IMAGE_ROOTFS}/mnt/SDCARD/Emulators/Flycast/Flycast.sh"
     test -x "$launcher"
     test -x "${IMAGE_ROOTFS}${bindir}/flycast"
-    mkdir -p "$ZYPEROS_CARD/Bios/dc" "$ZYPEROS_CARD/Saves"
-    dd if=/dev/zero of="$ZYPEROS_CARD/Bios/dc/dc_boot.bin" bs=65536 count=32 2>/dev/null
-    echo libretro >"$ZYPEROS_CARD/Bios/dc/dc_nvmem.bin"
-    echo libretro >"$ZYPEROS_CARD/Bios/dc/vmu_save_A1.bin"
-    echo fixture >"$ZYPEROS_ROMS/disc one.chd"
+    mkdir -p "$SMACKLEOS_CARD/Bios/dc" "$SMACKLEOS_CARD/Saves"
+    dd if=/dev/zero of="$SMACKLEOS_CARD/Bios/dc/dc_boot.bin" bs=65536 count=32 2>/dev/null
+    echo libretro >"$SMACKLEOS_CARD/Bios/dc/dc_nvmem.bin"
+    echo libretro >"$SMACKLEOS_CARD/Bios/dc/vmu_save_A1.bin"
+    echo fixture >"$SMACKLEOS_ROMS/disc one.chd"
     printf '%s\n' '#!/bin/sh' '${@qemu_run_binary(d, "${IMAGE_ROOTFS}", "/usr/bin/flycast")} --rotate-check "$@"' >flycast-check
     sed 's|^exec /usr/bin/flycast |exec /bin/sh "$PWD/flycast-check" |' "$launcher" >flycast.sh
     grep -q '^exec /bin/sh ' flycast.sh
-    flash="$ZYPEROS_CARD/Saves/flycast/dc_nvmem.bin"
+    flash="$SMACKLEOS_CARD/Saves/flycast/dc_nvmem.bin"
     test ! -e "$flash"
     for phase in initial relaunch; do
         if [ "$phase" = relaunch ]; then
             dd if=/dev/zero of=standalone.flash bs=65536 count=2 2>/dev/null
             cp standalone.flash "$flash"
         fi
-        BIOS_PATH="$ZYPEROS_CARD/Bios" USERDATA_PATH="$ZYPEROS_USERDATA" SAVES_PATH="$ZYPEROS_CARD/Saves" \
-            bash flycast.sh "$ZYPEROS_ROMS/disc one.chd" >flycast.log
+        BIOS_PATH="$SMACKLEOS_CARD/Bios" USERDATA_PATH="$SMACKLEOS_USERDATA" SAVES_PATH="$SMACKLEOS_CARD/Saves" \
+            bash flycast.sh "$SMACKLEOS_ROMS/disc one.chd" >flycast.log
         grep -Fxq 'PASS Flycast disc, BIOS, VMU and defaults' flycast.log
-        grep -Fxq libretro "$ZYPEROS_CARD/Bios/dc/dc_nvmem.bin"
+        grep -Fxq libretro "$SMACKLEOS_CARD/Bios/dc/dc_nvmem.bin"
         if [ "$phase" = initial ]; then test ! -e "$flash"; else cmp standalone.flash "$flash"; fi
     done
-    grep -Fxq libretro "$ZYPEROS_CARD/Bios/dc/vmu_save_A1.bin"
+    grep -Fxq libretro "$SMACKLEOS_CARD/Bios/dc/vmu_save_A1.bin"
     cores=0
     # Reject the old switch in any core and require positive identification
     # of the fixed switch in all three consumers from mk/core-stamp.sh.
-    sh "${ROTATE_LIBCO_SCAN}" scan "$ZYPEROS_ROOT"/cores/*_libretro.so
+    sh "${ROTATE_LIBCO_SCAN}" scan "$SMACKLEOS_ROOT"/cores/*_libretro.so
     for file in scummvm_libretro.so mupen64plus_next_libretro.so parallel_n64_libretro.so; do
-        sh "${ROTATE_LIBCO_SCAN}" scan "$ZYPEROS_ROOT/cores/$file" > "$file.libco"
+        sh "${ROTATE_LIBCO_SCAN}" scan "$SMACKLEOS_ROOT/cores/$file" > "$file.libco"
         grep -Fxq '  libco  no old co_switch in 1 file(s); 1 with the one that keeps d8-d15' "$file.libco" ||
             bbfatal "Missing corrected libco in $file"
     done
-    for so in "$ZYPEROS_ROOT"/cores/*_libretro.so; do
+    for so in "$SMACKLEOS_ROOT"/cores/*_libretro.so; do
         test -s "$so"
         ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/bin/rotate-core-check')} "$so"
         cores=$(expr "$cores" + 1)
     done
     test "$cores" -eq 38 || bbfatal "Incomplete libretro payload"
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/bin/rotate-picodrive-check')} \
-        "$ZYPEROS_ROOT/cores/picodrive_libretro.so" || bbfatal "PicoDrive options or formats differ"
+        "$SMACKLEOS_ROOT/cores/picodrive_libretro.so" || bbfatal "PicoDrive options or formats differ"
     # Confirm core defaults and actual decompression without owner firmware.
     mkdir opera-empty
     (
         cd opera-empty
         timeout 90 env ${@qemu_wrapper_cmdline(d, d.getVar('IMAGE_ROOTFS'), [d.getVar('IMAGE_ROOTFS') + d.getVar('libdir'), d.getVar('IMAGE_ROOTFS') + d.getVar('base_libdir')])} \
-            "${RECIPE_SYSROOT}/sysroot-only/rotate-handheld/check" "$ZYPEROS_ROOT/cores/opera_libretro.so" opera "$PWD"
+            "${RECIPE_SYSROOT}/sysroot-only/rotate-handheld/check" "$SMACKLEOS_ROOT/cores/opera_libretro.so" opera "$PWD"
     ) >opera.log 2>&1 || { cat opera.log; bbfatal "Opera Boot failed"; }
     grep -Fxq "PASS Opera built-in boot ROM" opera.log || bbfatal "Incomplete Opera Boot check"
     # Exercise only image-provided blueMSX firmware in disposable directories.
@@ -661,7 +661,7 @@ do_rotate_smoke() {
                 missing) rm -r Machines/*" - C-BIOS" ;;
             esac
             timeout 90 env ${@qemu_wrapper_cmdline(d, d.getVar('IMAGE_ROOTFS'), [d.getVar('IMAGE_ROOTFS') + d.getVar('libdir'), d.getVar('IMAGE_ROOTFS') + d.getVar('base_libdir')])} \
-                "${RECIPE_SYSROOT}/sysroot-only/rotate-handheld/msx-check" "$ZYPEROS_ROOT/cores/bluemsx_libretro.so" "$mode"
+                "${RECIPE_SYSROOT}/sysroot-only/rotate-handheld/msx-check" "$SMACKLEOS_ROOT/cores/bluemsx_libretro.so" "$mode"
         ) >"msx-$mode.log" 2>&1 || { cat "msx-$mode.log"; bbfatal "blueMSX failed in $mode"; }
         grep -Fxq "PASS blueMSX $mode" "msx-$mode.log" || bbfatal "Incomplete blueMSX check"
     done
@@ -677,7 +677,7 @@ do_rotate_smoke() {
         (
             cd "test-$mode"
             timeout 120 env ${@qemu_wrapper_cmdline(d, d.getVar('IMAGE_ROOTFS'), [d.getVar('IMAGE_ROOTFS') + d.getVar('libdir'), d.getVar('IMAGE_ROOTFS') + d.getVar('base_libdir')])} \
-                "$probe" "$ZYPEROS_ROOT/cores/${core}_libretro.so" "$mode" "$PWD"
+                "$probe" "$SMACKLEOS_ROOT/cores/${core}_libretro.so" "$mode" "$PWD"
         ) >"$mode.log" 2>&1 || { cat "$mode.log"; bbfatal "Handheld probe failed in $mode"; }
         cat "$mode.log"
         grep -Fxq "PASS $mode state and I/O" "$mode.log" || bbfatal "Incomplete $mode probe"
@@ -698,7 +698,7 @@ do_rotate_smoke() {
     grep -Fxq '  ok   resumed over a changed card: FLAG is 8, a new card, so the game reads it again' psx-control.log
     grep -Fxq 'FAILED' psx-control.log
     timeout 180 env ${@qemu_wrapper_cmdline(d, d.getVar('IMAGE_ROOTFS'), [d.getVar('IMAGE_ROOTFS') + d.getVar('libdir'), d.getVar('IMAGE_ROOTFS') + d.getVar('base_libdir')])} \
-        "$psx/card-check" "$ZYPEROS_ROOT/cores/pcsx_rearmed_libretro.so" "$PWD/psx-saves" "$psx/before.so" >psx.log 2>&1 ||
+        "$psx/card-check" "$SMACKLEOS_ROOT/cores/pcsx_rearmed_libretro.so" "$PWD/psx-saves" "$psx/before.so" >psx.log 2>&1 ||
         { cat psx.log; bbfatal "PlayStation memory-card resume failed"; }
     cat psx.log
     grep -Fxq '  ok   resumed: FLAG is 0, the card the state was made with' psx.log
@@ -740,7 +740,7 @@ do_rotate_smoke() {
         # The Linux ARM64 builder runs the ARM64 JRE child directly.
         timeout -k 5 300 "${IMAGE_ROOTFS}${base_libdir}/ld-linux-aarch64.so.1" \
             --library-path "${IMAGE_ROOTFS}${libdir}:${IMAGE_ROOTFS}${base_libdir}" \
-            "$jtest/check" "$ZYPEROS_ROOT/cores/freej2me_plus_libretro.so" \
+            "$jtest/check" "$SMACKLEOS_ROOT/cores/freej2me_plus_libretro.so" \
             "$PWD/sys" "$PWD/save" "$jtest/KeyProbe.jar" >keypad.log 2>&1
         cat keypad.log
         grep -Fxq 'freej2me-repeat-check: all hold' keypad.log
@@ -759,9 +759,9 @@ do_rotate_smoke() {
     printf x >sega-short/bios_CD_E.bin
     printf x >sega-mixed/bios_CD_U.bin
     cp sega-J/bios_CD_J.bin sega-mixed/
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --rotate-sega-check "$ZYPEROS_ROOT/systems.cfg" || bbfatal "Sega firmware or controller defaults"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --rotate-timing-check "$ZYPEROS_ROOT/systems.cfg" || bbfatal "Per-game timing or frame skip policy"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --rotate-routes "$ZYPEROS_ROOT/systems.cfg" >routes.tsv
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --rotate-sega-check "$SMACKLEOS_ROOT/systems.cfg" || bbfatal "Sega firmware or controller defaults"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --rotate-timing-check "$SMACKLEOS_ROOT/systems.cfg" || bbfatal "Per-game timing or frame skip policy"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --rotate-routes "$SMACKLEOS_ROOT/systems.cfg" >routes.tsv
     cmp routes.tsv "${IMAGE_ROOTFS}/usr/share/rotate/routes.tsv"
     test "$(wc -l < routes.tsv)" -eq 54
     cut -f3 routes.tsv | LC_ALL=C sort -u >folders
@@ -774,51 +774,51 @@ do_rotate_smoke() {
     done
     # Exercise settings creation and recovery in scratch without a network or panel.
     # The launcher keeps .last and .playing beside the executable.
-    cp -a --reflink=auto "$ZYPEROS_ROOT" "$ZYPEROS_CARD/ZyperOS"
-    export ZYPEROS_ROOT="$ZYPEROS_CARD/ZyperOS" ZYPEROS_WEB="$ZYPEROS_CARD/ZyperOS/res/web"
-    export ZYPEROS_FONT="$ZYPEROS_ROOT/menu.ttf"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --rotate-boot
-    test -s "$ZYPEROS_USERDATA/zyperos.db"
-    test -s "$ZYPEROS_SHARED/.zyperos/library.db"
-    grep -Fxq "WIFI='0'" "$ZYPEROS_USERDATA/boot.env"
-    grep -Fxq "BLUETOOTH='0'" "$ZYPEROS_USERDATA/boot.env"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --set wifi=1
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --set bluetooth=1
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --set startup_system=SNES
-    printf 'truncated\n' > "$ZYPEROS_USERDATA/boot.env"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --rotate-boot
-    grep -Fxq "WIFI='1'" "$ZYPEROS_USERDATA/boot.env"
-    grep -Fxq "BLUETOOTH='1'" "$ZYPEROS_USERDATA/boot.env"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --dump >settings
+    cp -a --reflink=auto "$SMACKLEOS_ROOT" "$SMACKLEOS_CARD/smackleOS"
+    export SMACKLEOS_ROOT="$SMACKLEOS_CARD/smackleOS" SMACKLEOS_WEB="$SMACKLEOS_CARD/smackleOS/res/web"
+    export SMACKLEOS_FONT="$SMACKLEOS_ROOT/menu.ttf"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --rotate-boot
+    test -s "$SMACKLEOS_USERDATA/smackleos.db"
+    test -s "$SMACKLEOS_SHARED/.smackleos/library.db"
+    grep -Fxq "WIFI='0'" "$SMACKLEOS_USERDATA/boot.env"
+    grep -Fxq "BLUETOOTH='0'" "$SMACKLEOS_USERDATA/boot.env"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --set wifi=1
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --set bluetooth=1
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --set startup_system=SNES
+    printf 'truncated\n' > "$SMACKLEOS_USERDATA/boot.env"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --rotate-boot
+    grep -Fxq "WIFI='1'" "$SMACKLEOS_USERDATA/boot.env"
+    grep -Fxq "BLUETOOTH='1'" "$SMACKLEOS_USERDATA/boot.env"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --dump >settings
     grep -Eq '^[[:space:]]*startup_system[[:space:]]+SNES$' settings
     grep '^device ' settings
     grep '^library ' settings
-    export ZYPEROS_ROTATE_ALERT_CHECK=1
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --shot "$PWD/frame.png" 2>alert.log || {
+    export SMACKLEOS_ROTATE_ALERT_CHECK=1
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --shot "$PWD/frame.png" 2>alert.log || {
         cat alert.log >&2
         bbfatal "Launcher sleep alert rendering failed"
     }
-    unset ZYPEROS_ROTATE_ALERT_CHECK
+    unset SMACKLEOS_ROTATE_ALERT_CHECK
     grep -Fxq 'PASS Rotate sleep alerts UGDSWM' alert.log || bbfatal "Launcher sleep alert check missing"
     test -s frame.png
     # File names alone exercise indexing. Never start a core in this test.
-    mkdir -p "$ZYPEROS_ROMS/NES" "$ZYPEROS_ROMS/SNES"
-    touch "$ZYPEROS_ROMS/NES/Default.nes" "$ZYPEROS_ROMS/SNES/First.sfc"
-    saved="$ZYPEROS_USERDATA/saved-library"
+    mkdir -p "$SMACKLEOS_ROMS/NES" "$SMACKLEOS_ROMS/SNES"
+    touch "$SMACKLEOS_ROMS/NES/Default.nes" "$SMACKLEOS_ROMS/SNES/First.sfc"
+    saved="$SMACKLEOS_USERDATA/saved-library"
     test ! -e "$saved"
-    export ZYPEROS_ROTATE_LIBRARY_CHECK=1
+    export SMACKLEOS_ROTATE_LIBRARY_CHECK=1
     for pass in cold renamed warm damaged; do
         case "$pass" in
-            renamed) mv "$ZYPEROS_ROMS/SNES/First.sfc" "$ZYPEROS_ROMS/SNES/Second.sfc" ;;
+            renamed) mv "$SMACKLEOS_ROMS/SNES/First.sfc" "$SMACKLEOS_ROMS/SNES/Second.sfc" ;;
             damaged) printf 'truncated\n' >"$saved" ;;
         esac
-        ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --shot "$PWD/$pass.png" 2>"$pass.log" || {
+        ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --shot "$PWD/$pass.png" 2>"$pass.log" || {
             cat "$pass.log" >&2
             bbfatal "Library check failed on $pass"
         }
         test -s "$pass.png"
         grep -Fxq 'rotate startup system: SNES' "$pass.log"
-        grep -Fqx "$(printf 'ZyperOS saved library 3\t%s' "$(cat "$ZYPEROS_ROOT/VERSION")")" "$saved"
+        grep -Fqx "$(printf 'smackleOS saved library 3\t%s' "$(cat "$SMACKLEOS_ROOT/VERSION")")" "$saved"
         grep -Fq "$(printf 'game\tDefault.nes\t')" "$saved"
         case "$pass" in
             cold|damaged) grep -Fq 'saved library: none to use' "$pass.log" ;;
@@ -833,19 +833,19 @@ do_rotate_smoke() {
         if [ "$pass" = renamed ]; then grep -Fq 'saved library: the card changed' "$pass.log"; fi
         if [ "$pass" = warm ]; then grep -Fq 'saved library: the card is as the shelves show it' "$pass.log"; fi
     done
-    printf 'NES\nDefault.nes\n\n' >"$ZYPEROS_ROOT/.last"
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --shot "$PWD/restore.png" 2>restore.log
+    printf 'NES\nDefault.nes\n\n' >"$SMACKLEOS_ROOT/.last"
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --shot "$PWD/restore.png" 2>restore.log
     test -s restore.png
     grep -Fxq 'rotate startup system: NES' restore.log
-    unset ZYPEROS_ROTATE_LIBRARY_CHECK
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/zyperos.elf')} --dump >settings-after
+    unset SMACKLEOS_ROTATE_LIBRARY_CHECK
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --dump >settings-after
     grep -Eq '^[[:space:]]*startup_system[[:space:]]+SNES$' settings-after
-    grep -Fxq "WIFI='1'" "$ZYPEROS_USERDATA/boot.env"
-    grep -Fxq "BLUETOOTH='1'" "$ZYPEROS_USERDATA/boot.env"
+    grep -Fxq "WIFI='1'" "$SMACKLEOS_USERDATA/boot.env"
+    grep -Fxq "BLUETOOTH='1'" "$SMACKLEOS_USERDATA/boot.env"
     # The resident path needs a real KMS connector. Exercise its CLI and
     # dynamic loader without attempting to access a DRM device.
     rc=0
-    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/ZyperOS/diatom')} >cli 2>&1 || rc=$?
+    ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/diatom')} >cli 2>&1 || rc=$?
     test "$rc" = 1 && grep -q 'usage: diatom' cli || bbfatal "Diatom CLI smoke test failed"
 }
 addtask rotate_smoke after do_rootfs before do_image

@@ -1,6 +1,6 @@
 smackleOS contains patches and additions to ZyperOS and is a work based on
 it. The changes were made in December 2026 and adapt it to the Anbernic RG
-Rotate. They are in meta-zyperos. ZyperOS is under the GNU General Public
+Rotate. They are in meta-smackleos. ZyperOS is under the GNU General Public
 License, version 3, in LICENSES/GPL-3.0-only.txt. Diatom is under the Mozilla
 Public License 2.0. The original ZyperOS notice follows unchanged. File paths
 in it refer to the ZyperOS repository.
