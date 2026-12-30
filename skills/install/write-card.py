@@ -28,6 +28,25 @@ class Stop(Exception):
     pass
 
 
+class Bar:
+    """A progress bar in a terminal, a line for every tenth elsewhere."""
+
+    def __init__(self, label):
+        self.label, self.last, self.live = label, -1, sys.stdout.isatty()
+
+    def show(self, share):
+        percent = max(self.last, min(100, int(share * 100)))
+        if percent == self.last:
+            return
+        if self.live:
+            full = percent * 30 // 100
+            print(f"\r  {self.label:<13} [{'#' * full}{'.' * (30 - full)}] {percent:3d}%",
+                  end="\n" if percent == 100 else "", flush=True)
+        elif percent // 10 > self.last // 10:
+            print(f"  {self.label} {percent}%", flush=True)
+        self.last = percent
+
+
 def output(*command):
     return subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout
 
@@ -88,7 +107,7 @@ def describe(card):
 
 
 def check_file(path):
-    print("Checking", path.name, flush=True)
+    bar, total = Bar("Checking file"), path.stat().st_size
     sums = path.with_name("SHA256SUMS")
     if not sums.is_file():
         raise Stop("SHA256SUMS is missing. Download it into the same folder")
@@ -97,6 +116,7 @@ def check_file(path):
     with path.open("rb") as source:
         while data := source.read(STEP):
             digest.update(data)
+            bar.show(source.tell() / total)
     if want.get(path.name) != digest.hexdigest():
         raise Stop(f"{path.name} does not match SHA256SUMS. Download it again")
 
@@ -111,8 +131,10 @@ def release(card):
 
 def write(card, path):
     device = f"/dev/{'r' if MAC else ''}{card['name']}"
-    written, size, shown = hashlib.sha256(), 0, 0
-    with lzma.open(path) as source, open(device, "r+b", buffering=0) as target:
+    written, size = hashlib.sha256(), 0
+    # How far the compressed file has been read is the share of the work done.
+    bar, total = Bar("Writing"), path.stat().st_size
+    with path.open("rb") as packed, lzma.open(packed) as source, open(device, "r+b", buffering=0) as target:
         while data := source.read(STEP):
             if len(data) % 512:
                 raise Stop("the image has an unexpected size")
@@ -121,15 +143,14 @@ def write(card, path):
             view = memoryview(data)
             while view:
                 view = view[target.write(view):]
-            if size - shown >= 256 << 20:
-                shown = size
-                print(f"  {size >> 20} MiB written", flush=True)
+            bar.show(min(0.99, packed.tell() / total))
         if not MAC:
             os.fsync(target.fileno())
     output("sync")
     if not MAC:
         output("blockdev", "--flushbufs", device)
-    print("Reading it back", flush=True)
+    bar.show(1)
+    bar = Bar("Reading back")
     read, left = hashlib.sha256(), size
     with open(device, "rb", buffering=0) as target:
         while left:
@@ -138,6 +159,7 @@ def write(card, path):
                 break
             read.update(data)
             left -= len(data)
+            bar.show(1 - left / size)
     if left or read.digest() != written.digest():
         raise Stop("the card does not hold what was written. Try another card")
 

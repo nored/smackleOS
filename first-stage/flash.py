@@ -46,7 +46,8 @@ PARTS = {
 
 # Stand-in for the USB program. ok: writes land. mirror: a write to the first
 # area also lands in the second. fail: nothing is written. flaky: no handheld
-# at the first try. noisy: two reads of the same data differ.
+# at the first try. silent: no answer at the first try. noisy: two reads of the
+# same data differ. broken: the USB program fails without contact.
 FAKE = r"""
 import pathlib, shutil, sys, time
 mode, args = sys.argv[1], sys.argv[2:]
@@ -54,10 +55,19 @@ flash = {n: pathlib.Path("flash." + n) for n in ("splloader", "splloader_bak")}
 if mode == "flaky" and not pathlib.Path("flaked").exists():
     pathlib.Path("flaked").touch()
     sys.exit("libusb_open_device failed")
+if mode == "broken":
+    sys.exit("broken")
+if mode == "silent" and not pathlib.Path("flaked").exists():
+    pathlib.Path("flaked").touch()
+    sys.exit("usb_send failed : LIBUSB_ERROR_TIMEOUT")
+print("SEND fdl1-dl.bin to 0x5500", flush=True)
 while args:
     word = args.pop(0)
     if word == "write_part":
         name, source = args.pop(0), args.pop(0)
+        for step in range(1, 5):
+            print(f"[{'=' * 10 * step:<40}]{25.0 * step:6.1f}% Speed:  1.00Mb/s", end="\\r", flush=True)
+            time.sleep(0.3)
         if mode != "fail":
             shutil.copy(source, flash[name])
         if mode == "mirror" and name == "splloader":
@@ -75,6 +85,29 @@ time.sleep(3600)
 
 class Stop(Exception):
     pass
+
+
+class NoContact(Stop):
+    """The handheld never received the download loaders, so nothing was written."""
+
+
+class Bar:
+    """A progress bar in a terminal, a line for every tenth elsewhere."""
+
+    def __init__(self, label):
+        self.label, self.last, self.live = label, -1, sys.stdout.isatty()
+
+    def show(self, share):
+        percent = max(self.last, min(100, int(share * 100)))
+        if percent == self.last:
+            return
+        if self.live:
+            full = percent * 30 // 100
+            print(f"\r  {self.label:<13} [{'#' * full}{'.' * (30 - full)}] {percent:3d}%",
+                  end="\n" if percent == 100 else "", flush=True)
+        elif percent // 10 > self.last // 10:
+            print(f"  {self.label} {percent}%", flush=True)
+        self.last = percent
 
 
 def digest(data):
@@ -162,9 +195,18 @@ def session(areas, flash, mode):
         def sizes():
             return [(work/n).stat().st_size if (work/n).exists() else 0 for n in wanted]
 
+        def progress(now):
+            """The share written and the share read. The USB program reports each
+            write in percent. Reads show in the size of their files."""
+            seen = [float(n) for n in re.findall(rb"\]\s*([\d.]+)%", (work/"session").read_bytes())]
+            ended = seen.count(100)
+            writing = (min(2, ended) + (seen[-1] / 100 if seen and seen[-1] < 100 else 0)) / 2
+            return min(1, writing), sum(now[2:]) / (4 * (SIZE - HEAD))
+
         def complete(now):
             return min(now[:2]) >= HEAD and all(n == SIZE - HEAD for n in now[2:])
 
+        told = False
         if not mode:
             print(CONNECT, flush=True)
         while True:
@@ -173,9 +215,19 @@ def session(areas, flash, mode):
                     command + args, cwd=work, stdin=subprocess.PIPE, stdout=log,
                     stderr=log) as run:
                 try:
-                    last, since = None, time.monotonic()
+                    last, since, found = None, time.monotonic(), False
                     while run.poll() is None:
+                        if not found and b"SEND " in (work/"session").read_bytes():
+                            found = True
+                            print(FOUND, flush=True)
+                            bars = Bar("Writing"), Bar("Reading back" if areas else "Reading")
                         now = sizes()
+                        if found:
+                            wrote, read = progress(now)
+                            if areas:
+                                bars[0].show(1 if any(now) else wrote)
+                            if any(now):
+                                bars[1].show(read)
                         if now != last:
                             last, since = now, time.monotonic()
                         if complete(now) and time.monotonic() - since > 4:
@@ -190,15 +242,25 @@ def session(areas, flash, mode):
             text = (work/"session").read_bytes().decode("ascii", "replace")
             if complete(sizes()):
                 break
+            # Without the download loaders in memory the handheld cannot write.
+            contact = "SEND " in text or any(sizes())
+            absent = "libusb_open_device failed" in text
+            silent = not contact and "LIBUSB_ERROR_TIMEOUT" in text
+            if silent and time.monotonic() < until:
+                if not told:
+                    print(NO_ANSWER, flush=True)
+                told = True
+                time.sleep(2)
+                continue
             for line in text.splitlines()[-12:]:
                 print("  LOG", re.sub(r"[^ -~]", "", line))
+            failed = Stop if contact else NoContact
             if "NOT_SUPPORTED" in text or "ERROR_ACCESS" in text:
-                raise Stop("the USB port cannot be opened. " + (
+                raise failed("the USB port cannot be opened. " + (
                     "Install the WinUSB driver, see README.txt" if WINDOWS
                     else "Start this program with sudo"))
-            if (any(sizes()) or "libusb_open_device failed" not in text
-                    or time.monotonic() > until):
-                raise Stop("no complete read")
+            if contact or not absent or time.monotonic() > until:
+                raise failed("no complete read")
             print("No handheld yet, waiting again", flush=True)
             time.sleep(2)
         got = [(work/n).read_bytes() for n in wanted]
@@ -209,10 +271,21 @@ def session(areas, flash, mode):
 
 CONNECT = """
 CONNECT THE HANDHELD NOW
-  1. Unplug it and switch it off (hold Volume Down and Power).
+  1. Unplug it and hold Power until it is off.
   2. Slide the screen open.
   3. Hold Home/Back, the button between the sticks, and plug in the USB cable.
-The screen stays dark. Keep it plugged in until this program has finished.
+This starts the download mode. The screen of the handheld stays completely black.
+That is correct. Watch this window instead. It says HANDHELD FOUND as soon as the
+connection works.
+"""
+
+FOUND = """HANDHELD FOUND. Keep the cable in until this program has finished.
+The screen stays black the whole time."""
+
+NO_ANSWER = """
+The handheld does not answer. Nothing was written.
+Unplug it, hold Power until it is off, and connect it again as described above.
+This program keeps waiting for it.
 """
 
 
@@ -252,6 +325,8 @@ def backup(folder, flash, mode):
 def write(first, second, flash, mode):
     try:
         got = session((first, second), flash, mode)
+    except NoContact as error:
+        raise Stop(f"{error}. Nothing was written") from None
     except (Stop, OSError, subprocess.SubprocessError) as error:
         raise Stop(f"{error}.\nThe write is NOT VERIFIED. Do not start the handheld. "
                    "Run this program again") from None
@@ -304,7 +379,8 @@ def main():
     parser.add_argument("--backup", type=Path,
                         help="folder of the backup, one for each handheld (default: backup)")
     parser.add_argument("--image", type=Path, default=HERE/"rotate-spl.img")
-    parser.add_argument("--simulate", choices=("ok", "mirror", "fail", "flaky", "noisy"),
+    parser.add_argument("--simulate", choices=("ok", "mirror", "fail", "flaky", "silent",
+                                              "noisy", "broken"),
                         help="use a simulated handheld, without USB")
     args = parser.parse_args()
     # A made-up backup must never reach a real handheld.

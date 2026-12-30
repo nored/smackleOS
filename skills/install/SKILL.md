@@ -73,11 +73,15 @@ Needed once per handheld. Skip it if smackleOS already ran on this handheld.
 3. They start the installer: `sh install.sh` in a terminal in the unpacked folder,
    or a double click on `install.bat` on Windows. Linux asks for their password.
 4. They choose `1`. When it says CONNECT THE HANDHELD NOW, they
-   1. unplug the handheld and hold Volume Down and Power until it is off,
+   1. unplug the handheld and hold Power until it is off,
    2. slide the screen open,
    3. hold Home/Back, the button between the sticks, and plug in the cable.
 
-   The screen stays dark. That is normal.
+   The handheld is then in download mode. Its screen stays completely black.
+   Tell them this before they connect, so that they do not think it is broken or
+   press Power. The installer says HANDHELD FOUND when the
+   connection works. It has to be waiting before they connect, because download
+   mode ends quickly on its own.
 5. It saves the original loader in the folder `backup`. Have them unplug the
    handheld and copy that folder to a second place.
 6. They type `WRITE` and connect the handheld the same way once more. The cable
@@ -143,7 +147,7 @@ Wi-Fi is off until they switch it on in the menu.
 | `NOT VERIFIED` or `VERIFY FAILED` | Do not switch the handheld on. Start the installer again from the same folder and choose the same option |
 | Android starts with the card in | The loader is not installed, or the card is not seated. Check the card first, then step 2 |
 | "No system found" with a sad Smackle | The loader works, the card does not. Write the card again |
-| Black screen with the card in | Hold Volume Down and Power until it is off, take the card out and start again. If Android starts, write the card again |
+| Black screen with the card in | Hold Power until it is off, take the card out and start again. If Android starts, write the card again |
 | Nothing starts, with or without a card | Put the original back, see below |
 
 ## Putting the original back

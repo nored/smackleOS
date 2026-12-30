@@ -17,7 +17,11 @@ INSTALL
      macOS     open Terminal, type "sh " with a space, drag install.sh
                into the window and press Enter
      Linux     open a terminal in this folder and run: sh install.sh
-3. Choose 1 and follow the steps. The installer first saves the original
+3. Keep the handheld unplugged until the installer says CONNECT THE HANDHELD
+   NOW. Its download mode ends quickly when no program is waiting for it.
+   In download mode the screen of the handheld stays completely black. That is
+   correct. The installer says HANDHELD FOUND when the connection works.
+   Choose 1 and follow the steps. The installer first saves the original
    loader in the folder "backup". Then you unplug the handheld, type WRITE and
    connect it once more.
 4. Wait for "DONE AND VERIFIED".
@@ -31,7 +35,9 @@ WINDOWS DRIVER, ONCE
 1. Download Zadig from https://zadig.akeo.ie and start it.
 2. Choose Options, List All Devices.
 3. Switch the handheld off, slide the screen open, hold Home/Back (the button
-   between the sticks) and plug in the USB cable.
+   between the sticks) and plug in the USB cable. The screen stays completely
+   black. Zadig then lists the handheld. If it is gone from the list, connect it
+   again in the same way.
 4. Select the device with the USB ID 1782 4D00, choose WinUSB and install it.
    Do not change any other device.
 5. Unplug the handheld.
@@ -46,7 +52,7 @@ chip.
 
 IF SOMETHING STOPS
 
-Unplug the handheld, hold Volume Down and Power until it is off, and start the
+Unplug the handheld, hold Power until it is off, and start the
 installer again. It keeps using the backup it already made.
 
 
