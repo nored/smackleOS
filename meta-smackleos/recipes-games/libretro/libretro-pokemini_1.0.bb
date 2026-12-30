@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "pokemini"
 LICENSE = "GPL-3.0-or-later & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/pokemini.notice;md5=b283d76f2141bb7ffa281e642b6c2dab"

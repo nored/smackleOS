@@ -1,4 +1,4 @@
-# v1.4.1 and the recursive selection in smackleOS mk/build-tic80.sh.
+# v1.4.1 and the recursive selection in ZyperOS mk/build-tic80.sh.
 SRC_URI += "https://codeload.github.com/nesbox/TIC-80/tar.gz/b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9;downloadfilename=libretro-tic80-b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9.tar.gz;name=tic80"
 SRC_URI[tic80.sha256sum] = "d5d95c1e591602ce9574d363fadaab60cc5433e368c07a1745a288040c21e569"
 S = "${WORKDIR}/TIC-80-b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9"

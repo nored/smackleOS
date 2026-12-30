@@ -1,4 +1,4 @@
-# smackleOS mk/build-scummvm.sh
+# ZyperOS mk/build-scummvm.sh
 CORE_ID = "scummvm"
 LICENSE = "GPL-3.0-or-later"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/scummvm.notice;md5=aa2c76c13789ed9f695cd79df4b4a6c1"

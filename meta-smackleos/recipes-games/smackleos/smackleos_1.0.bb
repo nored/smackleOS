@@ -86,7 +86,7 @@ do_configure:append() {
     ${PYTHON} tools/i18n.py
     cp res/web/i18n/*.js ${WORKDIR}/zyperos-ui/res/web/i18n/
 }
-# Pinned smackleOS Makefile version. Also keys the saved-library format.
+# Pinned ZyperOS Makefile version. Also keys the saved-library format.
 ROTATE_UI_VERSION = "1.1.2-rotate"
 do_compile() {
     # Writes the header for the ScreenScraper developer login, empty here. The

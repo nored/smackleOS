@@ -1,4 +1,4 @@
-# smackleOS mk/build-small-cores.sh
+# ZyperOS mk/build-small-cores.sh
 CORE_ID = "mednafen_supergrafx"
 LICENSE = "GPL-2.0-only & MIT & BSD-3-Clause"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/mednafen_supergrafx.notice;md5=a922646278bd4ddf3678c5dfefd783ed"

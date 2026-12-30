@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "mame2003_plus"
 LICENSE = "LicenseRef-mame2003-plus-noncommercial & MIT & BSD-2-Clause & BSD-3-Clause & Zlib & PD"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/mame2003_plus.notice;md5=b913b7b6e4991c513753f9197179c97f"

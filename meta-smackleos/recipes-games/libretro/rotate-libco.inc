@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# smackleOS mk/core-stamp.sh SHARED. This is a whole-file replacement
+# ZyperOS mk/core-stamp.sh SHARED. This is a whole-file replacement
 # with two known input hashes. Parallel's old file differs from the diff.
 SRC_URI += "file://libco"
 ROTATE_LIBCO_PATH ?= "${S}/libretro-common/libco/aarch64.c"

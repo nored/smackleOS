@@ -15,7 +15,7 @@
 
 static volatile sig_atomic_t transfer;
 
-// Same contract as smackleOS wdog.c and plastron's hwdog. The launcher
+// Same contract as ZyperOS wdog.c and plastron's hwdog. The launcher
 // removes this file on handoff. Ports and startup have no heartbeat.
 #define BEAT_PATH "/run/smackleos-heartbeat"
 #define BEAT_SECONDS 150

@@ -1,4 +1,4 @@
-# smackleOS mk/build-pcsx-rearmed.sh
+# ZyperOS mk/build-pcsx-rearmed.sh
 CORE_ID = "pcsx_rearmed"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/pcsx_rearmed.notice;md5=e3c6614cb89dd07a1c1d4ee0820f69c2"

@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "snes9x2010"
 LICENSE = "LicenseRef-snes9x2010-noncommercial & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/snes9x2010.notice;md5=e6cac71d3f3f3bb01145ad92ff81505f"

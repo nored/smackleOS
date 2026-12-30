@@ -1,4 +1,4 @@
-# smackleOS mk/build-fake08.sh
+# ZyperOS mk/build-fake08.sh
 CORE_ID = "fake08"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/fake08.notice;md5=892f45fdfa0a162edbfa8dc71e63e53b"

@@ -1,4 +1,4 @@
-# smackleOS mk/build-small-cores.sh
+# ZyperOS mk/build-small-cores.sh
 CORE_ID = "snes9x"
 LICENSE = "LicenseRef-snes9x-noncommercial"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/snes9x.notice;md5=3e1445ec93e58a72bcf209ff1b5dedaf"

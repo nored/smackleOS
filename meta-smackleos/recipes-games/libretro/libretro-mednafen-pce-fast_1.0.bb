@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "mednafen_pce_fast"
 LICENSE = "GPL-2.0-only & BSD-3-Clause & MIT & Zlib"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/mednafen_pce_fast.notice;md5=a0ffc061ec71bd571123b63b816e3d5e"

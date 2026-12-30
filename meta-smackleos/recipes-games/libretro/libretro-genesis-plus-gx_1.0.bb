@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "genesis_plus_gx"
 LICENSE = "LicenseRef-genesis-plus-gx-noncommercial & LGPL-2.1-or-later & MIT & BSD-3-Clause & CC0-1.0 & PD"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/genesis_plus_gx.notice;md5=f1551f988863c8655714b5cc9f5050b0"

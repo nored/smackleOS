@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "handy"
 LICENSE = "Zlib & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/handy.notice;md5=9a7508f790903a6df32ae9b61357dc3b"

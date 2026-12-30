@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "fbneo"
 LICENSE = "LicenseRef-fbneo-noncommercial & MIT & BSD-3-Clause & OFL-1.1 & PD"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/fbneo.notice;md5=7cccb61a3d0d31af9eace321131fd243"

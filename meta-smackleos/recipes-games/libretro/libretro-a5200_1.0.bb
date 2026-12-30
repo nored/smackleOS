@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "a5200"
 LICENSE = "GPL-2.0-only & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/a5200.notice;md5=582e08ce66bb6b116499ebf7dc56d9cc"

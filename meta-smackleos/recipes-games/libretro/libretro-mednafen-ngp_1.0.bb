@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "mednafen_ngp"
 LICENSE = "GPL-2.0-only & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/mednafen_ngp.notice;md5=ad52f8f4054181999c04bcadb1df8864"

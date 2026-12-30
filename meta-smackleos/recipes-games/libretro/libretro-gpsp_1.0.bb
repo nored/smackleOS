@@ -1,4 +1,4 @@
-# smackleOS mk/build-small-cores.sh
+# ZyperOS mk/build-small-cores.sh
 CORE_ID = "gpsp"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/gpsp.notice;md5=700b8758e88d61cfd65b7cee830330a6"

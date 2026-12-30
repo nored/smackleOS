@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "gw"
 LICENSE = "Zlib & MIT & bzip2-1.0.6"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/gw.notice;md5=708193e698c915bd0c3904ed7c056bf4"

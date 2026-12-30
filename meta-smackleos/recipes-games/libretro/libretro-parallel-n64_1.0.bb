@@ -1,4 +1,4 @@
-# smackleOS mk/build-parallel-n64.sh
+# ZyperOS mk/build-parallel-n64.sh
 CORE_ID = "parallel_n64"
 LICENSE = "GPL-2.0-only & MIT & GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/parallel_n64.notice;md5=6c2d132f584a68c3af77382e90953af4"

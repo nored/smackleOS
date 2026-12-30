@@ -1,4 +1,4 @@
-# smackleOS mk/build-flycast2021.sh
+# ZyperOS mk/build-flycast2021.sh
 CORE_ID = "flycast2021"
 LICENSE = "GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/flycast2021.notice;md5=36f6eee02720009b388595b4cc6b93db"

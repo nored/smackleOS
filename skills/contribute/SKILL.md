@@ -1,6 +1,6 @@
 ---
 name: contribute-to-rotate-linux
-description: Work on smackleOS, the Yocto system for the Anbernic RG Rotate (Unisoc T618, UMS512). Use for kernel, device tree, power, sleep, sound, input, smackleOS, Diatom or emulator changes in this repository, for hardware tests on the handheld, and for preparing a pull request.
+description: Work on smackleOS, the Yocto system for the Anbernic RG Rotate (Unisoc T618, UMS512). Use for kernel, device tree, power, sleep, sound, input, the menu, Diatom or emulator changes in this repository, for hardware tests on the handheld, and for preparing a pull request.
 ---
 
 # Contributing to smackleOS
@@ -65,7 +65,7 @@ pin, supply or address, update the matching check.
 The recipe pins the upstream commit and lists the patches in order. Apply them to
 that commit before you write a new one. `patchdir=` marks patches for a second
 source tree. Keep the upstream copyright lines and [NOTICE](../../NOTICE). The
-smackleOS name, logo and mascot are trademarks and must not be used for new
+ZyperOS name, logo and mascot are trademarks and must not be used for new
 branding.
 
 The source keeps the names that ZyperOS uses, and so do the patches in

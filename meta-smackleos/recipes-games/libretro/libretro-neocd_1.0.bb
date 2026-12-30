@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "neocd"
 LICENSE = "LGPL-3.0-only & MIT & LicenseRef-neocd-z80-noncommercial"
 NO_GENERIC_LICENSE[LicenseRef-neocd-z80-noncommercial] = "Z80-NOTICE"

@@ -1,4 +1,4 @@
-# smackleOS mk/build-small-cores.sh
+# ZyperOS mk/build-small-cores.sh
 CORE_ID = "prboom"
 LICENSE = "GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/prboom.notice;md5=99d06f8cf68528ffa1ad8732d7bacca8"

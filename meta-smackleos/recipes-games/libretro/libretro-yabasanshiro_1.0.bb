@@ -1,4 +1,4 @@
-# smackleOS mk/build-yabasanshiro.sh
+# ZyperOS mk/build-yabasanshiro.sh
 CORE_ID = "yabasanshiro"
 LICENSE = "GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/yabasanshiro.notice;md5=e58fbab67bad857410a129ab70adb5c2"
@@ -23,7 +23,7 @@ CORE_OBJECTS = "yabause/src/sh2_dynarec_devmiyax/dynalib_arm64.s.o yabause/src/s
 require rotate-disc.inc
 
 # Exercise the patched ISOCD reader and bundled codecs with the same source
-# list as smackleOS mk/build-yabasanshiro.sh. Nothing from this check ships.
+# list as ZyperOS mk/build-yabasanshiro.sh. Nothing from this check ships.
 require rotate-disc-tests.inc
 inherit qemu
 DEPENDS += "qemu-native"

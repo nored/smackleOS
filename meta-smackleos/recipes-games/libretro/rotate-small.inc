@@ -1,4 +1,4 @@
-# The eight recipes from smackleOS mk/build-small-cores.sh.
+# The eight recipes from ZyperOS mk/build-small-cores.sh.
 require rotate-archive.inc
 
 # Keep ordinary flags in the environment. These Makefiles append to them,

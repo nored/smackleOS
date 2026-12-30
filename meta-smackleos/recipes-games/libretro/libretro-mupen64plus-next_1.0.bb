@@ -1,4 +1,4 @@
-# smackleOS mk/build-mupen64plus-next.sh
+# ZyperOS mk/build-mupen64plus-next.sh
 CORE_ID = "mupen64plus_next"
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/mupen64plus_next.notice;md5=91ce088450f253143f2b13f216dcc7dc"

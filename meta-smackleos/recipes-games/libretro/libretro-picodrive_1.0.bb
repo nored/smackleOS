@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "picodrive"
 CORE_REPO = "libretro/picodrive"
 SRCREV = "1890c2932234c9d30f4cd3851d02228baae8f09e"

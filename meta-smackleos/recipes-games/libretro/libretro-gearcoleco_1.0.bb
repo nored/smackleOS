@@ -1,4 +1,4 @@
-# smackleOS mk/build-small-cores.sh
+# ZyperOS mk/build-small-cores.sh
 CORE_ID = "gearcoleco"
 LICENSE = "GPL-3.0-only"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/gearcoleco.notice;md5=f0d1e7918082d4493515fed27b4e2a8d"

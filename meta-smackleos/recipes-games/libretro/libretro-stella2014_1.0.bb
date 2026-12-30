@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "stella2014"
 LICENSE = "GPL-2.0-only & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/stella2014.notice;md5=b5398f99ab8c178b4df4183492791e6a"

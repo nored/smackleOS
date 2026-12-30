@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "fceumm"
 LICENSE = "GPL-2.0-or-later & LGPL-2.1-or-later & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/fceumm.notice;md5=7af74ac18a0c56cf913accdf499c725f"

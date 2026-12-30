@@ -1,4 +1,4 @@
-# smackleOS mk/build-dsperate.sh. Keep wrapper and emulator pins independent.
+# ZyperOS mk/build-dsperate.sh. Keep wrapper and emulator pins independent.
 CORE_ID = "dsperate"
 LICENSE = "GPL-3.0-or-later"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/dsperate.notice;md5=bcfae9e7feff91dcee868a2bf7d8a728"

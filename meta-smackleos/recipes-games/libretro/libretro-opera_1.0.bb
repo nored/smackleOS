@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "opera"
 LICENSE = "LicenseRef-opera-noncommercial & LGPL-2.1-only & GPL-2.0-only & MIT & MIT-0"
 NO_GENERIC_LICENSE[LicenseRef-opera-noncommercial] = "FREEDO-NOTICE"

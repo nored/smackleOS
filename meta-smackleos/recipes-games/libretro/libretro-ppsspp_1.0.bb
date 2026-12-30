@@ -1,4 +1,4 @@
-# smackleOS mk/build-ppsspp.sh
+# ZyperOS mk/build-ppsspp.sh
 CORE_ID = "ppsspp"
 LICENSE = "GPL-2.0-or-later"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/ppsspp.notice;md5=ed2a7d2b6efeb72acd6e88cad9299aaf"

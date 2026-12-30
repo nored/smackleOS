@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
+# ZyperOS mk/fetch-vendor.sh and THIRD-PARTY-LICENSES.md
 CORE_ID = "bluemsx"
 LICENSE = "GPL-2.0-only & BSD-2-Clause & MIT & Zlib & LicenseRef-blueMSX-V9938 & LicenseRef-blueMSX-databases"
 NO_GENERIC_LICENSE[LicenseRef-blueMSX-V9938] = "V9938-NOTICE"

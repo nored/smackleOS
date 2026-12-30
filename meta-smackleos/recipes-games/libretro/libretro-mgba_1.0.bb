@@ -1,4 +1,4 @@
-# smackleOS mk/build-mgba-bridge.sh
+# ZyperOS mk/build-mgba-bridge.sh
 CORE_ID = "mgba"
 LICENSE = "MPL-2.0"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/mgba.notice;md5=e28e0fdab145829815a8c0cf2f20d7d1"

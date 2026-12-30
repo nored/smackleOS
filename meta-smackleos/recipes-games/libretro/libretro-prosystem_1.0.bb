@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "prosystem"
 LICENSE = "GPL-2.0-only & Zlib & MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/prosystem.notice;md5=014e85bdbd8efa793b769c8046f2ab95"

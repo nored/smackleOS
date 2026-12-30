@@ -1,4 +1,4 @@
-# smackleOS mk/build-tic80.sh
+# ZyperOS mk/build-tic80.sh
 CORE_ID = "tic80"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/tic80.notice;md5=809c19bd854bd31c6922c7cd8d886d8d"

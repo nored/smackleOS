@@ -1,4 +1,4 @@
-# smackleOS mk/fetch-vendor.sh
+# ZyperOS mk/fetch-vendor.sh
 CORE_ID = "mednafen_wswan"
 LICENSE = "GPL-2.0-only & MIT & LicenseRef-v30mz"
 NO_GENERIC_LICENSE[LicenseRef-v30mz] = "V30MZ-NOTICE"

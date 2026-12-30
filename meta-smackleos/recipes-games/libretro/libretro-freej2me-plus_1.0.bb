@@ -1,4 +1,4 @@
-# smackleOS mk/build-freej2me.sh
+# ZyperOS mk/build-freej2me.sh
 CORE_ID = "freej2me_plus"
 LICENSE = "GPL-3.0-only & GPL-2.0-with-classpath-exception & BitstreamVera"
 LIC_FILES_CHKSUM = "file://${WORKDIR}/freej2me_plus.notice;md5=bf879f608cbd4c41035a4864b6e06615"
