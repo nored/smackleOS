@@ -1,0 +1,225 @@
+Answer PokeDaisy's own requests: fast forward from its quick menu, the shelf
+its other games are on, a folder for its states, and the cheats, raised odds
+and restarts that achievements have to know about.
+Upstream-Status: Inappropriate [smackleOS core set]
+
+--- a/diatom/src/cheevos.c
++++ b/diatom/src/cheevos.c
+@@ -92,8 +92,11 @@
+ 
+ static void pending_drop(void);
+ 
++static bool g_core_cheats, g_core_odds;
++
+ void diatom_cheevos_reset(void)
+ {
++	g_core_cheats = g_core_odds = false;
+ 	memset(g_desc, 0, sizeof g_desc);
+ 	memset(g_span, 0, sizeof g_span);
+ 	g_ndesc = 0;
+@@ -982,10 +985,14 @@
+ static bool g_paused_cheats;
+ 
+ void diatom_cheevos_pause(bool on) { g_paused_cheats = on; }
++void diatom_cheevos_core_cheats(bool on) { if (on) g_core_cheats = true; }
++void diatom_cheevos_core_odds(bool on) { g_core_odds = on; }
+ 
++static bool paused(void) { return g_paused_cheats || g_core_cheats || g_core_odds; }
++
+ void diatom_cheevos_frame(void)
+ {
+-	if (g_paused_cheats) return;
++	if (paused()) return;
+ 	/* Both guards matter. Without a set there is nothing to do; without
+ 	 * memory, every peek returns zero and the runtime would happily conclude
+ 	 * things about a console that is not there. Between them, a core that
+@@ -1015,7 +1022,7 @@
+ 	diatom_proto_send("CHEEVOS\tconsole=%u\tcount=%d\tunlocked=%d"
+ 	                  "\tmemory=%zu\tspans=%d%s",
+ 	                  g_console, g_nloaded, g_nfired, g_mapped, g_nspan,
+-	                  g_paused_cheats ? "\tpaused=cheats" : "");
++	                  paused() ? "\tpaused=cheats" : "");
+ 
+ 	for (i = 0; i < n; i++) {
+ 		const rc_runtime_trigger_t *rt = &g_rt.triggers[i];
+--- a/diatom/src/cheevos.h
++++ b/diatom/src/cheevos.h
+@@ -111,6 +111,12 @@
+  * CHEEVOS says paused=cheats while it holds. The set stays loaded. */
+ void diatom_cheevos_pause(bool on);
+ 
++/* The same, said by a core that changes its game itself (PokeDaisy): cheats it
++ * runs stop achievements until the next game, as the launcher's do, and raised
++ * odds while they are raised. Forgotten at the next load. */
++void diatom_cheevos_core_cheats(bool on);
++void diatom_cheevos_core_odds(bool on);
++
+ /* Forget hit counts and deltas without forgetting the set: a Reset, and a
+  * state that carries no progress of its own (one written before progress was
+  * kept, or with no set running). */
+--- a/diatom/src/core.c
++++ b/diatom/src/core.c
+@@ -644,6 +644,7 @@
+ 	/* Same reason, one declaration further: forget the last game's pixel
+ 	 * format so this load's silence can be told from its agreement. */
+ 	diatom_env_pixfmt_begin();
++	diatom_env_game(rom_path);
+ 	/* And its rotation: a vertical arcade game turned, the next one upright. */
+ 	diatom_env_rotation_begin();
+ 	/* And its cartridge's clock: none until this game's header says so */
+--- a/diatom/src/diatom.h
++++ b/diatom/src/diatom.h
+@@ -268,6 +268,10 @@
+  * shown; and whether a core's own sound thread may be held for the speaker
+  * (false while the core ends its threads, RetroArch's clear-waits). */
+ bool diatom_fast_forwarding(void);
++/* A core's own switch for it (PokeDaisy's quick menu), at the next turn */
++void diatom_fast_forward(bool on);
++/* The game about to be loaded, for a core that looks through its shelf */
++void diatom_env_game(const char *rom_path);
+ void diatom_audio_hold_waits(bool hold);
+ 
+ /* options.c - what a core can be configured with, and what it currently is.
+--- a/diatom/src/env.c
++++ b/diatom/src/env.c
+@@ -11,11 +11,13 @@
+  * Declining is a legitimate answer and cores handle it. Everything not listed
+  * here returns false deliberately.
+  */
++#include <errno.h>
+ #include <pthread.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ 
+ #include "cheevos.h"
+ #include "diatom.h"
+@@ -38,13 +40,6 @@
+  * holding. flycast2021 calls it at unload without checking it got one. */
+ #define RA_GET_CLEAR_ALL_THREAD_WAITS_CB (3 | 0x800000)
+ 
+-static bool clear_thread_waits(unsigned clear, void *data)
+-{
+-	(void)data;
+-	diatom_audio_hold_waits(clear == 0);
+-	return true;
+-}
+-
+ static void capture_descriptors(const struct retro_input_descriptor *d);
+ 
+ static diatom_policy    *g_policy;
+@@ -64,6 +59,75 @@
+ static struct retro_game_info_ext g_ext;
+ static bool              g_ext_on;
+ 
++/* PokeDaisy's own, from its linux/pd_env.h, answered to its cores alone: the
++ * numbers are private, and another core's could mean anything. The ones left
++ * out are declined on purpose. They hand the frontend the volume, the screen
++ * and the settings, which are the launcher's here, and a declined one leaves
++ * the core drawing for itself. */
++#define PD_SET_FAST_FORWARD     0x20001
++#define PD_SET_CHEATS_ACTIVE    0x20014
++#define PD_SET_SHINY_ODDS_ACTIVE 0x20019
++#define PD_GET_ROMS_DIR         0x2001D
++#define PD_RESTARTED            0x20024
++#define PD_GET_STATES_DIR       0x20027
++static bool g_pokedaisy;
++/* The shelf the game is from, <card>/Roms/GBA, "" for a game from elsewhere */
++static char g_shelf_dir[4096];
++
++void diatom_env_game(const char *rom_path)
++{
++	const char *at = NULL, *p = rom_path, *end;
++
++	g_shelf_dir[0] = '\0';
++	while (p && (p = strstr(p, "/Roms/"))) at = p++;
++	end = at ? strchr(at + 6, '/') : NULL;
++	if (end && (size_t)(end - rom_path) < sizeof g_shelf_dir)
++		snprintf(g_shelf_dir, sizeof g_shelf_dir, "%.*s", (int)(end - rom_path), rom_path);
++}
++
++static bool pokedaisy_env(unsigned cmd, void *data)
++{
++	static char states[4096];
++
++	switch (cmd) {
++	case PD_SET_FAST_FORWARD:
++		if (data) diatom_fast_forward(*(const bool *)data);
++		return true;
++	case PD_SET_CHEATS_ACTIVE:
++		if (data) diatom_cheevos_core_cheats(*(const bool *)data);
++		return true;
++	case PD_SET_SHINY_ODDS_ACTIVE:
++		if (data) diatom_cheevos_core_odds(*(const bool *)data);
++		return true;
++	case PD_RESTARTED:
++		/* Its own restart and its own states: as a Reset here, and as a
++		 * state that carries no progress */
++		diatom_cheevos_runtime_reset();
++		return true;
++	case PD_GET_ROMS_DIR:
++		if (!data || !g_shelf_dir[0]) return false;
++		*(const char **)data = g_shelf_dir;
++		return true;
++	case PD_GET_STATES_DIR:
++		/* Beside its settings, which it has made the folder of by now.
++		 * Unanswered, it writes to a folder of its own on the card */
++		if (!data || !g_policy->save_dir ||
++		    snprintf(states, sizeof states, "%s/pokedaisy/states", g_policy->save_dir) >= (int)sizeof states)
++			return false;
++		if (mkdir(states, 0777) && errno != EEXIST) return false;
++		*(const char **)data = states;
++		return true;
++	}
++	return false;
++}
++
++static bool clear_thread_waits(unsigned clear, void *data)
++{
++	(void)data;
++	diatom_audio_hold_waits(clear == 0);
++	return true;
++}
++
+ /* RETRO_ENVIRONMENT_SHUTDOWN since the game started: see env_cb */
+ static bool g_core_quit;
+ 
+@@ -771,6 +835,7 @@
+ 		return diatom_mic_interface(data);
+ 
+ 	default:
++		if (g_pokedaisy && pokedaisy_env(cmd, data)) return true;
+ 		/* Declined on purpose: the 17 commands the inventory found cores
+ 		 * asking for and shrugging off when refused, and anything new. */
+ 		return false;
+@@ -1586,6 +1651,14 @@
+ 	/* The last core's, and never this one's: a core that wants it hands it
+ 	 * over again as it loads the game (mGBA does, in retro_load_game). */
+ 	g_frame_status = NULL;
++
++	{
++		struct retro_system_info si;
++
++		memset(&si, 0, sizeof si);
++		c->get_system_info(&si);
++		g_pokedaisy = si.library_name && !strncmp(si.library_name, "PokeDaisy", 9);
++	}
+ 
+ 	/* Bind the option table BEFORE set_environment: a core declares its
+ 	 * options from inside that call, and they must land in its own table. */
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -1515,6 +1515,11 @@
+ 	return g_speed_ix > 0;
+ }
+ 
++void diatom_fast_forward(bool on)
++{
++	if (on != diatom_fast_forwarding()) g_ffwd_set = on;
++}
++
+ /* A Super Game Boy's clock is the SNES's, 2.4% faster than a Game Boy's, and
+  * mGBA, running an SGB-flagged game as one (in the GBC folder, where the model
+  * is left to autodetect), announces the SGB's frame rate and the plain Game

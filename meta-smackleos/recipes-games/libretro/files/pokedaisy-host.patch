@@ -1,0 +1,161 @@
+Look for the GBA games PokeDaisy takes its looks from in zipped files and in
+the folders below the running game's, say so when the core itself takes the
+game back, and follow the frontend's own fast-forward buttons.
+Upstream-Status: Pending
+
+--- a/libretro/armgba/CMakeLists.txt
++++ b/libretro/armgba/CMakeLists.txt
+@@ -89,7 +89,7 @@
+ add_library(pokedaisy_gba_libretro SHARED ${AG_GLUE}
+   ${PD}/pd_libretro.c ${PD}/pd_flight_area.c ${PD}/pd_ffmusic_common.c ${PD}/../3ds/host/pd_rom_options.c ${PD}/../3ds/host/pd_items.c ${PD}/pd_lr_mem_agba.c ${PD}/pd_agba_view.c ${PD}/pd_agba_call.c ${PD}/pd_agba_cheats.c ${APP}/pk_wide.c ${APP}/pk_flight.c ${PD}/../linux/fly.c ${PD}/../linux/flight.c ${PD}/../linux/flash.c ${PD}/../linux/field_items.c ${PD}/../linux/game_save.c ${PD}/pd_agba_gb_stub.c ${PD}/pd_agba_stubs.c ${PD_CORE}
+   ${PD}/../linux/hud.c ${PD}/../linux/quick_menu.c ${PD}/../linux/wild.c
+-  ${PD}/../linux/side_bars.c ${PD}/../linux/kit_files.c ${PD}/../linux/cover_png.c ${PD}/../third_party/zlib/contrib/puff/puff.c)
++  ${PD}/../linux/rom_zip.c ${PD}/../linux/shared_save.c ${PD}/../linux/side_bars.c ${PD}/../linux/kit_files.c ${PD}/../linux/cover_png.c ${PD}/../third_party/zlib/contrib/puff/puff.c)
+ set_source_files_properties(${PD}/../third_party/zlib/contrib/puff/puff.c PROPERTIES COMPILE_OPTIONS -w)
+ set_source_files_properties(${PD}/pd_libretro.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-function")
+ # pk_wide.c is the app's own file, written against mGBA's headers: shim/ gives it the view's types under mGBA's names.
+--- a/libretro/pd_libretro.c
++++ b/libretro/pd_libretro.c
+@@ -25,6 +25,9 @@
+ #include "pd_blocked.h"
+ #include "polished_action_data.h"
+ #include "hud.h"
++#ifdef PD_ARMGBA
++#include "../linux/rom_zip.h"
++#endif
+ #include "pd_env.h"
+ #include "pd_version.h"
+ #include "pd_guide.h"
+@@ -365,6 +368,11 @@
+   }
+   free(data);
+   return ok;
++}
++// The game went back by the core's own doing: the host's achievements count from here.
++static void host_went_back(void) {
++  if (realEnv)
++    realEnv(PD_ENV_RESTARTED, NULL);
+ }
+ static bool state_load_path(const char *path) {
+   FILE *f = fopen(path, "rb");
+@@ -379,6 +387,8 @@
+   if (ok)
+     ok = retro_unserialize(data, (size_t)size);
+   free(data);
++  if (ok)
++    host_went_back();
+   return ok;
+ }
+ static void state_thumb_write(int slot, const char *path); // the STATES slots, below
+@@ -5005,7 +5015,33 @@
+   unsigned whole; // the heroes it has whole: the 3DS remembers them, here every start may look again
+   if (pd_look_kept(pdDir) != 0xFFu)
+     pd_look_keep_rom(rom, size, pdDir, &whole);
++}
++
++#ifdef PD_ARMGBA
++// A zipped ROM into memory, as big as a GBA cartridge gets; it ends early when the game closes.
++struct follow_zip {
++  uint8_t *bytes;
++  size_t got;
++};
++static bool follow_zip_take(void *user, const void *data, size_t n) {
++  struct follow_zip *z = user;
++  if (pd_romart_stop || n > 0x2000000 - z->got)
++    return false;
++  memcpy(z->bytes + z->got, data, n);
++  z->got += n;
++  return true;
++}
++// A zipped GBA ROM: its header first, all of it only when it is a source.
++static void follow_zipped(const char *path) {
++  char head[0xB0];
++  if (rom_head(path, head, sizeof head) != sizeof head || pd_look_engine(head + 0xAC) == PD_LOOK_NONE)
++    return;
++  struct follow_zip z = {malloc(0x2000000), 0};
++  if (z.bytes && rom_read(path, follow_zip_take, &z) && z.got >= 0x800000)
++    follow_keep(z.bytes, z.got);
++  free(z.bytes);
+ }
++#endif
+ 
+ // The GBA ROMs in [folder] (and its folders, [depth] more levels), each read once (by name, size and time); true once every
+ // source is kept. Everything looked for comes from a game with one of the main games' codes (the hacks keep theirs), so any
+@@ -5032,15 +5068,22 @@
+ #ifdef _WIN32
+     if (!dot || _stricmp(dot, ".gba"))
+ #else
+-    if (!dot || strcasecmp(dot, ".gba"))
++    if (!dot || (strcasecmp(dot, ".gba") && strcasecmp(dot, ".zip")))
+ #endif
+       continue;
+-    if (!strcmp(path, pdGamePath) || st.st_size < 0x800000 || st.st_size > 0x2000000)
++    const bool zipped = !strcasecmp(dot, ".zip");
++    if (!strcmp(path, pdGamePath) || (!zipped && st.st_size < 0x800000) || st.st_size > 0x2000000)
+       continue;
+     follow_id(id, sizeof id, e->d_name, &st);
+     if (follow_listed(seen, id))
+       continue;
+-    FILE *f = fopen(path, "rb");
++#ifdef PD_ARMGBA
++    if (zipped) {
++      follow_zipped(path);
++      all = follow_all_kept();
++    }
++#endif
++    FILE *f = zipped ? NULL : fopen(path, "rb");
+     char head[0xB0];
+     if (f && fread(head, 1, sizeof head, f) == sizeof head && pd_look_engine(head + 0xAC) != PD_LOOK_NONE) {
+       uint8_t *bytes = malloc((size_t)st.st_size);
+@@ -5098,8 +5141,9 @@
+     }
+     free(seen);
+   }
++  // A game right in the ROMs folder: its folders are looked through from here.
+   if (!all && slash)
+-    all = follow_scan_dir(folder, sep, list, 0);
++    all = follow_scan_dir(folder, sep, list, strcmp(followRomsDir, folder) ? 0 : 4);
+   if (!all && followRomsDir[0] && (!slash || strcmp(followRomsDir, folder)))
+     follow_scan_dir(followRomsDir, sep, list, 4);
+   followScanDone = 1;
+@@ -5760,6 +5804,8 @@
+     stateUndoLoad = true;
+   bool ok = undoRing[undoHead] && retro_unserialize(undoRing[undoHead], undoRingSize);
+   undoOwnLoad = false;
++  if (ok)
++    host_went_back();
+   if (!ok) { // the ring as it was: the game is still where it was
+     undoHead = undoBeforeHead;
+     undoDepth = undoBeforeDepth;
+@@ -5952,6 +5998,8 @@
+   bossOwnLoad = true;
+   const bool ok = retro_unserialize(bossState, bossStateSize);
+   bossOwnLoad = false;
++  if (ok)
++    host_went_back();
+   return ok;
+ }
+ 
+@@ -6838,6 +6886,10 @@
+   if (gameSave.ok)
+     quick[quickN++] = (struct quick_item){QUICK_SAVE_GAME, false, false, snap.inBattle ? "Not during a battle" : NULL, 0, 0, NULL};
+   if (pdHost) {
++    // The host's own buttons change the speed too.
++    bool fast = quickFf;
++    if (realEnv(RETRO_ENVIRONMENT_GET_FASTFORWARDING, &fast))
++      quickFf = fast;
+     // The slot's file looked at only while the menu is open (a file check a frame cost frames on SD cards).
+     static bool stateThere;
+     static int stateChecked;
+--- a/linux/libretro-ds/pd_ds_libretro.cpp
++++ b/linux/libretro-ds/pd_ds_libretro.cpp
+@@ -1588,7 +1588,8 @@
+   if(bossRestore){
+     bossRestore=false;
+     // The battery save stays the game's: a retry rewinds the battle, never the save file.
+-    if(!bossRestoreState.empty())ds_load_state_keeping_save(bossRestoreState.data(),bossRestoreState.size());
++    if(!bossRestoreState.empty() && ds_load_state_keeping_save(bossRestoreState.data(),bossRestoreState.size()))
++      environment(PD_ENV_RESTARTED,nullptr); // the host's achievements count from here
+     bossRestoreState.clear();clear_battle();snapshot={};stageReady=false;return;
+   }
+   if(companion && !dualOn){hudHits.n=0;draw_companion();return;}

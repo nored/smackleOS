@@ -4,6 +4,7 @@
 PD_VERSION = "1.7.3"
 SRC_URI = "https://pokedaisy.com/dl/v${PD_VERSION}/pokedaisy-${PD_VERSION}-source.tar.gz;name=pokedaisy \
            https://codeload.github.com/madler/zlib/tar.gz/${ZLIB_PIN};name=zlib;downloadfilename=zlib-51b7f2a.tar.gz"
+SRC_URI += "file://pokedaisy-host.patch"
 SRC_URI[pokedaisy.sha256sum] = "752d43725ed9506d5a579acd1e7dfd8e28c5d8c43acf70f4ecdbcb8f3336911f"
 ZLIB_PIN = "51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf"
 SRC_URI[zlib.sha256sum] = "d9e270d46252734aa49770fbc544125391617956266f220bd63216c834f3a522"
