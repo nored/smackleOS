@@ -1,8 +1,20 @@
 Look for the GBA games PokeDaisy takes its looks from in zipped files and in
 the folders below the running game's, say so when the core itself takes the
-game back, and follow the frontend's own fast-forward buttons.
+game back, and follow the frontend's own fast-forward buttons. Start with the
+map drawn out to the edges of the square screen.
 Upstream-Status: Pending
 
+--- a/3ds/core/pd_settings.c
++++ b/3ds/core/pd_settings.c
+@@ -15,7 +15,7 @@
+     s->guideNotice = 0;
+     // SHARP 1.5x everywhere: the Linux / libretro cores and the host tests (the user's call, 2026-11-16) and the 3DS (2026-11-17:
+     // EXPAND, its default for 1.6.0, took frames and memory a 3DS in the 80 MB mode doesn't have to spare); EXPAND is in VIEW.
+-    s->aspect = PD_ASPECT_ORIGINAL;
++    s->aspect = PD_ASPECT_EXPAND; // the RG Rotate's screen is square: the map fills it above and below the game
+     s->zoom = 0;
+     s->autoZoom = true;
+     s->autoZoomText = PD_AUTO_ZOOM_1X;
 --- a/libretro/armgba/CMakeLists.txt
 +++ b/libretro/armgba/CMakeLists.txt
 @@ -89,7 +89,7 @@
