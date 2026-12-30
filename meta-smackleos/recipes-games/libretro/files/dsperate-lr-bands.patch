@@ -41,7 +41,7 @@ index 32216e1..8a6a6cb 100644
 --- a/patches/README.md
 +++ b/patches/README.md
 @@ -21,3 +21,15 @@ how it was checked. Drop a patch once the submodule moves past its fix.
-   without it: ZyperOS's mk/dsperate-extbg-check.sh (96 frames of bitmaps,
+   without it: smackleOS's mk/dsperate-extbg-check.sh (96 frames of bitmaps,
    direct colour and tile maps in four bank layouts) and Pokemon Black frames
    from a saved state.
 +- `0004-two-bands-under-layout.patch` - under the thread layout the CPU

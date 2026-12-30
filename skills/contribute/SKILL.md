@@ -78,7 +78,7 @@ To move to a newer ZyperOS version:
 1. Change the commit in `inputs` and in the recipes, and the sums in
    `inputs.sha256`.
 2. Fix the patches that no longer apply.
-3. Run `rename-upstream.py --patches FILE...` on patches for other projects that
+3. Run `rename-upstream.py --patches FILE...` once on all patches for other projects that
    you copy from `mk/patches` of ZyperOS.
 4. If the rename stops, read the lines it names. They hold a number that depends
    on the length of the name. Add them to `LENGTHS` or `TEXTS` in the script.

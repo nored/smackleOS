@@ -9,7 +9,8 @@ Renames files, folders and text below every DIR. The build runs it after the
 patches, so a newer ZyperOS version gets the same treatment. It stops when it
 meets something that needs a look. DIR itself keeps its name. In a patch for
 another project it changes the added lines alone: the description says who
-wrote the patch, and the other lines are that project's.
+wrote the patch, and the other lines are that project's. Name all patches of a
+project together, since a later one can quote a line that an earlier one adds.
 
 Kept, because the license and the credits need them: license files, copyright
 lines, links to the ZyperOS project and the credits in KEEP."""
@@ -138,20 +139,27 @@ def run(top):
     return problems
 
 
-def patch(name):
-    path = pathlib.Path(name)
+def patches(names):
     # Bytes in and out: some of these projects end their lines with CR LF
-    lines = path.read_bytes().split(b'\n')
-    for i, line in enumerate(lines):
-        if line.startswith(b'+') and not line.startswith(b'+++ ') and b'Copyright' not in line:
-            lines[i] = new_name(line.decode('latin-1')).encode('latin-1')
-    path.write_bytes(b'\n'.join(lines))
+    texts = {name: pathlib.Path(name).read_bytes().split(b'\n') for name in names}
+    renamed = lambda line: new_name(line.decode('latin-1')).encode('latin-1')
+    ours = set()
+    for lines in texts.values():
+        for i, line in enumerate(lines):
+            if line.startswith(b'+') and not line.startswith(b'+++ ') and b'Copyright' not in line:
+                lines[i] = renamed(line)
+                ours.add(lines[i][1:])
+    for name, lines in texts.items():
+        # A later patch may show or remove a line that an earlier one adds
+        for i, line in enumerate(lines):
+            if line[:1] in (b' ', b'-') and renamed(line) != line and renamed(line)[1:] in ours:
+                lines[i] = renamed(line)
+        pathlib.Path(name).write_bytes(b'\n'.join(lines))
 
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--patches']:
-        for name in sys.argv[2:]:
-            patch(name)
+        patches(sys.argv[2:])
         sys.exit()
     wrong = [p for top in sys.argv[1:] for p in run(top)]
     if wrong:
