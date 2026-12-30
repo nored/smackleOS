@@ -65,7 +65,7 @@ def pack(parts, output, key):
         signature = Path(tmp)/'sig'
         openssl('pkeyutl', '-sign', '-inkey', key, '-rawin', '-in', parts/'manifest', '-out', signature)
         signature = signature.read_bytes()
-    target = output/('rotate-linux-%s.update' % facts['release'])
+    target = output/('smackleos-%s.update' % facts['release'])
     new = target.with_suffix('.new')
     with tarfile.open(new, 'w', format=tarfile.USTAR_FORMAT) as tar:
         for name, data in (('manifest', text), ('manifest.sig', signature)):

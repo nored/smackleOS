@@ -4,7 +4,7 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 case "${1:-}" in
 start)
-    if ls /mnt/SDCARD/Update/rotate-linux-*.update > /dev/null 2>&1 || [ -e /.rotate-update/app-changed ]; then
+    if ls /mnt/SDCARD/Update/smackleos-*.update > /dev/null 2>&1 || [ -e /.rotate-update/app-changed ]; then
         rotate-update start 2>&1 | while IFS= read -r line; do
             echo "$line" > /dev/kmsg
             case "$line" in
