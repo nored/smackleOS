@@ -1,4 +1,6 @@
 # Instructions for AI coding tools
 
-Read [skills/contribute/SKILL.md](skills/contribute/SKILL.md) before you change
-code, write an SD card or connect to a handheld.
+- To install smackleOS on someone's handheld, prepare an SD card, or undo it, read
+  and follow [skills/install/SKILL.md](skills/install/SKILL.md).
+- Before you change code or connect to a handheld for development, read
+  [skills/contribute/SKILL.md](skills/contribute/SKILL.md).

@@ -12,8 +12,8 @@ changing code or touching a handheld.
 
 - [README.md](../../README.md) explains how to build the image. Never claim that
   you built or booted an image if you did not.
-- Hardware tests need a handheld that runs this system. README.md explains how
-  to install it.
+- Hardware tests need a handheld that runs this system. [The install
+  skill](../install/SKILL.md) explains how to install it.
 - Never add vendor firmware, game files, console BIOS files, private keys,
   Wi-Fi passwords or device serial numbers.
 

@@ -10,7 +10,8 @@ Without a card, the handheld starts Android as before.
 
 INSTALL
 
-1. Charge the handheld. Unpack this zip file completely.
+1. Charge the handheld. Unpack this zip file completely. macOS and Linux need
+   Python 3.9 or newer. Windows needs nothing, Python is in the zip file.
 2. Start the installer.
      Windows   double-click install.bat, after the driver step below
      macOS     open Terminal, type "sh " with a space, drag install.sh
@@ -53,7 +54,7 @@ TESTED
 
 The loader runs on one handheld. The write was done there from a Mac with an
 earlier version of this tool. This version has been tested with a simulated
-handheld on macOS, Linux and Windows.
+handheld on Windows, macOS and Linux.
 
 
 SOURCES

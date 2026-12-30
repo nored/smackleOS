@@ -20,14 +20,20 @@ sdk=$(xcrun --show-sdk-path)
 for arch in arm64 x86_64; do
     host=${arch/arm64/aarch64}-apple-darwin
     mkdir "$arch"
+    # pipe2 exists only since macOS 27. libusb has its own way without it.
     (cd "$arch"
-     ../usb/configure --host="$host" --disable-shared --enable-static --prefix="$work/$arch/root" \
+     ac_cv_func_pipe2=no ../usb/configure --host="$host" --disable-shared --enable-static --prefix="$work/$arch/root" \
         CFLAGS="-O2 -arch $arch -mmacosx-version-min=11.0" LDFLAGS="-arch $arch" > log
      make -j4 >> log 2>&1 && make install >> log 2>&1)
     clang -w -arch "$arch" -mmacosx-version-min=11.0 -O2 -std=c99 -D_DARWIN_C_SOURCE \
         -DUSE_LIBUSB=1 -DLIBUSB_DETACH=0 -I"$arch/root/include" -I"$arch/root/include/libusb-1.0" \
         -I"$sdk/usr/include/libxml2" src/spd_dump.c src/common.c "$arch/root/lib/libusb-1.0.a" \
         -lxml2 -framework IOKit -framework CoreFoundation -framework Security -o "spd-$arch"
+    # A weak import is a function that older systems do not have.
+    if nm -m "spd-$arch" | grep 'weak external'; then
+        echo "The program needs a newer macOS" >&2
+        exit 1
+    fi
 done
 lipo -create spd-arm64 spd-x86_64 -output "$out"
 codesign -f -i spd_dump -s - "$out" 2>/dev/null

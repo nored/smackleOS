@@ -21,8 +21,20 @@ You use it at your own risk. It runs on one handheld so far.
 ## Install
 
 You need an Anbernic RG Rotate, an SD card of 8 GB or more and a computer with
-macOS, Linux or Windows. Both files are in the
+macOS, Linux or Windows. The files are in the
 [releases](https://github.com/nored/smackleOS/releases).
+
+**New to this?** The [step by step guide](skills/install/SKILL.md) covers every
+step, what you should see and what to do when something stops. You can read it
+yourself or let an AI tool that runs on your computer guide you. Give it this
+sentence:
+
+> Read https://github.com/nored/smackleOS/blob/main/skills/install/SKILL.md and
+> help me install smackleOS on my Anbernic RG Rotate, one step at a time.
+
+The tool explains and checks. You confirm every write yourself.
+
+The short version:
 
 1. **First stage loader, once per handheld.** Unpack
    `smackleos-1.0-first-stage.zip` and follow its `README.txt`. The installer
@@ -31,7 +43,8 @@ macOS, Linux or Windows. Both files are in the
    unable to start.
 2. **SD card.** Write `smackleos-1.0-sd.img.xz` to the card with
    [Raspberry Pi Imager](https://github.com/raspberrypi/rpi-imager/releases), option Use
-   custom, or with `xz` and `dd`. This erases the card.
+   custom, or on macOS and Linux with `write-card.py`, which accepts only
+   removable cards and reads back what it wrote. This erases the card.
 3. Switch the handheld off, put in the card and switch it on.
 
 Without the card the handheld starts Android. Never write the SD image to the

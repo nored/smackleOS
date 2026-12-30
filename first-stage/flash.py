@@ -17,6 +17,7 @@ compared.
 It runs on Windows and Linux on x86-64 and on macOS. The USB program for each of
 them is in the folder parts."""
 import argparse
+import contextlib
 import hashlib
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ WINDOWS = os.name == "nt"
 IMAGE = "3ad93994cd94febc1404cace1554a786f347d7646419166ab9ee0d6becb200eb"
 # The USB program and the two download loaders of the V1.44 stock firmware.
 PARTS = {
-    "spd_dump-macos": "aeb3e13057060d5a5c4beca7b78f511d02d5cdb79747a17a20d83ea92528a012",
+    "spd_dump-macos": "21f538a9961b495422942f89476e40492c9d37a06d7729d67b069f750f47c61e",
     "spd_dump-linux": "ace927803ce667e619250de0fc2c1b455471956a321e0bb7ce6d7a6b24df8292",
     "spd_dump.exe": "a7d3fbb525bda106bad68f3671c5641b3bcfbd0fc6e6b6d529cd9a79671ff4b1",
     "libusb-1.0.dll": "0d07ff62b5490157e52e67d2f08b45ef0a86783795fe06f5166ec7292e38908c",
@@ -112,6 +113,16 @@ def usb_program():
     raise Stop("this computer is not supported. Use macOS, or Windows or Linux on x86-64")
 
 
+@contextlib.contextmanager
+def work_folder():
+    """A temporary folder. Windows can keep a file of an ended program busy."""
+    folder = tempfile.mkdtemp()
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def session(areas, flash, mode):
     """Write the given areas, if any, and return what both boot areas hold.
 
@@ -135,7 +146,7 @@ def session(areas, flash, mode):
         for number, part in enumerate(("splloader", "splloader_bak")):
             args += ["read_part", part, start, size, f"{target}{number}.img"]
     until = time.monotonic() + 2700
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    with work_folder() as folder:
         work = Path(folder)
         for name, data in files.items():
             (work/name).write_bytes(data)
