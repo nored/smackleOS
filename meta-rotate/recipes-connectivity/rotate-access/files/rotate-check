@@ -121,11 +121,11 @@ app=/mnt/SDCARD/smackleOS
 routes=$(mktemp /tmp/rotate-routes.XXXXXXXX)
 trap 'rm -f "$routes"' EXIT
 "$app/smackleos.elf" --rotate-routes "$app/systems.cfg" > "$routes"
-test "$(wc -l < "$routes")" -eq 54
+test "$(wc -l < "$routes")" -eq 58
 cmp "$routes" /usr/share/rotate/routes.tsv
-echo "PASS 54 launcher choices"
+echo "PASS 58 launcher choices"
 set -- /mnt/SDCARD/smackleOS/cores/*_libretro.so
-test "$#" -eq 38
+test "$#" -eq 41
 for core do
     rotate-core-check "$core"
 done

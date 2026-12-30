@@ -34,7 +34,7 @@ configure_dir() {
     esac
 }
 mapfile -t cores < <(sed -n 's/^    \(libretro-[a-z0-9-]*\) .*/\1/p' /work/meta-smackleos/recipes-games/libretro/packagegroup-rotate-cores.bb)
-[[ ${#cores[@]} == 38 ]]
+[[ ${#cores[@]} == 41 ]]
 ports=(smackleos-eq rotate-ports rotate-ports-jpeg rotate-ports-icu rotate-ports-icu-native rotate-ports-sdl2-gfx libglvnd)
 ds_graph() {
     local dep version compiler

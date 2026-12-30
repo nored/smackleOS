@@ -72,7 +72,7 @@ def inventory(folder):
         if name in EXEC:
             require(files[name][0] & 0o111, 'missing execute permission')
     cores = [name for name in files if name.startswith('cores/') and name.endswith('_libretro.so')]
-    require(len(cores) == 38 and all(files[name][1] for name in cores), 'incomplete core set')
+    require(len(cores) == 41 and all(files[name][1] for name in cores), 'incomplete core set')
     return files
 
 

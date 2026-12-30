@@ -204,7 +204,7 @@ Upstream-Status: Inappropriate [name of this fork]
   * on, short enough that no row has to scroll. A name is the same in every
   * language and is written here; a word is an ID, its name NULL, read through
   * T() as About opens. */
-@@ -16,10 +17,18 @@
+@@ -16,10 +17,21 @@
  	const char *what;
  	str_id      what_s;
  } about_credit;
@@ -216,7 +216,10 @@ Upstream-Status: Inappropriate [name of this fork]
 +	{ "TheGammaSqueeze", 0, "UMS512 SPL", 0 },
 +	{ "Otto Pflüger", 0, "Linux UMS9230", 0 },
 +	{ "Yocto Project", 0, "Poky, OpenEmbedded", 0 },
++	{ "Lidor Itzhari", 0, "PokeDaisy", 0 },
 +};
++/* The words its license asks for, in lines under the credits */
++static const char POKEDAISY[] = "Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com";
  static const about_credit CREDITS[] = {
  	{ "Eric Reinsmidt", 0, "TortOS, Diatom", 0 },
  	{ "plastron", 0, NULL, S_ABOUT_THANKS_PLASTRON },
@@ -224,18 +227,21 @@ Upstream-Status: Inappropriate [name of this fork]
  	{ "Buildroot", 0, NULL, S_ABOUT_THANKS_BUILDROOT },
  	{ "libretro", 0, NULL, S_ABOUT_THANKS_LIBRETRO },
  	{ "PortMaster", 0, NULL, S_ABOUT_THANKS_PORTMASTER },
-@@ -170,8 +179,8 @@
+@@ -170,9 +182,10 @@
                          int std, int most, int air, int (*width)(const char *text))
  {
  	static menu_row foot[2];
 -	/* the credits, a rule and a heading a group, the tips' three, the foot */
 -	int rows = ARRAY_N(CREDITS) + 2 * ARRAY_N(GROUPS) + 3 + ARRAY_N(foot), i, n = 0;
-+	/* the credits, a rule and a heading a group, the foot */
-+	int rows = ARRAY_N(SMACKLE) + 2 + ARRAY_N(CREDITS) + 2 * ARRAY_N(GROUPS) + ARRAY_N(foot), i, n = 0;
- 	size_t bytes = 1;
+-	size_t bytes = 1;
++	/* the credits, PokeDaisy's gap and at most a line a word, a rule and a
++	 * heading a group, the foot */
++	int rows = ARRAY_N(SMACKLE) + 1 + 8 + 2 + ARRAY_N(CREDITS) + 2 * ARRAY_N(GROUPS) + ARRAY_N(foot), i, n = 0;
++	size_t bytes = 1 + sizeof POKEDAISY;
  	char *text;
  
-@@ -197,9 +206,15 @@
+ 	/* A line ends at a space or at the end, so a text has at most one line
+@@ -197,9 +210,24 @@
  		*p = (about_thanks_page){ foot, ARRAY_N(foot), NULL };
  		return;
  	}
@@ -246,6 +252,15 @@ Upstream-Status: Inappropriate [name of this fork]
 +		const about_credit *t = ours ? &SMACKLE[i] : &CREDITS[i - ARRAY_N(SMACKLE)];
  
 +		if (i == ARRAY_N(SMACKLE)) {
++			p->rows[n++] = MENU_GAP;
++			for (char *line = memcpy(text, POKEDAISY, sizeof POKEDAISY); line;) {
++				char *end = line_end(line, std, false, width);
++
++				if (end) *end++ = '\0';
++				p->rows[n++] = MENU_BODY(line);
++				line = end;
++			}
++			text += sizeof POKEDAISY;
 +			p->rows[n++] = MENU_HR;
 +			p->rows[n++] = MENU_NOTE("ZyperOS");
 +		}
@@ -253,7 +268,7 @@ Upstream-Status: Inappropriate [name of this fork]
  		/* Its kernel is the handheld's: ROCKNIX's for the Pixel 2,
  		 * Allwinner's for the Brick, named by its short name, which fits
  		 * beside it in every language */
-@@ -239,11 +254,6 @@
+@@ -239,11 +267,6 @@
  			text += len;
  		}
  	}

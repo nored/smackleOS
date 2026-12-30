@@ -633,7 +633,7 @@ do_rotate_smoke() {
         ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/bin/rotate-core-check')} "$so"
         cores=$(expr "$cores" + 1)
     done
-    test "$cores" -eq 38 || bbfatal "Incomplete libretro payload"
+    test "$cores" -eq 41 || bbfatal "Incomplete libretro payload"
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/usr/bin/rotate-picodrive-check')} \
         "$SMACKLEOS_ROOT/cores/picodrive_libretro.so" || bbfatal "PicoDrive options or formats differ"
     # Confirm core defaults and actual decompression without owner firmware.
@@ -763,7 +763,7 @@ do_rotate_smoke() {
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --rotate-timing-check "$SMACKLEOS_ROOT/systems.cfg" || bbfatal "Per-game timing or frame skip policy"
     ${@qemu_run_binary(d, '${IMAGE_ROOTFS}', '/mnt/SDCARD/smackleOS/smackleos.elf')} --rotate-routes "$SMACKLEOS_ROOT/systems.cfg" >routes.tsv
     cmp routes.tsv "${IMAGE_ROOTFS}/usr/share/rotate/routes.tsv"
-    test "$(wc -l < routes.tsv)" -eq 54
+    test "$(wc -l < routes.tsv)" -eq 58
     cut -f3 routes.tsv | LC_ALL=C sort -u >folders
     test "$(wc -l < folders)" -eq 46
     while IFS= read -r folder; do

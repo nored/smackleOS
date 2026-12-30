@@ -1,0 +1,390 @@
+Offer PokeDaisy as a second core on the Game Boy, Color, Advance and DS
+shelves, with the buttons and the screen left to its own menus.
+Upstream-Status: Inappropriate [smackleOS core set]
+
+--- a/config/systems.cfg
++++ b/config/systems.cfg
+@@ -130,7 +130,7 @@
+ sys|MSX2|MSX2|bluemsx|MSX2|MSX2.png|5A6FD8|rom,mx1,mx2,dsk,cas,zip
+ sys|Atari 7800|Atari 7800|prosystem|A7800|A7800.png|C8323A|a78,bin,zip
+ sys|Master System|Master System|genesis_plus_gx|SMS|SMS.png|C12216|sms,zip
+-sys|Game Boy|Game Boy|mgba,gambatte|GB|GB.png|7E9B47|gb,dmg,zip
++sys|Game Boy|Game Boy|mgba,gambatte,pokedaisy_gbc|GB|GB.png|7E9B47|gb,dmg,zip
+ sys|Genesis|Genesis|genesis_plus_gx|MD|GENESIS.png|3E82D6|md,gen,bin,smd,zip
+ # The PC Engine has two cores. Beetle PCE Fast, the default, plays the
+ # HuCards and the CD but has no SuperGrafx (its README; its own list,
+@@ -264,7 +264,7 @@
+ # for both.
+ sys|Nintendo 64|Nintendo 64|parallel_n64,mupen64plus_next|N64|N64.png|2E8B3E|n64,z64,v64,zip
+ sys|Neo Geo Pocket|Neo Geo Pocket|mednafen_ngp|NGP|NGP.png|C2478F|ngp,ngc,ngpc,npc,zip
+-sys|Game Boy Color|Game Boy Color|mgba,gambatte|GBC|GBC.png|E0B23A|gbc,cgb,zip
++sys|Game Boy Color|Game Boy Color|mgba,gambatte,pokedaisy_gbc|GBC|GBC.png|E0B23A|gbc,cgb,zip
+ 
+ # The WonderSwan and its Color are one core on two shelves, as the Pockets
+ # are. Japan only, both, so they sort on their Japanese dates: March 1999,
+@@ -318,7 +318,7 @@
+ # (src/corestate.h). The battery save (.srm) is the same file for both,
+ # 128 KB on both: gpSP writes its whole save memory, and mGBA gives as much
+ # when Diatom asks, before the game runs and shows its save's own size.
+-sys|Game Boy Advance|Game Boy Advance|mgba,gpsp|GBA|GBA.png|6B5BD6|gba,agb,zip
++sys|Game Boy Advance|Game Boy Advance|mgba,gpsp,pokedaisy_gba|GBA|GBA.png|6B5BD6|gba,agb,zip
+ 
+ # ScummVM, the point-and-click adventures' engines, is software with no
+ # hardware of its own, so it sorts on its first release, 0.0.1 in October
+@@ -360,7 +360,7 @@
+ # row's (Auto: MENU > Language's where the DS has it, English where not),
+ # sent as a core option with each game (src/dslang.h), and not whatever the
+ # firmware.bin on the card was dumped with.
+-sys|Nintendo DS|Nintendo DS|dsperate|NDS|NDS.png|B8BEC9|nds,zip
++sys|Nintendo DS|Nintendo DS|dsperate,pokedaisy_ds|NDS|NDS.png|B8BEC9|nds,zip
+ 
+ # The PSP, March 2005 in the US, on PPSSPP's libretro core
+ # (mk/build-ppsspp.sh). It draws with the GPU, OpenGL ES, in Diatom's GPU
+--- a/src/border_pic.c
++++ b/src/border_pic.c
+@@ -99,6 +99,7 @@
+ 	const system_cfg *s = &a->sys.systems[sys];
+ 	char key[CFG_STR + 16], v[16];
+ 
++	if (cfg_own_screen(s->core)) return BORDER_OFF;
+ 	border_key(s->tag, key, sizeof key);
+ 	db_get_str(db_dev(), key, v, sizeof v, border_id(BORDER_OFF));
+ 	return border_in_mode(border_shown(border_parse(v), border_offer_room(a, sys, room)),
+--- a/src/config.c
++++ b/src/config.c
+@@ -340,7 +340,7 @@
+ 
+ 	out[0] = '\0';
+ 	if (dual) n += snprintf(out + n, (size_t)(cap - n), "screens=2");
+-	if ((dual || s->late_skip) && skip_late && n < cap)
++	if ((dual || cfg_late_skips(s)) && skip_late && n < cap)
+ 		n += snprintf(out + n, (size_t)(cap - n), "%sframeskip=late", n ? "\t" : "");
+ 	if (s->power[0] && n < cap)
+ 		n += snprintf(out + n, (size_t)(cap - n), "%spower=%s", n ? "\t" : "", s->power);
+--- a/src/config.h
++++ b/src/config.h
+@@ -3,6 +3,7 @@
+ #define ZYPEROS_CONFIG_H
+ 
+ #include <stdbool.h>
++#include <string.h>
+ 
+ /* Fifteen systems on 2026-11-03, with the Atari 2600, Atari 7800, Game &
+  * Watch and arcade shelves, and Favorites and MP4 added at runtime: 17, one
+@@ -247,6 +248,19 @@
+  * any case: true for a core with no `takes` line, and for a kind not known
+  * (NULL or ""), which no line can judge */
+ bool cfg_core_takes(const system_cfg *s, const char *core, const char *kind);
++/* A core that lays out the whole screen itself and has menus of its own on
++ * the buttons its console has not: PokeDaisy's three. No border round its
++ * picture, no turbo on X and Y, and its DS game is one picture to Diatom. */
++static inline bool cfg_own_screen(const char *core)
++{
++	return core && !strncmp(core, "pokedaisy_", 10);
++}
++/* Whether a late frame of `s` can be left undrawn: a frameskip line, or the
++ * DS core that lays out its own screens */
++static inline bool cfg_late_skips(const system_cfg *s)
++{
++	return s->late_skip || !strcmp(s->core, "pokedaisy_ds");
++}
+ /* Whether any core of `s` opens fewer kinds than the shelf lists: only then
+  * is a game's kind worth finding out */
+ bool cfg_has_takes(const system_cfg *s);
+--- a/src/controls.c
++++ b/src/controls.c
+@@ -665,6 +665,23 @@
+ 	{ "gpsp", { "GBA", NULL, { [P_A] = BTN("A"), [P_B] = BTN("B"), [P_L1] = BTN("L"),
+ 	                           [P_R1] = BTN("R"), [P_START] = BTN("Start"),
+ 	                           [P_SELECT] = BTN("Select") } } },
++	/* PokeDaisy's own menus, on the buttons the console has not */
++	{ "pokedaisy_gbc", { "GB", NULL, { [P_A] = BTN("A"), [P_B] = BTN("B"), [P_X] = SAYS(S_POKEDAISY_COMPANION),
++	                [P_Y] = SAYS(S_POKEDAISY_QUICK_MENU), [P_START] = BTN("Start"),
++	                [P_SELECT] = BTN("Select") } } },
++	{ "pokedaisy_gbc", { "GBC", NULL, { [P_A] = BTN("A"), [P_B] = BTN("B"), [P_X] = SAYS(S_POKEDAISY_COMPANION),
++	                [P_Y] = SAYS(S_POKEDAISY_QUICK_MENU), [P_START] = BTN("Start"),
++	                [P_SELECT] = BTN("Select") } } },
++	{ "pokedaisy_gba", { "GBA", NULL, { [P_A] = BTN("A"), [P_B] = BTN("B"), [P_X] = SAYS(S_POKEDAISY_COMPANION),
++	                [P_L1] = BTN("L"), [P_R1] = BTN("R"),
++	                [P_Y] = SAYS(S_POKEDAISY_QUICK_MENU), [P_START] = BTN("Start"),
++	                [P_SELECT] = BTN("Select") } } },
++	/* L2 tapped is the companion and held the quick menu (the page after,
++	 * EXTRAS), R2 the next screen */
++	{ "pokedaisy_ds", { "NDS", NULL, { [P_A] = BTN("A"), [P_B] = BTN("B"), [P_X] = BTN("X"), [P_Y] = BTN("Y"),
++	                [P_L1] = BTN("L"), [P_R1] = BTN("R"), [P_L2] = SAYS(S_POKEDAISY_COMPANION),
++	                [P_R2] = SAYS(S_CONTROLS_OTHER_SCREEN), [P_START] = BTN("Start"),
++	                [P_SELECT] = BTN("Select") } } },
+ };
+ 
+ /* Whether a pad has a button there */
+@@ -688,6 +705,7 @@
+ 	struct { ctl_label key; str_id does; } rows[5];
+ 	bool        has_note;
+ 	str_id      note;
++	const char *core;       /* over the system's own on this core */
+ } ctl_extra;
+ 
+ static const ctl_extra EXTRAS[] = {
+@@ -707,7 +725,7 @@
+ 	                                 { BTN("SELECT+B"), S_CONTROLS_C_DOWN },
+ 	                                 { BTN("SELECT+Y"), S_CONTROLS_C_LEFT },
+ 	                                 { SAYS(S_CONTROLS_SELECT_DPAD), S_CONTROLS_N64_DPAD } },
+-	  true, S_CONTROLS_PAK_IN },
++	  true, S_CONTROLS_PAK_IN, NULL },
+ 	/* Diatom's (screens.h): L2 the other screen, R2 the stylus, and while
+ 	 * it is on the d-pad moves it and A touches. MENU+L1 switched the
+ 	 * screens too until 2026-11-06 (My note: L2 does it). The d-pad is not
+@@ -716,7 +734,11 @@
+ 	                                   { BTN("R2"), S_CONTROLS_STYLUS },
+ 	                                   { SAYS(S_CONTROLS_KEY_DPAD), S_CONTROLS_STYLUS_MOVES },
+ 	                                   { BTN("A"), S_CONTROLS_STYLUS_TOUCH } },
+-	  false, (str_id)0 },
++	  false, (str_id)0, NULL },
++	{ "NDS", S_CONTROLS_TWO_SCREENS, { { SAYS(S_POKEDAISY_HOLD_L2), S_POKEDAISY_QUICK_MENU },
++	                                   { SAYS(S_CONTROLS_SELECT_DPAD), S_CONTROLS_STYLUS_MOVES },
++	                                   { BTN("SELECT+A"), S_CONTROLS_STYLUS_TOUCH } },
++	  false, (str_id)0, "pokedaisy_ds" },
+ };
+ #define NEXTRAS ((int)(sizeof EXTRAS / sizeof EXTRAS[0]))
+ 
+@@ -750,12 +772,14 @@
+ 	return NULL;
+ }
+ 
+-static const ctl_extra *extra_for(const char *tag)
++static const ctl_extra *extra_for(const char *tag, const char *core)
+ {
+ 	int i;
+ 
++	for (i = 0; tag && core && i < NEXTRAS; i++)
++		if (EXTRAS[i].core && !strcmp(EXTRAS[i].core, core) && !strcmp(EXTRAS[i].tag, tag)) return &EXTRAS[i];
+ 	for (i = 0; tag && i < NEXTRAS; i++)
+-		if (!strcmp(EXTRAS[i].tag, tag)) return &EXTRAS[i];
++		if (!EXTRAS[i].core && !strcmp(EXTRAS[i].tag, tag)) return &EXTRAS[i];
+ 	return NULL;
+ }
+ 
+@@ -1058,7 +1082,7 @@
+ 	int i, cut = 0, at;
+ 
+ 	memset(pl, 0, sizeof *pl);
+-	pl->extra = extra_for(g->tag) != NULL;
++	pl->extra = extra_for(g->tag, g->core) != NULL;
+ 	pl->nrows = pad_rows(g, r);
+ 	if (pl->nrows > LINES) pair_rows(r, &pl->nrows, 4, MERGE_ANY);
+ 	if (pl->nrows > LINES) pair_rows(r, &pl->nrows, 2, MERGE_ANY);
+@@ -1308,7 +1332,7 @@
+ 		break;
+ 	}
+ 	case PG_EXTRA: {
+-		const ctl_extra *x = extra_for(g->tag);
++		const ctl_extra *x = extra_for(g->tag, g->core);
+ 
+ 		snprintf(b->head, sizeof b->head, T(S_CONTROLS_HEADING), T(x->head));
+ 		for (i = 0; i < (int)(sizeof x->rows / sizeof x->rows[0]) && label_set(&x->rows[i].key);
+--- a/src/corestate.c
++++ b/src/corestate.c
+@@ -50,6 +50,13 @@
+ 	 * gpsp_config.h GPSP_NAME, at the commit mk/build-small-cores.sh builds
+ 	 * (mk/gpsp-check.sh holds the built core to it) */
+ 	{ "gpsp",             "gpSP" },
++	/* PokeDaisy's: one name for its Game Boy and its GBA core, which no shelf
++	 * has both of, and one for the DS's (libretro/pd_libretro.c and
++	 * linux/libretro-ds/pd_ds_libretro.cpp), beside DSperate's own */
++	{ "pokedaisy_gbc",    "PokeDaisy" },
++	{ "pokedaisy_gba",    "PokeDaisy" },
++	{ "pokedaisy_ds",     "PokeDaisy DS" },
++	{ "dsperate",         "DSperate" },
+ 	/* The PC Engine's two: MEDNAFEN_CORE_NAME in each one's libretro
+ 	 * source, beetle-pce-fast-libretro's libretro.c and
+ 	 * beetle-supergrafx-libretro's libretro.cpp (the commit
+--- a/src/ctltab_screen.c
++++ b/src/ctltab_screen.c
+@@ -155,19 +155,20 @@
+ 	/* A key of the game's that the system's table has come to equal is no
+ 	 * buttons of its own any more: it goes, as a change that left it so
+ 	 * would have taken it (rms_put) */
+-	if (file[0] && rms_game_tidy(g->s, file))
++	if (file[0] && rms_game_tidy(rms_on_core(g->s, g->file), file))
+ 		fprintf(stderr, "controls: map.%s.%s equals the system's, deleted\n", g->s->tag, file);
+-	m->game_has_own = rms_game(g->s, file, &own);
++	m->game_has_own = rms_game(rms_on_core(g->s, g->file), file, &own);
+ 	/* This Game's default is the system's table; All <System>'s ZyperOS's */
+ 	if (m->scope_all) {
+-		rms_system(g->s, &m->cur);
+-		rms_default(g->s, &m->def);
++		rms_system(rms_on_core(g->s, g->file), &m->cur);
++		rms_default(rms_on_core(g->s, g->file), &m->def);
+ 	} else {
+ 		m->cur = own;
+-		rms_system(g->s, &m->def);
++		rms_system(rms_on_core(g->s, g->file), &m->def);
+ 	}
+-	rms_default(g->s, &m->zdef);
+-	m->held = ct_held_of(g->s->tag);
++	rms_default(rms_on_core(g->s, g->file), &m->zdef);
++	/* PokeDaisy's DS core has L2 and R2 to itself */
++	m->held = cfg_own_screen(m->core) ? 0 : ct_held_of(g->s->tag);
+ 	m->stick_offered = rms_stick_offered(g->s);
+ 	m->stick_on = rms_stick_get(g->s, file);
+ 	m->stick_default = rms_stick_default(g->s, file);
+@@ -222,7 +223,7 @@
+ 	char map[320];
+ 
+ 	if (!g->running) return;
+-	rms_sent(g->s, g->file, rms_stick_get(g->s, g->file), &sent);
++	rms_sent(rms_on_core(g->s, g->file), g->file, rms_stick_get(g->s, g->file), &sent);
+ 	rm_format(&sent, map, sizeof map);
+ 	fprintf(stderr, "controls: map %s %s\n", g->s->tag, map);
+ 	plat_resident_line("SETMAP\tmap=%s", map);
+@@ -281,7 +282,7 @@
+ 	char run[24];
+ 
+ 	if (!g->running) return;
+-	rms_sent(g->s, g->file, on, &sent);
++	rms_sent(rms_on_core(g->s, g->file), g->file, on, &sent);
+ 	rms_run_stick(g->s, on, rm_has_stick(&sent), run, sizeof run);
+ 	fprintf(stderr, "controls: stick %s %s\n", g->s->tag, run[0] ? run : "off");
+ 	plat_resident_set_stick(!strncmp(run, "stick=", 6) ? run + 6 : "off");
+@@ -290,7 +291,7 @@
+ /* A table for the scope shown, kept and sent */
+ static void put(const ctlscr_game *g, const rm_table *t)
+ {
+-	rms_put(g->s, g_cs.m.scope_all ? NULL : g->file, t);
++	rms_put(rms_on_core(g->s, g->file), g_cs.m.scope_all ? NULL : g->file, t);
+ 	send_all(g);
+ 	g_cs.stale = true;
+ }
+@@ -1054,7 +1055,7 @@
+ 	c.g = g;
+ 	ctlscr_question(g, q, sizeof q);
+ 	if (!confirm_ask_over(a, ctlscr_question_id(g), q, &st, &c)) return;
+-	rms_reset(g->s, scope_all(g) ? NULL : g->file);
++	rms_reset(rms_on_core(g->s, g->file), scope_all(g) ? NULL : g->file);
+ 	if (!scope_all(g) && rms_stick_offered(g->s) && rms_stick_get(g->s, g->file) != rms_stick_default(g->s, g->file)) {
+ 		rms_stick_put(g->s, g->file, rms_stick_default(g->s, g->file));
+ 	}
+--- a/src/gameinfo_screen.c
++++ b/src/gameinfo_screen.c
+@@ -66,7 +66,7 @@
+ 		         gi->pace_choice == 1 ? T(S_SYSMENU_PACE_SMOOTH) :
+ 		         gi->pace_choice == 2 ? T(S_SYSMENU_PACE_EXACT) : gi->shelf_timing);
+ 	}
+-	if (two_screens(s) || s->late_skip) {
++	if (two_screens(s) || cfg_late_skips(s)) {
+ 		gi->late_choice = rotate_game_option(s, g->file, true, 0);
+ 		snprintf(gi->late_value, sizeof gi->late_value, "%s",
+ 		         gi->late_choice ? T(S_TOUR_CHOICE_ON) : T(S_TOUR_CHOICE_OFF));
+--- a/src/ingame_screen.c
++++ b/src/ingame_screen.c
+@@ -620,7 +620,7 @@
+ 
+ 	/* Over a program of its own, none: but over your PICO-8, whose shim
+ 	 * draws it (src/p8fx.h) */
+-	if ((g_port_menu && !gm_over_pico8(a)) || g_game_dual) return NULL;
++	if ((g_port_menu && !gm_over_pico8(a)) || g_game_dual || cfg_own_screen(g_ctl_game.core)) return NULL;
+ 	gm_source(&sw, &sh, &aspect);
+ 	room = gm_border_room(a);
+ 	if (!border_row_shows(border_offer_room(a, sys, room), room)) return NULL;
+@@ -1315,7 +1315,7 @@
+ 	rm_table mt;
+ 	ctl_game g;
+ 
+-	if (sv->list.count > 0) rms_game(s, file, &mt);
++	if (sv->list.count > 0) rms_game(rms_on_core(s, file), file, &mt);
+ 	else rms_system(s, &mt);
+ 	rm_format(&mt, map, sizeof map);
+ 	g = (ctl_game){ s->tag, s->name, home_label(s->tag, s->name), map,
+--- a/src/launch_screen.c
++++ b/src/launch_screen.c
+@@ -1126,7 +1126,7 @@
+ 	 * system's or MENU's) times the system's share (src/rumble.h) */
+ 	cfg_game_keys_at(s, g_game_dual, rotate_game_pace(s, romfile),
+ 	                 rumble_run_pct(s->rumble, rumble_scope(s->tag, romfile)),
+-	                 (g_game_dual || s->late_skip) && rotate_game_option(s, romfile, true, 0),
++	                 (g_game_dual || cfg_late_skips(s)) && rotate_game_option(s, romfile, true, 0),
+ 	                 keys, (int)sizeof keys);
+ 	/* The whole table, whatever the card holds for the game or its
+ 	 * system (rms_sent): Diatom is sent no turbo of its own */
+--- a/src/main.c
++++ b/src/main.c
+@@ -859,6 +859,7 @@
+ {
+ 	const char *b, *dot;
+ 
++	if (cfg_own_screen(core)) return "PokeDaisy";
+ 	if (strncmp(core, "run:", 4) != 0) return core;
+ 	b = strrchr(core, '/');
+ 	b = b ? b + 1 : core + 4;
+@@ -989,6 +990,17 @@
+ 	return false;
+ }
+ 
++const system_cfg *rms_on_core(const system_cfg *s, const char *file)
++{
++	static system_cfg own;
++	char core[CFG_STR];
++
++	if (!core_game_get(s, file, core, sizeof core) || !strcmp(core, s->core)) return s;
++	own = *s;
++	snprintf(own.core, sizeof own.core, "%s", core);
++	return &own;
++}
++
+ void core_game_set(const system_cfg *s, const char *file, const char *core)
+ {
+ 	char key[CFG_STR + LIB_PATH + 16];
+@@ -1113,7 +1125,7 @@
+ 	const system_cfg *s = &a->sys.systems[sys];
+ 	bool room;
+ 
+-	if (!s->core[0] || is_mp4(s) || is_port(s) || a->view[sys].owner) return NULL;
++	if (!s->core[0] || is_mp4(s) || is_port(s) || a->view[sys].owner || cfg_own_screen(s->core)) return NULL;
+ 	room = border_room_kept(a, sys);
+ 	if (!border_row_shows(border_offer_room(a, sys, room), room)) return NULL;
+ 	return T(border_label_id(border_load_room(a, sys, room)));
+@@ -1294,8 +1306,8 @@
+ 
+ /* A Nintendo DS game on a libretro core is one frame with both screens in it,
+  * top over bottom; Diatom lays them out when told the frame holds two
+- * (RUN screens=2, Diatom's src/screens.h). Keyed on the tag, not on the core:
+- * any DS core hands over the same stacked frame. The layout is kept per
++ * (RUN screens=2, Diatom's src/screens.h). Keyed on the tag, for any DS core
++ * hands over the same stacked frame but PokeDaisy's, which lays them out. The layout is kept per
+  * system, screens.<TAG>, single (the top screen alone) until chosen, and sent
+  * after every RUN, as the display mode is. The swap and the stylus are the
+  * game's, from the top screen and off: L2 and R2 change them in the game
+@@ -1306,7 +1318,7 @@
+ bool two_screens(const system_cfg *s)
+ {
+ 	return !strcmp(s->tag, "NDS") && strncmp(s->core, "run:", 4) != 0 &&
+-	       strcmp(s->core, "port") != 0;
++	       strcmp(s->core, "port") != 0 && !cfg_own_screen(s->core);
+ }
+ 
+ void screens_get(const char *tag, int *layout, bool *swap)
+--- a/src/remapstore.c
++++ b/src/remapstore.c
+@@ -22,7 +22,8 @@
+ 
+ void rms_default(const system_cfg *s, rm_table *out)
+ {
+-	const char *tm = plat_turbo_map(s->tag);
++	/* X and Y open PokeDaisy's own menus */
++	const char *tm = cfg_own_screen(s->core) ? NULL : plat_turbo_map(s->tag);
+ 	char spec[sizeof s->map + 100];
+ 
+ 	snprintf(spec, sizeof spec, "%s%s%s", s->map,
+--- a/src/remapstore.h
++++ b/src/remapstore.h
+@@ -24,6 +24,10 @@
+  * (plat_turbo_map), a later pair for the same button winning, as the
+  * launcher joined them before the table was sent whole */
+ void rms_default(const system_cfg *s, rm_table *out);
++/* The system as the game `file` runs it: `s`, or a copy with the game's own
++ * core over its shelf's (core_game_get), whose default can differ. The copy
++ * lasts until the next call. */
++const system_cfg *rms_on_core(const system_cfg *s, const char *file);
+ 
+ /* The default with the system's key over it. True when the key exists. */
+ bool rms_system(const system_cfg *s, rm_table *out);

@@ -1,0 +1,96 @@
+Place every picture size a PokeDaisy core asks for, give it the panel as
+a pointer over the whole picture and share its Game Boy clock with mGBA.
+Upstream-Status: Inappropriate [smackleOS core set]
+
+--- a/diatom/src/gbclock.c
++++ b/diatom/src/gbclock.c
+@@ -35,7 +35,8 @@
+ gbclock_kind diatom_gbclock_kind(const char *library_name, size_t size)
+ {
+ 	if (!g_mbc3 || !library_name) return GBCLOCK_RAW;
+-	if (!strcmp(library_name, "mGBA") && size == GBCLOCK_FOOTER) return GBCLOCK_FOOTERS;
++	/* PokeDaisy's Game Boy core is mGBA, its clock the same footer */
++	if ((!strcmp(library_name, "mGBA") || !strcmp(library_name, "PokeDaisy")) && size == GBCLOCK_FOOTER) return GBCLOCK_FOOTERS;
+ 	if (!strcmp(library_name, "Gambatte") && size == sizeof(uint64_t)) return GBCLOCK_BASE;
+ 	return GBCLOCK_RAW;
+ }
+--- a/diatom/src/main.c
++++ b/diatom/src/main.c
+@@ -269,6 +269,11 @@
+ 
+ /* Two screens laid out (screens.h): defined below, with the display mode. */
+ static bool         g_dual;
++/* A core that lays out its own picture for this screen and changes its size
++ * as its menus open and close (PokeDaisy's three): every new size is placed
++ * again, a finger on the panel is its pointer over the whole picture, and no
++ * border is drawn round it. */
++static bool         g_canvas;
+ /* The pause preview's path while a game with two screens is paused, so a
+  * layout changed from the launcher's menu can be shown there at once: the
+  * preview of a layout is that layout's picture (write_preview), and the
+@@ -670,7 +675,7 @@
+ {
+ 	/* A Super Game Boy game draws its own border in its picture: none
+ 	 * around it (DESIGN.md 11.59), whatever was asked, and the answer ok */
+-	if (diatom_sgb_active()) {
++	if (diatom_sgb_active() || g_canvas) {
+ 		border_off();
+ 		return true;
+ 	}
+@@ -1322,7 +1327,7 @@
+ 	g_dst = diatom_scale_rect(diatom_modes[mode].mode, g_base_w, g_base_h,
+ 	                          g_base_aspect, g_caps.surface_w, g_caps.surface_h);
+ 	/* A handheld's frame puts the game in its window (border_set) */
+-	if (g_border_rect_on && !g_dual) g_dst = g_border_rect;
++	if (g_border_rect_on && !g_dual && !g_canvas) g_dst = g_border_rect;
+ 	shown = g_dst;
+ 	/* Two screens: each half where the layout puts it, and what the launcher
+ 	 * hears as the rect is where they are together. The stylus puts the
+@@ -1335,7 +1340,7 @@
+ 		                       diatom_modes[mode].mode, g_base_w, g_base_h,
+ 		                       g_caps.surface_w, g_caps.surface_h, g_planes);
+ 	if (g_nplanes) shown = scr_bounds(g_planes, g_nplanes);
+-	if (g_dual) rt_close();
++	if (g_dual || g_canvas) rt_close();
+ 	diatom_port_planes(g_planes, g_nplanes);
+ 	printf("diatom: display %-10s %-7s %4dx%-4d at %4d,%-4d  %s\n",
+ 	       diatom_modes[mode].name, filter_name(filter),
+@@ -1729,7 +1734,7 @@
+ {
+ 	bool link_back = false;
+ 
+-	if (g_dual) rt_close();
++	if (g_dual || g_canvas) rt_close();
+ 	diatom_save_pause();
+ 	/* The pause preview goes out BEFORE PAUSED, so by the time the launcher
+ 	 * hears it owns the display, the frame it will dim and draw its menu over
+@@ -3445,6 +3450,7 @@
+ 	diatom_env_bind(g_core, &g_policy, &g_caps);
+ 
+ 	g_core->get_system_info(&si);
++	g_canvas = si.library_name && !strncmp(si.library_name, "PokeDaisy", 9);
+ 	printf("diatom: %s %s\n",
+ 	       si.library_name ? si.library_name : "?",
+ 	       si.library_version ? si.library_version : "?");
+@@ -4044,6 +4050,12 @@
+ 				bool pd = sty_pointer(&px, &py);
+ 				if (rt_pointer(g_planes, g_nplanes, &px, &py)) pd = true;
+ 				diatom_env_pointer(pd, px, py);
++			} else if (g_canvas) {
++				const diatom_plane whole = { .dst = g_dst };
++				int16_t px = 0, py = 0;
++				bool pd = rt_pointer(&whole, RT_WHOLE, &px, &py);
++
++				diatom_env_pointer(pd, px, py);
+ 			}
+ 			/* Outside retro_run. Match port zero's device, including
+ 			 * DualShock, only on a connected local second pad. */
+@@ -4177,7 +4189,7 @@
+ 			double na;
+ 
+ 			geom_changes++;
+-			if (frames - locked_at < SETTLE_FRAMES &&
++			if ((g_canvas || frames - locked_at < SETTLE_FRAMES) &&
+ 			    diatom_env_new_geometry(&nw, &nh, &na) &&
+ 			    (nw != g_base_w || nh != g_base_h)) {
+ 				printf("diatom: geometry settled %dx%d -> %dx%d "

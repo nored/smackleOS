@@ -33,6 +33,9 @@ RDEPENDS:${PN} = " \
     libretro-parallel-n64 \
     libretro-pcsx-rearmed \
     libretro-picodrive \
+    libretro-pokedaisy-ds \
+    libretro-pokedaisy-gba \
+    libretro-pokedaisy-gbc \
     libretro-pokemini \
     libretro-ppsspp \
     libretro-prboom \

@@ -5,6 +5,12 @@ License, version 3, in LICENSES/GPL-3.0-only.txt. Diatom is under the Mozilla
 Public License 2.0. The original ZyperOS notice follows unchanged. File paths
 in it refer to the ZyperOS repository.
 
+Three emulator cores are built from PokeDaisy, Copyright (C) 2026 Lidor
+Itzhari, under the GNU General Public License, version 3, with its additional
+term. Its own NOTICE is installed with each of them.
+
+    Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
+
 ----------------------------------------------------------------------------
 
 ZyperOS

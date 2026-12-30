@@ -5,6 +5,7 @@
 #include "screens.h"
 
 #define RT_SLOTS 16
+#define RT_WHOLE -1 /* a plane count: planes[0].dst is the whole picture */
 struct rotate_touch_state {
 	int fd, n, slot, owner;
 	int ids[RT_SLOTS], x[RT_SLOTS], y[RT_SLOTS];
@@ -16,6 +17,15 @@ struct rotate_touch_state {
 static bool rt_map(const diatom_plane *planes, int count, int x, int y,
                    int16_t *px, int16_t *py)
 {
+	if (count == RT_WHOLE) {
+		/* One picture, all of it the core's to touch */
+		diatom_rect d = planes[0].dst;
+		int u = x - d.x, v = y - d.y;
+		if (u < 0 || v < 0 || u >= d.w || v >= d.h) return false;
+		*px = (int16_t)((2 * u + 1) * 0xffff / (2 * d.w) - 0x7fff);
+		*py = (int16_t)((2 * v + 1) * 0xffff / (2 * d.h) - 0x7fff);
+		return true;
+	}
 	for (int i = 0; i < count; ++i) {
 		diatom_rect src = planes[i].src, d = planes[i].dst;
 		if (src.x || src.y != 192 || src.w != 256 || src.h != 192) continue;

@@ -19,6 +19,7 @@ SRC_URI += "file://rotate-autosave.h file://rotate-snapshot-server.patch"
 SRC_URI += "file://rotate-dac-game.patch"
 SRC_URI += "file://rotate-gamepad.patch file://rotate-guest.h file://rotate-pad-check.c"
 SRC_URI += "file://rotate-sleep-state.patch"
+SRC_URI += "file://pokedaisy-diatom.patch"
 PACKAGES =+ "${PN}-pad-check"
 FILES:${PN}-pad-check = "${libexecdir}/rotate/pad-check"
 do_configure:append() {

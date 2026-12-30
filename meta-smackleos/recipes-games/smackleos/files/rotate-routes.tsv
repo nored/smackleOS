@@ -10,6 +10,7 @@ A7800	1	Atari 7800	prosystem	a78,bin,zip	a78,bin,zip		0
 SMS	1	Master System	genesis_plus_gx	sms,zip	sms,zip		0						
 GB	1	Game Boy	mgba	gb,dmg,zip	gb,dmg,zip		0						
 GB	2	Game Boy	gambatte	gb,dmg,zip	gb,dmg,zip		0						
+GB	3	Game Boy	pokedaisy_gbc	gb,dmg,zip	gb,dmg,zip		0						
 MD	1	Genesis	genesis_plus_gx	md,gen,bin,smd,zip	md,gen,bin,smd,zip		0						
 PCE	1	TurboGrafx-16	mednafen_pce_fast	pce,sgx,cue,ccd,chd,toc,m3u,zip	pce,cue,ccd,chd,toc,m3u	syscard3.pce	0			cue,ccd,chd,toc,m3u	262144,262656		
 PCE	2	TurboGrafx-16	mednafen_supergrafx	pce,sgx,cue,ccd,chd,toc,m3u,zip	pce,sgx,cue,ccd,chd,toc,m3u,zip	syscard3.pce	0			cue,ccd,chd,toc,m3u	262144,262656		
@@ -31,6 +32,7 @@ N64	2	Nintendo 64	mupen64plus_next	n64,z64,v64,zip	n64,z64,v64,zip		0
 NGP	1	Neo Geo Pocket	mednafen_ngp	ngp,ngc,ngpc,npc,zip	ngp,ngc,ngpc,npc,zip		0						
 GBC	1	Game Boy Color	mgba	gbc,cgb,zip	gbc,cgb,zip		0						
 GBC	2	Game Boy Color	gambatte	gbc,cgb,zip	gbc,cgb,zip		0						
+GBC	3	Game Boy Color	pokedaisy_gbc	gbc,cgb,zip	gbc,cgb,zip		0						
 WS	1	WonderSwan	mednafen_wswan	ws,wsc,zip	ws,wsc,zip		0						
 NGPC	1	Neo Geo Pocket Color	mednafen_ngp	ngp,ngc,ngpc,npc,zip	ngp,ngc,ngpc,npc,zip		0						
 DC	1	Dreamcast	flycast2021	chd,cdi,gdi,cue,m3u	chd,cdi,gdi,cue,m3u	dc/dc_boot.bin	0			chd,cdi,gdi,cue,m3u	2097152		
@@ -39,10 +41,12 @@ WSC	1	WonderSwan Color	mednafen_wswan	ws,wsc,zip	ws,wsc,zip		0
 J2ME	1	J2ME	freej2me_plus	jar,kjx	jar,kjx		0						
 GBA	1	Game Boy Advance	mgba	gba,agb,zip	gba,agb,zip		0						
 GBA	2	Game Boy Advance	gpsp	gba,agb,zip	gba,agb,zip		0						
+GBA	3	Game Boy Advance	pokedaisy_gba	gba,agb,zip	gba,agb,zip		0						
 SCUMMVM	1	ScummVM	scummvm	scummvm	scummvm		0						
 PKMINI	1	Pokemon Mini	pokemini	min,zip	min,zip		0						
 OPENBOR	1	OpenBOR	run:smackleOS/openbor/OpenBOR.sh	pak	pak		0						
 NDS	1	Nintendo DS	dsperate	nds,zip	nds,zip		0						
+NDS	2	Nintendo DS	pokedaisy_ds	nds,zip	nds,zip		0						
 PSP	1	PSP	ppsspp	iso,cso,chd,pbp	iso,cso,chd,pbp		0						
 PICO8	1	PICO-8	run:smackleOS/pico8/PICO-8.sh	p8,png	p8,png		0						Bios/PICO-8/pico8_64,Bios/PICO-8/pico8.dat
 PICO8	2	PICO-8	fake08	p8,png	p8,png		0						

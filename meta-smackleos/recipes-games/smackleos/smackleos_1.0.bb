@@ -48,6 +48,7 @@ SRC_URI += "file://rotate-cable.patch"
 SRC_URI += "file://rotate-developer.patch"
 SRC_URI += "file://rotate-port-unmount.patch;patchdir=../zyperos-helpers"
 SRC_URI += "file://rotate-port-lock.patch;patchdir=../zyperos-helpers"
+SRC_URI += "file://pokedaisy.txt file://pokedaisy.patch"
 # After every other launcher patch
 SRC_URI += "file://smackle-name.patch file://smackle-brand.py file://smackle-art.patch file://smackle-art.py file://smackle"
 FILES:${PN} += "${libexecdir}/rotate/dac"
@@ -61,7 +62,7 @@ do_configure:append() {
     cp -R ${WORKDIR}/zyperos-helpers/tools/. ${S}/tools/
     install -m 0644 ${WORKDIR}/zyperos-ui/tools/btplayer.c ${S}/tools/
     cp -R ${WORKDIR}/zyperos-helpers/res/. ${S}/res/
-    install -m0644 ${WORKDIR}/rotate-timing.txt ${S}/res/strings/
+    install -m0644 ${WORKDIR}/rotate-timing.txt ${WORKDIR}/pokedaisy.txt ${S}/res/strings/
     install -d ${S}/sd
     cp -R ${WORKDIR}/zyperos-helpers/sd/. ${S}/sd/
     # OE ships the DRM UAPI under libdrm instead of drm.

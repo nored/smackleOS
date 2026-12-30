@@ -91,12 +91,16 @@ in the image.
 
 | Systems | Projects |
 | --- | --- |
-| Nintendo | FCEUmm, Snes9x, Snes9x 2010, Gambatte, [mGBA](https://github.com/mgba-emu/mgba), gpSP, ParaLLEl N64, Mupen64Plus-Next, [DSperate](https://github.com/beebono/DSperate), Beetle VB, PokeMini, Game & Watch |
+| Nintendo | FCEUmm, Snes9x, Snes9x 2010, Gambatte, [mGBA](https://github.com/mgba-emu/mgba), gpSP, ParaLLEl N64, Mupen64Plus-Next, [DSperate](https://github.com/beebono/DSperate), Beetle VB, PokeMini, Game & Watch, [PokeDaisy](https://pokedaisy.com) |
 | Sega | Genesis Plus GX, PicoDrive, YabaSanshiro, [Flycast](https://github.com/flyinghead/flycast) |
 | Sony | PCSX ReARMed, [PPSSPP](https://github.com/hrydgard/ppsspp) |
 | Arcade & SNK | FinalBurn Neo, MAME 2003-Plus, NeoCD, Beetle NGP |
 | Atari, NEC & others | Stella 2014, ProSystem, a5200, Handy, Beetle PCE Fast, Beetle SuperGrafx, Beetle WonderSwan, blueMSX, Opera, [Gearcoleco](https://github.com/drhelius/Gearcoleco), vecx |
 | Engines & fantasy consoles | [ScummVM](https://github.com/scummvm/scummvm), PrBoom, [FAKE-08](https://github.com/jtothebell/fake-08), [TIC-80](https://github.com/nesbox/TIC-80), [FreeJ2ME-Plus](https://github.com/TASEmulators/freej2me-plus), [OpenBOR](https://github.com/DCurrent/openbor) |
+
+Three of the cores, for the Game Boy, the Game Boy Advance and the DS, are
+PokeDaisy's:
+Based on PokeDaisy by Lidor Itzhari - https://pokedaisy.com
 
 Thank you as well to [ROCKNIX](https://github.com/ROCKNIX/distribution),
 whose core versions ZyperOS follows for several systems, to

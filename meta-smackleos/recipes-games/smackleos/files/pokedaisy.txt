@@ -1,0 +1,38 @@
+[pokedaisy.companion]
+note = Controls, the PokeDaisy core: the button that opens its companion, the page about the Pokemon game being played.
+en = Companion
+zh-Hans = 游戏助手
+es = Compañero
+pt-BR = Companheiro
+fr = Compagnon
+de = Begleiter
+ja = コンパニオン
+it = Compagno
+vi = Trợ thủ
+ko = 컴패니언
+
+[pokedaisy.quick_menu]
+note = Controls, the PokeDaisy core: the button that opens its own small menu over the game.
+en = Quick menu
+zh-Hans = 快捷菜单
+es = Menú rápido
+pt-BR = Menu rápido
+fr = Menu rapide
+de = Schnellmenü
+ja = クイックメニュー
+it = Menu rapido
+vi = Menu nhanh
+ko = 빠른 메뉴
+
+[pokedaisy.hold_l2]
+note = The button column of Controls: L2 kept down. L2 is printed on the handheld and never translated.
+en = Hold L2
+zh-Hans = 按住 L2
+es = Mantén L2
+pt-BR = Segure L2
+fr = L2 maintenu
+de = L2 halten
+ja = L2 長押し
+it = Tieni L2
+vi = Giữ L2
+ko = L2 길게

@@ -17,6 +17,7 @@ static const dev_button buttons[] = {
 static const dev_default defaults[] = {
     /* Match both Sega shelves' X, Y, Z and Mode labels. Per-game overrides
      * remain available for titles that require the older controller. */
+    { "coreopt..pokedaisy_panel", "720x720" },
     { "coreopt.SEGACD.picodrive_input1", "6 button pad" },
     { "coreopt.SEGACD.picodrive_input2", "6 button pad" },
     { "coreopt.32X.picodrive_input1", "6 button pad" },
