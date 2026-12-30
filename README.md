@@ -2,7 +2,12 @@ Hard at work!
 
 # smackleOS
 
+![Smackle the dachshund on a mountain meadow](.github/images/smackleos.png)
+
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/C0S52DDZKB)
+
+Smackle, the dachshund, is the mascot of smackleOS. If you like the project, you
+can support it on [Ko-fi](https://ko-fi.com/C0S52DDZKB).
 
 A Linux system for the Anbernic RG Rotate (Unisoc T618, UMS512), built with
 Yocto. It boots from an SD card and leaves Android on the internal storage.
